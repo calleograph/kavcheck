@@ -203,8 +203,20 @@ if scn "16. Помощник: зависшее обновление остана
   ( cd "$W" && PATH="$SB/bin:$PATH" FAKE_STATE="$S" ENV_FILE="$W/.env" FAKE_PULL=hang UPD_STALL_PULL=900 UPD_STALL_TOTAL=7 exec setsid "$W/scripts/updater.sh" run --env "$W/.env" >"$SB/updater.log" 2>&1 ) & upid=$!
   for _ in $(seq 1 30); do [ -f "$D/updater/status.json" ] && break; sleep 1; done
   printf 'id=aabbccddeeff0011\naction=update\ntarget=v0.2.0\nmode=\nby=tester\nat=%s\n' "$(date +%s)" > "$D/updater/request.txt"
-  for _ in $(seq 1 90); do [ "$(python3 -c "import json;print(json.load(open('$D/updater/status.json')).get('result',''))" 2>/dev/null)" = failed ] && break; sleep 2; done
-  t "статус: действие остановлено (failed), не «выполняется»" bash -c "python3 -c \"import json;d=json.load(open('$D/updater/status.json'));assert d['result']=='failed' and d['state']=='idle'\""
+  stopped=0
+  for _ in $(seq 1 90); do
+    if python3 - "$D/updater/status.json" 2>/dev/null <<'PY_STATUS'
+import json
+import sys
+
+with open(sys.argv[1]) as status:
+    op = json.load(status)
+sys.exit(0 if op["request_id"] == "aabbccddeeff0011" and op["result"] == "failed" and op["state"] == "idle" and op["op_pid"] == 0 else 1)
+PY_STATUS
+    then stopped=1; break; fi
+    sleep 2
+  done
+  t "статус: действие остановлено (failed), не «выполняется»" [ "$stopped" = 1 ]
   t "в журнале причина остановки" grep -q 'timeout_stall' "$D/updater/update.log"; t "помощник жив" kill -0 "$upid"; common_fail
   kill -TERM -- "-$upid" 2>/dev/null; wait "$upid" 2>/dev/null; fin; fi
 
