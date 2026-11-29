@@ -3,7 +3,7 @@
 #   scripts/updater.sh run [--env FILE]           # работает постоянно (служба systemd от root)
 #   scripts/updater.sh check [--env FILE]         # разовая проверка релизов → remote.json
 #   scripts/updater.sh install [--env FILE] [--yes] | uninstall | status | print-unit
-# Контейнер backend не имеет доступа к Docker и git хоста. Веб-интерфейс кладёт запрос в $DATA_ROOT/updater/request.txt (простые строки key=value),
+# Контейнер backend не имеет доступа к Docker и git хоста. Веб-интерфейс кладёт запрос в $DATA_ROOT/updater/inbox/request.txt (простые строки key=value),
 # помощник выполняет ТОЛЬКО фиксированный набор: check | preflight | update [target=vX.Y.Z] | rollback | backup | restore [target=имя копии]. Произвольные команды выполнить нельзя.
 # Файлы обмена: request.txt (из веб-интерфейса), status.json, remote.json, backups.json, update.log (последнее обновление/откат/восстановление; предыдущее —
 # update.prev.log), backup.log, history.ndjson, preflight.json, report.json, system.json (образы проекта, место на дисках, размер резервных копий — раз в 5 минут), containers.json (контейнеры установки — раз в минуту), dirs.json (размеры каталогов данных — раз в 15 минут).
@@ -20,6 +20,7 @@ load_env; validate_project_name; require_vars DATA_ROOT
 [ "$CMD" = selftest ] && { ST_TMP="$(mktemp -d)"; DATA_ROOT="$ST_TMP"; }     # самопроверка работает во временном каталоге: живые файлы обмена и отчёты не затрагиваются
 CH="$DATA_ROOT/updater"; ACT_DIR="$REPO_ROOT/scripts"; LOG="$CH/update.log"; UNIT="kavcheck-updater-${COMPOSE_PROJECT_NAME}"; UNIT_FILE="/etc/systemd/system/$UNIT.service"
 [ "$(id -u)" -eq 0 ] && export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$REPO_ROOT"
+[ ! -L "$CH" ] && mkdir -p "$CH" || die "Не удалось открыть каталог обмена помощника"
 # При отдельной доставке помощника прежний backend ещё использует прежний каталог.
 if [ "$CMD" = selftest ] || { [[ "$CMD" = run || "$CMD" = install || "$CMD" = ensure ]] && grep -q '/data/updater/inbox' "$REPO_ROOT/deployment/compose.yml" 2>/dev/null; }; then
   mkdir -p "$DATA_ROOT/state" && prepare_updater_channel || die "Не удалось подготовить каталог обмена помощника"
