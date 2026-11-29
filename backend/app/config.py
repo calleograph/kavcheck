@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, IPvAnyNetwork, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 
@@ -20,7 +21,9 @@ class Settings(BaseSettings):
     log_format: str = "json"           # json | console
     docs_enabled: bool = False
     data_dir: str = "/data"
+    web_proxy_host: str = ""
     trusted_proxy_hops: int = Field(default=1, ge=1, le=10)
+    trusted_proxy_cidrs: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = ()
     allowed_origins: str = ""          # дополнительные адреса вида https://host[:port] через запятую
 
     # --- внутренняя база PostgreSQL (database_url имеет приоритет — для тестов)
@@ -52,6 +55,13 @@ class Settings(BaseSettings):
     job_stall_seconds: int = Field(default=900, ge=60, le=86400)       # нет хода выполнения задания дольше — диагностическое событие в журнале
     job_stall_hard_seconds: int = Field(default=21600, ge=300, le=172800)  # нет хода дольше — аренда зависшего задания больше не продлевается (задание будет перезапущено)
     cache_swr_seconds: int = Field(default=3600, ge=0, le=86400)      # после срока страницы защиты и уязвимостей ещё столько секунд сразу отдают прежние данные (с их временем) и обновляются в фоне; 0 — выключено
+
+    @field_validator("trusted_proxy_cidrs", mode="before")
+    @classmethod
+    def parse_proxy_cidrs(cls, value):
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
 
     @property
     def sqlalchemy_url(self) -> str | URL:

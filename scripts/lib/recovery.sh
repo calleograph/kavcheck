@@ -13,6 +13,7 @@ recover_start_old() { # вернуть код, .env и запустить кон
   [ -n "$old_tag" ] && [ -n "$prev_head" ] || return 1
   # Возвращаем прежний Compose до запуска PostgreSQL: загрузка нового образа могла быть причиной сбоя.
   postgres_prepare "$code_head" || return 1
+  legacy_updater_channel "$code_head" || return 1
   [ "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)" = "$code_head" ] || git -C "$REPO_ROOT" checkout -q --detach "$code_head" || return 1
   export IMAGE_TAG="$old_tag" IMAGE_REPO="$old_repo"
   dc up -d postgres >/dev/null 2>&1 && wait_healthy 90 postgres || return 1

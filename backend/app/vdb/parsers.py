@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 from typing import Iterator
+from xml.etree.ElementTree import Element
+
+from defusedxml.ElementTree import iterparse
 
 from .normalize import Aff, Rec, SEV_RANK, cvss3_score, cvss_version, make_score, norm, parse_cpe, parse_dt, parse_purl, platform_of, set_scores
 
@@ -218,11 +220,11 @@ def _bdu_fixed(text: str) -> bool | None:
     return bool(re.search(r"устранена|способ устранения|имеется|существует", t)) or None
 
 
-def _txt(e: ET.Element | None) -> str:
+def _txt(e: Element | None) -> str:
     return (e.text or "").strip() if e is not None else ""
 
 
-def _find(e: ET.Element, *names: str) -> ET.Element | None:
+def _find(e: Element, *names: str) -> Element | None:
     for n in names:
         for c in e:
             if c.tag.split("}")[-1].lower() == n:
@@ -233,7 +235,7 @@ def _find(e: ET.Element, *names: str) -> ET.Element | None:
 def parse_bdu(stream) -> Iterator[Rec]:
     """XML-выгрузка БДУ ФСТЭК (элементы `<vul>`): идентификатор, название, описание, ПО (производитель, название, версия, платформа), CVSS, степень опасности, способ устранения, CVE.
     Разбор потоковый — выгрузка занимает десятки мегабайт."""
-    for _ev, el in ET.iterparse(stream, events=("end",)):
+    for _ev, el in iterparse(stream, events=("end",), forbid_dtd=True):
         if el.tag.split("}")[-1].lower() != "vul":
             continue
         ident = _txt(_find(el, "identifier"))

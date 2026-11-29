@@ -109,6 +109,7 @@ else
 fi
 postgres_prepare || stop_update "$HUB_CODE" "Не удалось получить образ PostgreSQL"
 action_log "образы получены: ${IMAGE_REPO}-*:${IMAGE_TAG} ($UPD_MODE_USED)"
+prepare_updater_channel || stop_update generic "Не удалось подготовить каталог команд помощника"
 env_put IMAGE_TAG "$IMAGE_TAG"; env_put IMAGE_REPO "$IMAGE_REPO"
 step "Остановка приложения и резервная копия базы и .env"
 marker_set stage stopped

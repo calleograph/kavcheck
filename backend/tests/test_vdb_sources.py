@@ -3,7 +3,9 @@
 import io
 import json
 import ssl
+import threading
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -306,6 +308,53 @@ async def test_bdu_upload_uses_file_channel(app, tmp_path):
     assert await make_sync(app, deny).run_source("bdu", "file", file=f)
     s = await src(app, "bdu")
     assert s.channel == "file" and s.records == 2
+
+
+@pytest.mark.parametrize("limit", ["BDU_MAX_ENTRIES", "BDU_MAX_UNPACKED", "BDU_MAX_RATIO"])
+async def test_bdu_archive_limits_precede_decompression(app, tmp_path, monkeypatch, limit):
+    from app.vdb import sources
+
+    await init(app)
+    path = tmp_path / "feed.zip"
+    path.write_bytes(bdu_zip())
+    sync = make_sync(app, lambda _: pytest.fail("unexpected network request"))
+    assert await sync.run_source("bdu", "file", file=path)
+    previous = (await src(app, "bdu")).active_generation
+    path.write_bytes(bdu_zip())
+    monkeypatch.setattr(sources, limit, 0)
+    monkeypatch.setattr(sources.zipfile.ZipFile, "open", lambda *_: pytest.fail("unexpected decompression"))
+    assert not await sync.run_source("bdu", "file", file=path)
+    assert (await src(app, "bdu")).active_generation == previous and await count(app, "bdu") == 2
+
+
+def test_bdu_crc_checked_for_extra_members(tmp_path):
+    from app.vdb.sources import _bdu_records
+
+    path = tmp_path / "feed.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("feed.xml", "<root/>")
+        archive.writestr("notes.txt", "sample text")
+    path.write_bytes(path.read_bytes().replace(b"sample text", b"sample test"))
+    with pytest.raises(zipfile.BadZipFile, match="CRC"):
+        list(_bdu_records(path))
+
+
+async def test_bdu_xml_parsed_outside_event_loop(app, tmp_path, monkeypatch):
+    from app.vdb import parsers
+
+    await init(app)
+    path = tmp_path / "feed.xml"
+    path.write_text("<!DOCTYPE root><root/>")
+    thread = threading.get_ident()
+    parse = parsers.parse_bdu
+
+    def checked(stream):
+        assert threading.get_ident() != thread
+        yield from parse(stream)
+
+    monkeypatch.setattr(parsers, "parse_bdu", checked)
+    assert not await make_sync(app, lambda _: pytest.fail("unexpected network request")).run_source("bdu", "file", file=path)
+    assert "DTD" in (await src(app, "bdu")).last_error
 
 
 # ------------------------------------------------------------------------------------------------ место на диске и включение

@@ -20,8 +20,11 @@ load_env; validate_project_name; require_vars DATA_ROOT
 [ "$CMD" = selftest ] && { ST_TMP="$(mktemp -d)"; DATA_ROOT="$ST_TMP"; }     # самопроверка работает во временном каталоге: живые файлы обмена и отчёты не затрагиваются
 CH="$DATA_ROOT/updater"; ACT_DIR="$REPO_ROOT/scripts"; LOG="$CH/update.log"; UNIT="kavcheck-updater-${COMPOSE_PROJECT_NAME}"; UNIT_FILE="/etc/systemd/system/$UNIT.service"
 [ "$(id -u)" -eq 0 ] && export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$REPO_ROOT"
-mkdir -p "$CH" && chmod 1777 "$CH" 2>/dev/null
-# служебные файлы помощника — не в общем каталоге обмена: он смонтирован в контейнер backend на запись, а состояние (.ctx) помощник выполняет от root
+# При отдельной доставке помощника прежний backend ещё использует прежний каталог.
+if [ "$CMD" = selftest ] || { [[ "$CMD" = run || "$CMD" = install || "$CMD" = ensure ]] && grep -q '/data/updater/inbox' "$REPO_ROOT/deployment/compose.yml" 2>/dev/null; }; then
+  mkdir -p "$DATA_ROOT/state" && prepare_updater_channel || die "Не удалось подготовить каталог обмена помощника"
+fi
+# .ctx читается оболочкой помощника от root и хранится только на хосте.
 PRIV="$DATA_ROOT/state/updater"; mkdir -p "$PRIV" && chmod 700 "$PRIV" 2>/dev/null
 jesc() { printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | tr '\t\r' '  ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 atomic() { local tmp; tmp="$(mktemp "$CH/.w.XXXXXX")" && cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$1"; }
@@ -157,13 +160,24 @@ reject() { # запрос не принят: причина попадает в 
   history_append "${action:-?}" failed "$(version_file_read)" "?" rejected
   REQ="${rid:-}"; ACTION="${action:-}"; STATE=idle; RESULT=failed; EXIT=2; FINISHED="$(date +%s)"; write_status; return 0
 }
+request_waiting() {
+  [ -e "$CH/inbox/request.txt" ] || [ -L "$CH/inbox/request.txt" ] || [ -e "$CH/request.txt" ] || [ -L "$CH/request.txt" ]
+}
 handle_request() {
   local f="$CH/request.txt" owner rid action target by at mode
-  [ -f "$f" ] || return 0
+  if [ -e "$CH/inbox/request.txt" ] || [ -L "$CH/inbox/request.txt" ]; then f="$CH/inbox/request.txt"; fi
+  mv -T -- "$f" "$PRIV/.request.running" 2>/dev/null || return 0
+  f="$PRIV/.request.running"
   owner="$(stat -c %u "$f" 2>/dev/null || echo -1)"
-  if [ -L "$f" ] || ! [[ "$owner" =~ ^(0|$(id -u)|10001)$ ]]; then rm -f "$f"; reject "символьная ссылка или посторонний владелец файла запроса (uid $owner)"; return 0; fi
+  if [ -d "$f" ] && [ ! -L "$f" ]; then
+    local quarantine
+    quarantine="$(mktemp -d "$PRIV/rejected.XXXXXX")" && mv -T -- "$f" "$quarantine/entry"
+    reject "ожидается обычный файл запроса"; return 0
+  fi
+  if [ ! -f "$f" ] || [ -L "$f" ] || ! [[ "$owner" =~ ^(0|$(id -u)|10001)$ ]] || [ "$(stat -c %h "$f")" != 1 ] || [ "$(stat -c %s "$f")" -gt 4096 ]; then
+    reject "недопустимый файл запроса"; return 0
+  fi
   mode="$(sed -n 's/^mode=//p' "$f" | head -1)"; rid="$(sed -n 's/^id=//p' "$f" | head -1)"; action="$(sed -n 's/^action=//p' "$f" | head -1)"; target="$(sed -n 's/^target=//p' "$f" | head -1)"; by="$(sed -n 's/^by=//p' "$f" | head -1)"; at="$(sed -n 's/^at=//p' "$f" | head -1)"
-  mv -f "$f" "$PRIV/.request.running" 2>/dev/null || rm -f "$f"
   [[ "$rid" =~ ^[a-f0-9]{8,32}$ ]] && [[ "$at" =~ ^[0-9]+$ ]] || { reject "некорректный формат запроса"; return 0; }
   [ $(( $(date +%s) - at )) -le 600 ] || { reject "запрос устарел (старше 10 минут)"; return 0; }
   [[ "$by" =~ ^[A-Za-z0-9._-]{0,60}$ ]] || by="?"
@@ -171,6 +185,9 @@ handle_request() {
   if [ "$action" = restore ]; then [[ "$target" =~ ^[A-Za-z0-9._-]{1,120}\.dump$ ]] || { reject "некорректное имя резервной копии"; return 0; }
   else [[ "$target" =~ ^(v?[0-9]+\.[0-9]+\.[0-9]+)?$ ]] || { reject "некорректная версия"; return 0; }; fi
   REQ="$rid"; BY="$by"; ACTION="$action"; TARGET="$target"; MODE="$mode"
+  if [[ "$action" =~ ^(update|helper|rollback|restore)$ ]] && [ "${UPD_ALLOW_WEB_CHANGES:-1}" != 1 ]; then
+    reject "Операция разрешена только из командной строки сервера"; return 0
+  fi
   case "$action" in
     ping) write_status ;;
     check) do_check || true ;;
@@ -232,12 +249,12 @@ cmd_run() {
   local last_check=0 last_system=0 last_cont=0 last_dirs=0 now self; self="$(sha256sum "$REPO_ROOT/scripts/updater.sh" 2>/dev/null | cut -d' ' -f1)"
   while :; do
     now="$(date +%s)"
-    if [ -f "$CH/request.txt" ]; then dispatch; elif [ $((now - last_check)) -ge "$CHECK_EVERY" ]; then do_check || true; last_check="$now"
+    if request_waiting; then dispatch; elif [ $((now - last_check)) -ge "$CHECK_EVERY" ]; then do_check || true; last_check="$now"
     elif [ $((now - last_system)) -ge 300 ]; then do_system || true; do_doctor >/dev/null 2>&1 || true; last_system="$now"; write_status
     elif [ $((now - last_cont)) -ge 60 ]; then do_containers || true; last_cont="$now"; write_status
     elif [ $((now - last_dirs)) -ge 900 ]; then do_dirs || true; last_dirs="$now"; write_status; else write_status; fi
     # после обновления на диске новая версия помощника: перезапускаемся на ней в паузе между действиями
-    if [ "$STATE" = idle ] && [ ! -f "$CH/request.txt" ] && [ "$(sha256sum "$REPO_ROOT/scripts/updater.sh" 2>/dev/null | cut -d' ' -f1)" != "$self" ]; then
+    if [ "$STATE" = idle ] && ! request_waiting && [ "$(sha256sum "$REPO_ROOT/scripts/updater.sh" 2>/dev/null | cut -d' ' -f1)" != "$self" ]; then
       info "Файл помощника изменился (обновление) — перезапуск на новой версии"; kill "$HB_PID" 2>/dev/null; exec 9>&-; exec "$REPO_ROOT/scripts/updater.sh" run --env "$ENV_FILE"
     fi
     sleep "$INTERVAL" 9>&-         # дочерний sleep не должен держать блокировку после аварийного завершения помощника
@@ -250,14 +267,20 @@ cmd_selftest() {
   mkdir -p "$d"; ACT_DIR="$d"
   printf '#!/bin/sh\necho "[1/2] проверка"\necho "[2/2] готово"\n' > "$d/update.sh"; cp "$d/update.sh" "$d/helper-update.sh"; cp "$d/update.sh" "$d/backup.sh"
   printf '#!/bin/sh\necho "[1/1] сбой"\nexit 3\n' > "$d/rollback.sh"; chmod +x "$d"/*.sh
-  unset UPD_PASS_ENV HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE
+  unset UPD_ALLOW_WEB_CHANGES UPD_PASS_ENV HTTP_PROXY HTTPS_PROXY NO_PROXY SSL_CERT_FILE
   chk() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else fail "$1"; bad=$((bad + 1)); fi; }
-  rq() { n=$((n + 1)); printf 'id=%08x%08x\naction=%s\n%sat=%s\n' "$n" "$$" "$1" "${2:-}" "$(date +%s)" > "$CH/request.txt"; dispatch; }   # необязательные параметры (target, mode, by) не заданы
+  rq() { n=$((n + 1)); printf 'id=%08x%08x\naction=%s\n%sat=%s\n' "$n" "$$" "$1" "${2:-}" "$(date +%s)" > "$CH/inbox/request.txt"; dispatch; }   # необязательные параметры (target, mode, by) не заданы
   rq ping;                           chk "запрос ping без необязательных параметров принят" [ "$STATE" = idle ]
   rq update;                         chk "update без target/mode/by выполнен (UPD_PASS_ENV не задана)" [ "$RESULT" = ok ] && chk "код завершения 0" [ "$EXIT" = 0 ]
   rq rollback;                       chk "ошибка действия: результат failed, код 3, помощник продолжает работу" [ "$RESULT" = failed ] && chk "код завершения действия сохранён" [ "$EXIT" = 3 ]
   rq update 'target=не-версия
 ';                                   chk "некорректная версия отклонена с отчётом" grep -q '"reason_code":"rejected"' "$CH/report.json"
+  UPD_ALLOW_WEB_CHANGES=0
+  for op in update helper rollback restore; do
+    if [ "$op" = restore ]; then rq restore $'target=test.dump\n'; else rq "$op"; fi
+    chk "Запуск $op ограничен настройкой хоста" grep -q 'только из командной строки' "$CH/report.json"
+  done
+  unset UPD_ALLOW_WEB_CHANGES
   rq nosuchaction;                   chk "неизвестное действие отклонено" grep -q 'неизвестное действие' "$CH/report.json"
   handle_request() { echo "имитация сбоя обработчика" >&2; exit 7; }
   rq update;                         chk "аварийный выход обработчика не завершает помощника, отчёт: internal" grep -q '"reason_code":"internal"' "$CH/report.json"
@@ -286,7 +309,7 @@ do_doctor() {
     fi
   else doc_add systemd true "systemd не используется: помощник запускается средствами вашей init-системы"; fi
   [ -w "$CH" ] && doc_add data_dir true "Каталог обмена $CH доступен для записи" || doc_add data_dir false "Каталог обмена $CH недоступен для записи"
-  [ "$(stat -c %a "$CH" 2>/dev/null)" = 1777 ] && doc_add data_perm true "Права каталога обмена позволяют приложению передавать запросы" || doc_add data_perm false "У каталога $CH не права 1777: приложение не сможет передавать запросы (chmod 1777 $CH)"
+  [ -d "$CH/inbox" ] && [ "$(stat -c %a "$CH")" = 755 ] && doc_add data_perm true "Каталог команд изолирован" || doc_add data_perm false "Проверьте права каталогов updater и inbox и версию приложения"
   [ "${STARTS_10M:-1}" -lt 3 ] && doc_add stability true "Помощник не перезапускался аварийно" || doc_add stability false "Помощник запускался ${STARTS_10M} раз за 10 минут: вероятна аварийная ошибка. Причина — journalctl -u $UNIT -n 50; исправление помощника без обновления приложения: scripts/helper-update.sh"
   docker info >/dev/null 2>&1 && doc_add docker true "Docker доступен" || doc_add docker false "Docker недоступен для службы: sudo systemctl status docker"
   hb="$CH/heartbeat.json"; age=$(( $(date +%s) - $(stat -c %Y "$hb" 2>/dev/null || echo 0) ))

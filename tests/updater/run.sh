@@ -28,7 +28,7 @@ DATA_ROOT=$D
 POSTGRES_USER=u
 POSTGRES_DB=d
 POSTGRES_PASSWORD=p
-APP_MASTER_KEY=k
+APP_MASTER_KEY=$(openssl rand -base64 32)
 APP_PUBLIC_URL=http://x.example.org
 WEB_BIND_ADDR=127.0.0.1
 WEB_PORT=18999
@@ -64,6 +64,30 @@ common_fail() { # после любого сбоя: прежняя версия 
   t "нет зависших процессов" no_sleepers; t "блокировка обновления снята" unlocked; t "метка незавершённого обновления снята" nomarker
   t "отчёт: результат failed/recovered" bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$D/updater/report.json'))['result'])\")\" != ok ]"
 }
+
+if scn "DR. Сверка ключа перед восстановлением"; then mk
+  restore_cmd=(env PATH="$SB/bin:$PATH" FAKE_STATE="$S" "$W/scripts/restore.sh" --yes --env "$W/.env")
+  backup="$D/backups/kctest-db-20260101-010101-legacy.dump"; pair="$D/backups/kctest-env-20260101-010101.bak"
+  printf 'DUMP rev=r1\n' > "$backup"
+  "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  t "без парного файла восстановление остановлено" test "$rc" -ne 0
+  printf 'APP_MASTER_KEY="%s"\n' "$(openssl rand -base64 32)" > "$pair"
+  "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  t "несовпадающий ключ отклонён до обращения к Docker" bash -c "[ '$rc' -ne 0 ] && ! test -s '$S/calls.log'"
+  t "журнал указывает причину" grep -q 'APP_MASTER_KEY' "$SB/restore.log"
+  sed -n 's/^APP_MASTER_KEY=\(.*\)/APP_MASTER_KEY="\1" # saved/p' "$W/.env" > "$pair"
+  printf 'touch "%s"\n' "$SB/executed" >> "$pair"
+  touch -t 202601010101 "$backup" "$pair"
+  for day in {02..14}; do
+    cp "$backup" "$D/backups/kctest-db-202601${day}-010101.dump"
+    cp -p "$pair" "$D/backups/kctest-env-202601${day}-010101.bak"
+  done
+  "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  t "копия прежней версии с тем же ключом восстановлена" bash -c "[ '$rc' -eq 0 ] && grep -q 'restored r1' '$S/calls.log'"
+  t "выбранный дамп восстановлен даже при его ротации" test ! -e "$backup"
+  t "для последней старой копии сохранился .bak с исходной датой" test -f "$D/backups/kctest-env-20260114-010101.bak"
+  t "содержимое парного файла не исполнялось" test ! -e "$SB/executed"
+  rm -rf "$SB"; fi
 
 if scn "1. Успешное обновление: готовые образы, без локальной сборки (IMAGE_REPO=kavcheck — исходный случай)"; then mk
   upd; rc=$?

@@ -1,8 +1,10 @@
 """Потоковая обработка больших выгрузок без загрузки в память: элементы JSON-массива по одному, проверка контрольной суммы распакованного потока, свободное место."""
 from __future__ import annotations
 
+import asyncio
 import codecs
 import hashlib
+import itertools
 import json
 import re
 import shutil
@@ -11,6 +13,20 @@ from typing import BinaryIO, Iterator
 
 CHUNK = 1 << 20
 _DECODER = json.JSONDecoder()
+
+
+async def batches(records: Iterator, size: int = 500):
+    """Разбор порции в рабочем потоке. При отмене поток заканчивает чтение до закрытия файла."""
+    while True:
+        task = asyncio.create_task(asyncio.to_thread(list, itertools.islice(records, size)))
+        try:
+            chunk = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+        if not chunk:
+            return
+        yield chunk
 
 
 def iter_array(fp: BinaryIO, key: str) -> Iterator[dict]:

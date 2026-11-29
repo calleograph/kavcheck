@@ -11,12 +11,14 @@ while [ $# -gt 0 ]; do case "$1" in --env) ENV_FILE="$2"; shift 2 ;; --yes|-y) Y
 [ -f "$FILE" ] || die "Укажите файл резервной копии (.dump)"
 load_env; validate_project_name; require_vars POSTGRES_USER POSTGRES_DB DATA_ROOT
 take_lock
+backup_key_matches "$FILE" || die "Восстановление остановлено до изменения базы"
+exec 7<"$FILE"
 if [ "$YES" -ne 1 ]; then read -r -p "Восстановить базу из $FILE? Текущие данные будут ЗАМЕНЕНЫ (прежняя база сохранится под другим именем). [y/N] " a; [ "$a" = y ] || die "Отменено."; fi
 action_reset
 postgres_prepare || die "Образ PostgreSQL не получен. $(diag_advice "$HUB_CODE")"
 dc up -d postgres >/dev/null && wait_healthy 60 postgres || die "PostgreSQL не запустился перед восстановлением"
 "$SCRIPTS_DIR/backup.sh" --env "$ENV_FILE" --label pre-restore >/dev/null && ok "Перед восстановлением снята копия текущей базы (метка pre-restore)" || die "Не удалось снять копию текущей базы — восстановление не начато"
-restore_db_exact "$FILE" before_restore || { dc up -d >/dev/null; die "Восстановление не выполнено; база оставлена как была, сервисы запущены"; }
+restore_verified_db "$FILE" before_restore || { dc up -d >/dev/null; die "Восстановление не выполнено; база оставлена как была, сервисы запущены"; }
 # старые отложенные базы: оставить две последние каждого вида
 for kind in before_restore failed; do
   dc exec -T postgres psql -U "$POSTGRES_USER" -d postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE '${POSTGRES_DB}\\_${kind}\\_%' ORDER BY datname DESC OFFSET 2" 2>/dev/null \

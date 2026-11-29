@@ -1,10 +1,12 @@
 """FastAPI-зависимости: сессия, роли, CSRF, IP клиента, доступ к источникам KSC."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import ipaddress
 import logging
 import re
+import socket
 import uuid
 from dataclasses import dataclass
 
@@ -78,23 +80,48 @@ async def get_db(request: Request):
         yield session
 
 
-def pick_client_ip(xff: str, peer: str | None, hops: int = 1) -> str:
-    chain = [p.strip() for p in (xff or "").split(",") if p.strip() and _IP_RE.match(p.strip())]
-    valid = []
-    for p in chain:
+def pick_client_ip(xff: str, peer: str, settings: Settings) -> str:
+    def address(value: str):
+        if _IP_RE.fullmatch(value):
+            try:
+                return ipaddress.ip_address(value)
+            except ValueError:
+                pass
+        return None
+
+    current = address(peer)
+    if current is None:
+        return "unknown"
+    for _ in range(settings.trusted_proxy_hops):
+        if not xff or not any(current in net for net in settings.trusted_proxy_cidrs):
+            break
+        xff, _, item = xff.rpartition(",")
+        previous = address(item.strip())
+        if previous is None:
+            break
+        current = previous
+    return str(current)
+
+
+async def client_ip(request: Request) -> str:
+    settings = request.app.state.settings
+    transport = request.client.host if request.client else "unknown"
+    peer = request.headers.get("x-kav-peer")
+    if not peer or not settings.web_proxy_host:
+        return transport
+
+    async def web_addresses():
         try:
-            ipaddress.ip_address(p)
-            valid.append(p)
-        except ValueError:
-            continue
-    if not valid:
-        return peer or "unknown"
-    return valid[-hops] if len(valid) >= hops else valid[0]
+            records = await asyncio.get_running_loop().getaddrinfo(settings.web_proxy_host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            return set()
+        return {record[4][0] for record in records}
 
-
-def client_ip(request: Request) -> str:
-    settings: Settings = request.app.state.settings
-    return pick_client_ip(request.headers.get("x-forwarded-for", ""), request.client.host if request.client else None, settings.trusted_proxy_hops)
+    # Заголовок с адресом соединения может устанавливать только наш контейнер web.
+    trusted, _ = await request.app.state.cache.get(("web_proxy", settings.web_proxy_host), 10, web_addresses)
+    if transport not in trusted:
+        return transport
+    return pick_client_ip(request.headers.get("x-forwarded-for", ""), peer, settings)
 
 
 def _origin_ok(request: Request) -> bool:

@@ -19,6 +19,8 @@ x-app-env: &app-env
   APP_PUBLIC_URL: ${APP_PUBLIC_URL:?}
   APP_MASTER_KEY: ${APP_MASTER_KEY:?}
   COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+  WEB_PROXY_HOST: web
+  TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
   TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
   ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
   SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-28800}
@@ -98,7 +100,8 @@ services:
     volumes:
       - ${DATA_ROOT}/reports:/data/reports
       - ${DATA_ROOT}/bi:/data/bi                               # BI-выгрузки: загруженный администратором файл (backend) читает worker; копии импортов хранятся здесь
-      - ${DATA_ROOT}/updater:/data/updater
+      - ${DATA_ROOT}/updater:/data/updater:ro
+      - ${DATA_ROOT}/updater/inbox:/data/updater/inbox
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4).status == 200 else 1)"]
       interval: 15s

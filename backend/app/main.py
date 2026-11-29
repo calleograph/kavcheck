@@ -54,7 +54,8 @@ class RequestContext:
         incoming = request.headers.get("x-request-id", "")
         rid = incoming if _RID_RE.match(incoming) else uuid.uuid4().hex[:16]
         token = request_id_var.set(rid)
-        ctx_token = audit_ctx.set({"ip": client_ip(request)})
+        request.state.client_ip = await client_ip(request)
+        ctx_token = audit_ctx.set({"ip": request.state.client_ip})
         started = time.perf_counter()
         status = 0
 

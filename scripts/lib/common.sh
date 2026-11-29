@@ -21,6 +21,72 @@ warn() { printf '%s!%s %s\n' "$C3" "$C0" "$*" >&2; }
 fail() { printf '%s✗%s %s\n' "$C4" "$C0" "$*" >&2; }
 die()  { fail "$*"; exit 1; }
 
+# ACL доступа Linux для uid 10001. libacl присутствует в базовых Debian/Ubuntu и не требует пакета утилит acl.
+updater_uid_acl() {
+  local -a elevate=()
+  if [ "$(id -u)" != 0 ] && [ "$(stat -c %u "$1")" != "$(id -u)" ]; then elevate=(sudo -n); fi
+  "${elevate[@]}" python3 - "$1" "$2" <<'PYACL'
+import ctypes
+import os
+import sys
+
+acl = ctypes.CDLL("libacl.so.1", use_errno=True)
+acl.acl_from_text.argtypes = [ctypes.c_char_p]
+acl.acl_from_text.restype = ctypes.c_void_p
+acl.acl_set_file.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
+acl.acl_free.argtypes = [ctypes.c_void_p]
+if sys.argv[2] == "r-x":
+    os.chmod(sys.argv[1], 0o1755)
+entry = acl.acl_from_text(f"u::rwx,u:10001:rwx,g::---,m::rwx,o::{sys.argv[2]}".encode())
+if not entry:
+    sys.exit("Ошибка формата ACL")
+try:
+    if acl.acl_set_file(os.fsencode(sys.argv[1]), 0x8000, entry):  # ACL_TYPE_ACCESS
+        sys.exit(os.strerror(ctypes.get_errno()))
+finally:
+    acl.acl_free(entry)
+PYACL
+}
+
+legacy_updater_channel() {
+  local dir="$DATA_ROOT/updater"
+  [ -d "$dir/inbox" ] || return 0
+  local compose
+  compose="$(git -C "$REPO_ROOT" show "$1:deployment/compose.yml")" || return 1
+  if ! grep -q '/data/updater/inbox' <<<"$compose"; then updater_uid_acl "$dir" r-x; fi
+}
+
+# Администратор владеет журналами, backend может записывать только входящие команды.
+prepare_updater_channel() {
+  local dir="$DATA_ROOT/updater" inbox="$DATA_ROOT/updater/inbox" uid
+  uid="$(id -u)"
+  [ ! -L "$dir" ] && mkdir -p "$dir" || return 1
+  if [ "$uid" != 0 ] && [ ! -L "$inbox" ] && [ -d "$inbox" ] \
+      && [ "$(stat -c %u:%a "$dir")" = 0:755 ] && [ "$(stat -c %u:%a "$inbox")" = 10001:700 ]; then
+    return 0
+  fi
+  if [ "$uid" = 0 ]; then chown 0 "$dir" || return 1; fi
+  chmod 0755 "$dir" || return 1
+  # В прежнем общем каталоге могли остаться посторонние файлы. Сохранить их до записи журналов от root.
+  local file quarantine
+  while IFS= read -r -d '' file; do
+    quarantine="$(mktemp -d "$DATA_ROOT/state/updater-old.XXXXXX")" && mv -T -- "$file" "$quarantine/entry" || return 1
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 ! -name request.txt ! -name inbox \
+    \( ! -type f -o ! -uid "$uid" -o -links +1 -o -perm -0002 \) -print0)
+  if [ -L "$inbox" ] || { [ -e "$inbox" ] && [ ! -d "$inbox" ]; }; then
+    quarantine="$(mktemp -d "$DATA_ROOT/state/updater-old.XXXXXX")" && mv -T -- "$inbox" "$quarantine/entry" || return 1
+  fi
+  [ -d "$inbox" ] || mkdir -m 700 "$inbox" || return 1
+  if [ "$uid" = 0 ]; then
+    chown 10001 "$inbox" && chmod 0700 "$inbox"
+  elif [ "$uid" = 10001 ] || [ "${CMD:-}" = selftest ]; then
+    chmod 0700 "$inbox"
+  else
+    # При запуске без root владелец сохраняет доступ, дополнительная ACL выдаётся только uid backend.
+    chmod 0700 "$inbox" && updater_uid_acl "$inbox" ---
+  fi
+}
+
 load_env() { # load_env ФАЙЛ — переменные .env в окружение (только строки KEY=VALUE)
   local f="${1:-$ENV_FILE}"
   [ -f "$f" ] || die "Файл настроек $f не найден. Создайте его: cp .env.example .env (или scripts/install.sh)"
@@ -144,17 +210,52 @@ preflight() { # PF_MODE=pull|build — какой источник образо�
   [ "$PF_FAIL" -eq 0 ]
 }
 
+# Парный .bak может быть перенесён с другого сервера. Читаем только литерал ключа, не исполняя файл.
+backup_key_matches() {
+  local bk="$1" name="${1##*/}" pair
+  if ! [[ "$name" =~ ^(.+)-db-([0-9]{8}-[0-9]{6})(-.*)?\.dump$ ]]; then
+    warn "Не удалось определить парную копию .env по имени дампа. Восстановите исходные имена файлов."; return 1
+  fi
+  pair="$(dirname -- "$bk")/${BASH_REMATCH[1]}-env-${BASH_REMATCH[2]}.bak"
+  [ -f "$pair" ] && [ -r "$pair" ] || { warn "Для сверки ключа нужна парная копия $(basename -- "$pair") рядом с дампом."; return 1; }
+  python3 - "$pair" <<'CHECK_KEY' || { warn "APP_MASTER_KEY не совпадает с парной копией .env или ключ некорректен. Укажите исходный ключ перед восстановлением."; return 1; }
+import base64
+import hmac
+import os
+import shlex
+import sys
+
+try:
+    raw = ""
+    with open(sys.argv[1], encoding="utf-8") as saved:
+        for line in saved:
+            if line.startswith("APP_MASTER_KEY="):
+                raw = line.partition("=")[2]
+    [value] = shlex.split(raw, comments=True)
+    original = base64.b64decode(value, validate=True)
+    current = base64.b64decode(os.environ.get("APP_MASTER_KEY", ""), validate=True)
+except (ValueError, OSError):
+    sys.exit(1)
+sys.exit(0 if len(original) == 32 and hmac.compare_digest(original, current) else 1)
+CHECK_KEY
+}
+
 # restore_db_exact ДАМП [ВИД] — точный возврат внутренней базы к копии: текущая база не удаляется, а переименовывается (<имя>_<вид>_<время>, вид по умолчанию failed),
 # создаётся пустая база и в неё восстанавливается копия; при ошибке прежняя база возвращается на место.
 restore_db_exact() {
+  backup_key_matches "$1" && restore_verified_db "$@" 7<"$1"
+}
+
+# Дескриптор удерживает проверенный дамп при ротации копий перед восстановлением.
+restore_verified_db() {
   local bk="$1" db="$POSTGRES_DB" keep
-  [ -s "$bk" ] || { warn "Резервная копия $bk не найдена — восстановление базы невозможно"; return 1; }
+  [ -s /dev/fd/7 ] || { warn "Резервная копия $bk не найдена — восстановление базы невозможно"; return 1; }
   keep="${db}_${2:-failed}_$(date +%Y%m%d%H%M%S)"
   dc stop backend worker pentest >/dev/null 2>&1
   local q='psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -tAc'
   dc exec -T postgres sh -c "$q \"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()\"" >/dev/null 2>&1
   dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$db\" RENAME TO \"$keep\"'" >/dev/null || { warn "Не удалось отложить текущую базу — восстановление не начато"; return 1; }
-  if dc exec -T postgres sh -c "$q 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'" >/dev/null && dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$db" --no-owner --exit-on-error < "$bk"; then
+  if dc exec -T postgres sh -c "$q 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'" >/dev/null && dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$db" --no-owner --exit-on-error <&7; then
     action_log "база восстановлена из копии $(basename "$bk"); прежняя база сохранена как $keep"
     return 0
   fi

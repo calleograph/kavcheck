@@ -40,6 +40,10 @@ class Channel:
     def __init__(self, directory: str):
         self.dir = Path(directory)
 
+    @property
+    def request_dir(self) -> Path:
+        return self.dir / "inbox" if (self.dir / "inbox").is_dir() else self.dir
+
     def _json(self, name: str) -> dict | None:
         try:
             data = json.loads((self.dir / name).read_text(encoding="utf-8"))
@@ -66,7 +70,7 @@ class Channel:
         stalled = available and busy and not interrupted and out_at and now - out_at > STALL_WARN_S
         boot = _boot_id()
         boot_changed = bool(hb and hb.get("boot_id") and boot and hb["boot_id"] != boot)
-        return {**st, "available": available, "heartbeat_age_s": None if age is None else int(age), "request_pending": (self.dir / "request.txt").exists(), "interrupted": interrupted,
+        return {**st, "available": available, "heartbeat_age_s": None if age is None else int(age), "request_pending": (self.request_dir / "request.txt").exists() or (self.dir / "request.txt").exists(), "interrupted": interrupted,
                 "stalled_s": int(now - out_at) if stalled else None, "api_outdated": available and int((hb or op).get("updater_api") or 1) < UPDATER_API, "updater_api": (hb or op).get("updater_api"),
                 "helper_pid": (hb or {}).get("pid"), "boot_changed": boot_changed, "down_reason": "" if available else self._down_reason(hb, op, age, boot_changed),
                 "operation_alive": None if not hb else hb.get("op_alive"), "starts_10m": (hb or {}).get("starts_10m"), "script_sha": ((hb or {}).get("script_sha") or "")[:12]}
@@ -171,7 +175,7 @@ class Channel:
             raise ValueError("target")
         rid = uuid.uuid4().hex[:16]
         body = "\n".join([f"id={rid}", f"action={action}", f"target={target}", f"mode={mode}", f"by={_SAFE.sub('_', by)[:60]}", f"at={int(time.time())}"]) + "\n"
-        tmp = self.dir / f".request.{rid}.tmp"
+        tmp = self.request_dir / f".request.{rid}.tmp"
         tmp.write_text(body, encoding="utf-8")
-        tmp.replace(self.dir / "request.txt")
+        tmp.replace(tmp.parent / "request.txt")
         return rid

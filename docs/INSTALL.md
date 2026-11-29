@@ -45,6 +45,10 @@ PostgreSQL скачивается по закреплённому дайджес
 
 ## Reverse proxy
 
+При прямом подключении аудит и сессии используют адрес TCP-клиента контейнера web. За внешним прокси укажите в `.env` его IP, видимый контейнером web, например `TRUSTED_PROXY_CIDRS=192.0.2.10`. Прокси на хосте Docker может быть виден по адресу шлюза сети Compose. Пустой список за таким прокси объединит клиентов под его адресом. Эта настройка требуется и при обновлении ранее установленной версии. Примените изменения через `./scripts/ctl.sh up`.
+
+Для нескольких прокси укажите их IP или выделенные CIDR через запятую и число прокси в `TRUSTED_PROXY_HOPS` (по умолчанию 1). Проверка идёт от web по цепочке до первого недоверенного адреса. Порт backend предназначен для внутренней сети приложения.
+
 Пример для nginx (TLS завершается на прокси, приложение получает `X-Forwarded-Proto`):
 
 ```nginx
@@ -57,7 +61,7 @@ server {
         proxy_pass http://127.0.0.1:18080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
     }
@@ -68,7 +72,7 @@ server {
         proxy_pass http://127.0.0.1:18080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
     }

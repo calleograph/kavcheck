@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth.deps import SessionUser, client_ip, current_session, get_db, require_user
+from ..auth.deps import SessionUser, current_session, get_db, require_user
 from ..auth.service import AuthError
 from ..config import origin_allowed
 from ..models import KscSource, User
@@ -93,7 +93,7 @@ async def set_quick(request: Request, body: dict = Body(...), su: SessionUser = 
 async def login(body: LoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """Первый шаг входа. Ответ — сведения о пользователе и cookie сессии либо {totp_required, challenge}, если нужен код второго фактора."""
     _check_origin(request)
-    ip = client_ip(request)
+    ip = request.state.client_ip
     journal = request.app.state.journal
     try:
         result = await request.app.state.auth.login(db, body.login, body.password, body.domain)
@@ -114,7 +114,7 @@ async def login(body: LoginIn, request: Request, response: Response, db: AsyncSe
 async def login_totp(body: TotpLoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """Второй шаг входа: код из приложения-аутентификатора или резервный код."""
     _check_origin(request)
-    ip = client_ip(request)
+    ip = request.state.client_ip
     try:
         result = await request.app.state.auth.complete_totp(db, body.challenge, body.code)
     except AuthError as exc:

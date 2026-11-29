@@ -13,11 +13,15 @@ import json
 import shutil
 import time
 import zipfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterator
 from urllib.parse import quote
+from xml.etree.ElementTree import ParseError
+
+from defusedxml.common import DefusedXmlException
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -26,7 +30,7 @@ from ..models import VdbRecord, VdbSource, utcnow
 from . import parsers, store
 from .fetch import FetchError, Http, tempdir
 from .normalize import Rec
-from .stream import iter_array, sha256_stream
+from .stream import batches, iter_array, sha256_stream
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 NVD_FEEDS = "https://nvd.nist.gov/feeds/json/cve/2.0"
@@ -205,46 +209,62 @@ async def run_kev(ctx: RunCtx) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ БДУ ФСТЭК
-def _is_zip(path: Path) -> bool:
-    """Подпись ZIP по двум байтам: выгрузка до 400 МБ не читается в память целиком (повреждённый архив дальше честно даёт ошибку)."""
-    with path.open("rb") as f:
-        return f.read(2) == b"PK"
+BDU_MAX_UNPACKED = 2 << 30  # штатная выгрузка XML превышает 660 МиБ
+BDU_MAX_RATIO = 200
+BDU_MAX_ENTRIES = 4096
 
 
-def _open_xml(path: Path):
-    if _is_zip(path):
-        z = zipfile.ZipFile(path)
-        names = [n for n in z.namelist() if n.lower().endswith(".xml")]
-        if not names:
-            raise ValueError("в архиве нет XML")
-        return z.open(names[0])
-    return path.open("rb")
+def _bdu_records(path: Path) -> Iterator[Rec]:
+    with path.open("rb") as data:
+        signature = data.read(2)
+        data.seek(0)
+        if signature != b"PK":
+            if path.stat().st_size > BDU_MAX_UNPACKED:
+                raise FetchError("XML БДУ превышает предел размера")
+            yield from parsers.parse_bdu(data)
+            return
+
+        # ZipFile сразу считывает весь каталог ZIP и создаёт объект на каждую запись.
+        end = zipfile._EndRecData(data)
+        if not end:
+            raise FetchError("Файл выгрузки БДУ повреждён")
+        if end[zipfile._ECD_ENTRIES_TOTAL] > BDU_MAX_ENTRIES or end[zipfile._ECD_SIZE] > (2 << 20):
+            raise FetchError("Каталог ZIP БДУ превышает предел размера")
+        with zipfile.ZipFile(data) as archive:
+            infos = archive.infolist()
+            if len(infos) > BDU_MAX_ENTRIES or sum(i.file_size for i in infos) > BDU_MAX_UNPACKED:
+                raise FetchError("Распакованный архив БДУ превышает допустимый объём или число файлов")
+            # У ZipExtFile только Stored и Deflate ограничивают выход каждого чтения размером порции.
+            if any(i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or i.flag_bits & 1 for i in infos):
+                raise FetchError("Архив БДУ должен использовать ZIP Stored или Deflate без шифрования")
+            if any(i.file_size > BDU_MAX_RATIO * i.compress_size for i in infos):
+                raise FetchError("Слишком высокая степень сжатия в архиве БДУ")
+            xml = next((i for i in infos if i.filename.lower().endswith(".xml")), None)
+            if xml is None:
+                raise FetchError("В архиве БДУ нет XML")
+            # CRC основного XML проверяет ZipExtFile при чтении до конца.
+            for info in infos:
+                if info is not xml:
+                    with archive.open(info) as part:
+                        while part.read(1 << 20):
+                            pass
+            with archive.open(xml) as stream:
+                yield from parsers.parse_bdu(stream)
 
 
 async def _bdu_parse(ctx: RunCtx, path: Path) -> None:
-    if _is_zip(path):
-        try:
-            bad = zipfile.ZipFile(path).testzip()
-        except zipfile.BadZipFile as exc:
-            raise FetchError(f"Файл выгрузки БДУ повреждён ({exc})") from None
-        if bad:
-            raise FetchError(f"Файл выгрузки БДУ повреждён (запись {bad})")
     await ctx.begin_full()
-    batch: list[Rec] = []
     try:
-        with _open_xml(path) as stream:
-            for rec in parsers.parse_bdu(stream):
-                batch.append(rec)
-                if len(batch) >= BATCH:
-                    await ctx.save(batch, refresh=False)
-                    await ctx.progress(f"разбор выгрузки БДУ: записей {ctx.fetched}")
-                    batch = []
-    except Exception as exc:  # noqa: BLE001 — xml.etree.ParseError
-        if type(exc).__name__ == "ParseError":
-            raise FetchError("Файл выгрузки БДУ не является корректным XML (обрыв или повреждение)") from None
-        raise
-    if batch:
-        await ctx.save(batch, refresh=False)
+        with closing(_bdu_records(path)) as records:
+            async for batch in batches(records, BATCH):
+                await ctx.save(batch, refresh=False)
+                await ctx.progress(f"разбор выгрузки БДУ: записей {ctx.fetched}")
+    except DefusedXmlException:
+        raise FetchError("XML БДУ содержит запрещённое объявление DTD или сущности") from None
+    except ParseError:
+        raise FetchError("Файл выгрузки БДУ не является корректным XML (обрыв или повреждение)") from None
+    except zipfile.BadZipFile as exc:
+        raise FetchError(f"Файл выгрузки БДУ повреждён ({exc})") from None
     await ctx.progress("проверка целостности и замена данных")
     await ctx.finish_full()
 
@@ -616,7 +636,7 @@ async def _oval_feeds(ctx: RunCtx) -> None:
                 continue
             await ctx.progress(f"фид «{name}»: разбор и запись")
             try:
-                n = await oval.store_feed(ctx.sm, name, oval.batches(oval.parse(dest)))
+                n = await oval.store_feed(ctx.sm, name, batches(oval.parse(dest)))
             except Exception as exc:  # noqa: BLE001 — повреждённый фид не должен ломать остальные; прежние определения этого фида сохраняются (транзакция откатывается)
                 raise FetchError(f"Фид «{name}»: файл не разобран ({type(exc).__name__}: {str(exc)[:120]})") from None
         except FetchError as exc:

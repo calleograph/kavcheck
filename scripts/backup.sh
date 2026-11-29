@@ -8,14 +8,38 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 KEEP=14; LABEL=""
 while [ $# -gt 0 ]; do case "$1" in --env) ENV_FILE="$2"; shift 2 ;; --keep) KEEP="$2"; shift 2 ;; --label) LABEL="-$2"; shift 2 ;; *) die "Неизвестный аргумент: $1" ;; esac; done
+[[ "$KEEP" =~ ^[0-9]+$ ]] || die "--keep должен быть неотрицательным целым числом"
 load_env; validate_project_name; require_vars DATA_ROOT POSTGRES_USER POSTGRES_DB
 BACKUP_DIR="${BACKUP_DIR:-$DATA_ROOT/backups}"; mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
-TS="$(date +%Y%m%d-%H%M%S)"
+# Метка общая для дампа и .env, в том числе у одновременных запросов с разными label.
+exec 6<"$BACKUP_DIR"; flock -x 6
+while :; do
+  TS="$(date +%Y%m%d-%H%M%S)"
+  ENV_COPY="$BACKUP_DIR/${COMPOSE_PROJECT_NAME}-env-${TS}.bak"
+  [ -e "$ENV_COPY" ] || break
+  sleep 1
+done
 OUT="$BACKUP_DIR/${COMPOSE_PROJECT_NAME}-db-${TS}${LABEL}.dump"
 [ "$(svc_state postgres)" != missing ] || die "Контейнер postgres не запущен"
-dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data='zc_*' > "$OUT.tmp" && mv "$OUT.tmp" "$OUT" && chmod 600 "$OUT"
-cp -p "$ENV_FILE" "$BACKUP_DIR/${COMPOSE_PROJECT_NAME}-env-${TS}.bak" && chmod 600 "$BACKUP_DIR/${COMPOSE_PROJECT_NAME}-env-${TS}.bak"
+(
+  umask 077
+  trap 'rm -f -- "$OUT.tmp" "$ENV_COPY.tmp"' EXIT
+  cp -- "$ENV_FILE" "$ENV_COPY.tmp"
+  dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data='zc_*' > "$OUT.tmp"
+  chmod 600 "$OUT.tmp" "$ENV_COPY.tmp"
+  mv -- "$ENV_COPY.tmp" "$ENV_COPY"
+  mv -- "$OUT.tmp" "$OUT"
+)
 ok "Резервная копия: $OUT ($(du -h "$OUT" | cut -f1)); копия .env рядом (содержит секреты, права 600)"
-ls -1t "$BACKUP_DIR"/${COMPOSE_PROJECT_NAME}-db-*.dump 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
-ls -1t "$BACKUP_DIR"/${COMPOSE_PROJECT_NAME}-env-*.bak 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
+# У старых .bak сохранена дата исходного .env. Ротация по метке в имени удерживает пары вместе.
+shopt -s nullglob
+dumps=("$BACKUP_DIR"/"$COMPOSE_PROJECT_NAME"-db-*.dump)
+if [ "$KEEP" -lt "${#dumps[@]}" ]; then
+  for ((i=0; i<${#dumps[@]}-10#$KEEP; i++)); do rm -f -- "${dumps[i]}"; done
+fi
+for pair in "$BACKUP_DIR"/"$COMPOSE_PROJECT_NAME"-env-*.bak; do
+  ts="${pair##*-env-}"; ts="${ts%.bak}"
+  matching=("$BACKUP_DIR"/"$COMPOSE_PROJECT_NAME-db-$ts"-*.dump)
+  [ -f "$BACKUP_DIR/$COMPOSE_PROJECT_NAME-db-$ts.dump" ] || [ "${#matching[@]}" -gt 0 ] || rm -f -- "$pair"
+done
 backups_json 2>/dev/null || true

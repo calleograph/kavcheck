@@ -16,7 +16,7 @@ cd ../frontend && npm install && npm run dev        # http://localhost:5173, п�
 
 Списки: `components/Infinite.tsx` — `useInfinite` (порции с сервера, фильтры в `deps`, память списка и места прокрутки на сеанс), `VirtualRows` (виртуализация строк таблицы, `@tanstack/react-virtual`; `scrollEl` — для боковой панели), `ListFoot` (подвал), `useKept` (фильтры на сеанс), `staticList`/`useStaticList` (уже загруженный массив). Постраничных кнопок нет. Списки по щелчку на числе или версии — `components/HostsDrawer.tsx` (боковая панель; её состояние — в параметрах адреса, чтобы «Назад» из карточки возвращал к ней). Выбор программ каталога — `selection.ts` (localStorage по источнику). Тяжёлые наборы (компьютеры продукта, выбранных записей реестра, защиты, уязвимостей) строятся одним запросом к KSC и кэшируются, порции берутся из кэша.
 
-Backend локально: `DATABASE_URL=postgresql+asyncpg://… APP_MASTER_KEY=… COOKIE_SECURE=false APP_PUBLIC_URL=http://localhost:5173 .venv/bin/uvicorn app.main:app_factory --factory --reload`.
+Backend локально: `DATABASE_URL=postgresql+asyncpg://… APP_MASTER_KEY=… COOKIE_SECURE=false APP_PUBLIC_URL=http://localhost:5173 .venv/bin/uvicorn app.main:app_factory --factory --no-proxy-headers --reload`.
 
 Полная среда в Docker: `cp .env.example .env`, заполнить, `./scripts/install.sh --build`.
 

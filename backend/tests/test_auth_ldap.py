@@ -247,6 +247,36 @@ async def test_zone_owner_without_access_rule_logs_into_the_portal_only(client, 
     assert (await client.get("/api/v1/hosts")).status_code == 403
 
 
+def test_proxy_chain_stops_at_untrusted_peer_and_invalid_hop(monkeypatch):
+    from app.auth.deps import pick_client_ip
+
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "192.0.2.10, 192.0.2.11")
+    settings = Settings(trusted_proxy_hops=2)
+    assert pick_client_ip("192.0.2.1, 192.0.2.11", "192.0.2.10", settings) == "192.0.2.1"
+    assert pick_client_ip("192.0.2.1, 192.0.2.2", "192.0.2.10", settings) == "192.0.2.2"
+    assert pick_client_ip("192.0.2.1, unknown", "192.0.2.10", settings) == "192.0.2.10"
+
+
+async def test_session_address_from_trusted_web(client, app):
+    from app.models import Session
+
+    app.state.settings.web_proxy_host = "localhost"
+    client.headers.update({"X-Kav-Peer": "192.0.2.20", "X-Forwarded-For": "192.0.2.1"})
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        assert await db.scalar(select(Session.ip)) == "192.0.2.20"
+
+
+async def test_direct_backend_uses_socket_peer(client, app):
+    from app.models import Session
+
+    app.state.settings.web_proxy_host = "192.0.2.10"
+    client.headers.update({"X-Kav-Peer": "192.0.2.20", "X-Forwarded-For": "192.0.2.1"})
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        assert await db.scalar(select(Session.ip)) == "127.0.0.1"
+
+
 async def test_sessions_expiry_proxy_and_password_change(client, app):
     from datetime import timedelta
 
