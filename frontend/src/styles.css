@@ -2262,7 +2262,7 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .detection-events .event-action { width: 25%; }
 .detection-events th { white-space: normal; }
 .detection-events .sub, .detection-events td { overflow-wrap: anywhere; }
-@media (max-width: 700px) { .detection-events .event-time { width: 75px; } }
+@media (max-width: 700px) { .detection-events .event-time { width: 96px; } }
 @media (max-width: 1050px) {
   .detection-grid { grid-template-columns: minmax(0, 1fr); }
 }
