@@ -1,4 +1,4 @@
-"""PDF отчёта (reportlab): тот же документ, что у XLSX, HTML и CSV, — для просмотра и передачи. Книжная ориентация не используется: таблицы широкие, лист — A4 альбомный.
+"""PDF отчёта (reportlab): печатное представление документа на A4. Широкие таблицы выводятся на альбомном листе.
 
 Порядок подачи — как в HTML (reports/layout.py): шапка организации и условия → показатели → сводные таблицы → подробности. В PDF у таблицы не больше `MAX_COLS` столбцов (краткий состав из layout
 либо первые) и не больше `ROW_LIMIT` строк: PDF предназначен для чтения, полный набор данных — в Excel и CSV (это написано в самом файле). Кириллица — встроенный шрифт DejaVu Sans (лицензия — рядом).
@@ -59,7 +59,8 @@ def write_pdf(path: Path, doc: dict) -> None:
     from reportlab.lib.units import mm  # noqa: PLC0415
     from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # noqa: PLC0415
 
-    W, _H = landscape(A4)
+    page_size = A4 if doc.get("detection_categories") else landscape(A4)
+    W, _H = page_size
     m = 12 * mm
     avail = W - 2 * m
     base = ParagraphStyle("b", fontName="DV", fontSize=8.5, leading=11, textColor=colors.HexColor("#14181d"))
@@ -167,5 +168,5 @@ def write_pdf(path: Path, doc: dict) -> None:
         canvas.drawRightString(W - m, 7 * mm, f"Стр. {d.page}")
         canvas.restoreState()
 
-    SimpleDocTemplate(str(path), pagesize=landscape(A4), leftMargin=m, rightMargin=m, topMargin=m, bottomMargin=13 * mm, title=doc["title"][:200], author="KAV Checker").build(story, onFirstPage=footer, onLaterPages=footer)
+    SimpleDocTemplate(str(path), pagesize=page_size, leftMargin=m, rightMargin=m, topMargin=m, bottomMargin=13 * mm, title=doc["title"][:200], author="KAV Checker").build(story, onFirstPage=footer, onLaterPages=footer)
 

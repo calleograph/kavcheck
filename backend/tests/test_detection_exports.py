@@ -67,3 +67,13 @@ async def test_detection_report_files_and_access(app, client):
     await login(client, "viewer", "Viewer-Passw0rd-123")
     assert (await client.get(path + "xlsx")).status_code == 404
     assert (await client.post("/api/v1/quick/preview", json=request)).status_code == 403
+
+
+
+def test_pivot_device_labels_remain_distinct_after_excel_text_cleaning():
+    from app.reports.detection_xlsx import _labels
+
+    labels = _labels({("a", 1): "PC\x01", ("b", 2): "pc", ("c", 3): "PC [a/1]", ("c", 4): " pc [a/1] #2 "})
+    assert len({v.casefold() for v in labels.values()}) == 4
+    assert labels["a", 1] == "PC [a/1] #3"
+    assert labels["c", 3] == "PC [a/1]"

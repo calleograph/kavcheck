@@ -6,7 +6,13 @@ from app.api import schemas as S
 ITEM = {"kind": "pattern", "name_like": "Telegram*", "op": "lt", "value": "7.3.3"}
 
 
-REQUIRED = {"quick_zone": {"zone_ids": ["none"]}, "quick_vulns": {"cves": ["CVE-2024-0001"]}, "quick_extvulns": {"vuln_keys": ["CVE-2024-0001"]}, "quick_hosts": {"host_ids": [1]}}
+REQUIRED = {
+    "quick_zone": {"zone_ids": ["none"]},
+    "quick_vulns": {"cves": ["CVE-2024-0001"]},
+    "quick_extvulns": {"vuln_keys": ["CVE-2024-0001"]},
+    "quick_hosts": {"host_ids": [1]},
+    "quick_detections": {"start": "2026-01-05T07:00:00Z", "end": "2026-01-12T07:00:00Z"},
+}
 
 
 def test_audit_params_zone_null_means_all_hosts():

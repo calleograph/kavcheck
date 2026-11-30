@@ -54,12 +54,14 @@ async def detection_summary(db, source_ids, start, end, *, group="", category=""
 
 def document(data, start, end):
     top = data["top"]
+    top_count = sum(r["count"] for r in top)
+    share = f"{top_count / data['total']:.1%}".replace(".", ",") if data["total"] else "—"
     conditions = [{"label": "Период", "text": period_text(start, end)}, {"label": "Охват источников",
                   "text": "Выбранный период дочитан" if data["complete"] else "Неполные данные за выбранный период"}]
     conditions += [{"label": label, "text": val} for label, val in data.get("selection", [])]
     return {"title": "Топ-10 ПК по срабатываниям", "conditions": conditions, "detection_categories": data["categories"],
             "metrics": [metric("total", "Обнаружения", data["total"]), metric("hosts", "Устройства", data["devices"]),
-                        metric("top", "В первой десятке", sum(r["count"] for r in top))],
+                        metric("top", "В первой десятке", top_count), metric("share", "Доля первой десятки", share)],
             "notes": ["Каждая запись истории вирусной активности KSC учитывается один раз. Повторная обработка объекта обновляет результат.",
                       "Начало периода включено, конец исключён. Полный рейтинг и подробности доступны в Excel, все обнаружения — также в CSV."],
             "tables": [{"id": "ranking", "title": "Первые десять устройств", "columns": [col("device", "Устройство"), col("source_name", "Источник"),

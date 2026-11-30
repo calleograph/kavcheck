@@ -14,12 +14,12 @@ from ..ksc.hosts import ip_str
 from ..models import Detection, DetectionScan, KscSource, utcnow
 from ..services.jobs import JOBS, LeaseLost
 from ..services.resources import RES
+from . import POLL_INTERVAL
 from .classify import TYPES, classify
 from .read import scans, years_ago
 
 log = logging.getLogger("app.detections")
 PAGE = 250
-INTERVAL = timedelta(minutes=15)
 OVERLAP = timedelta(days=8)
 KSC_ERRORS = {
     "auth": "KSC отклонил учётные данные источника",
@@ -151,7 +151,7 @@ async def loop(sm, sources, journal):
                 pending = {sid: t for sid, t in pending.items() if not t.done()}
                 for src in active:
                     previous = last.get(src.id)
-                    if src.id not in pending and (not previous or utcnow() - previous.at >= INTERVAL):
+                    if src.id not in pending and (not previous or utcnow() - previous.at >= POLL_INTERVAL):
                         task = asyncio.create_task(_poll(sm, sources, src, journal))
                         pending[src.id] = task
                         task.add_done_callback(finished)

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, false, func, or_, select, tuple_
 
 from ..models import Detection as D, DetectionScan as Scan, KscSource
+from . import POLL_INTERVAL
 from .classify import CATEGORIES
 
 
@@ -26,7 +27,7 @@ def period_bounds(period: str, now: datetime, until: datetime | None = None):
             end -= timedelta(days=7)
         end = end.astimezone(timezone.utc)
         return end - timedelta(days=7), end
-    end = min(until, now) if until else now
+    end = until if until and now - POLL_INTERVAL <= until <= now else now
     if period == "rolling_week":
         return end - timedelta(days=7), end
     if period == "ten_years":

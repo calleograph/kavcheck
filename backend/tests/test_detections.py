@@ -19,6 +19,8 @@ START = END - timedelta(days=7)
 def test_bounds_and_types():
     assert R.period_bounds("week", END) == (START, END)
     assert R.period_bounds("week", END - timedelta(seconds=1))[1] == START
+    assert R.period_bounds("rolling_week", END, until=END - timedelta(days=30)) == (START, END)
+    assert R.period_bounds("month", END, until=END - timedelta(minutes=5))[1] == END - timedelta(minutes=5)
     assert R.period_bounds("ten_years", END)[0].year == END.year - 10
     assert R.period_bounds("month", datetime(2024, 3, 31, tzinfo=timezone.utc))[0].day == 29
     assert [classify(t, "") for t in ("Вредоносная ссылка", "70", "Вредоносные утилиты", "троянское приложение", "другое приложение", "Рекламная программа", "65", "99")] == [

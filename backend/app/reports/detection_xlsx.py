@@ -17,6 +17,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ..services.jobs import touch_current
 from .export import safe_text
 from .xlsx import Book
 
@@ -52,6 +53,31 @@ def _safe(value):
     return value
 
 
+def _labels(names):
+    # Excel группирует текст без учёта регистра. Очищенные имена и буквальные имена с нашим суффиксом тоже могут совпадать.
+    clean = {key: _safe(name).strip() or f"#{key[1]}" for key, name in names.items()}
+    reserved = Counter(name.casefold() for name in clean.values())
+    used = set()
+    for key, name in clean.items():
+        if reserved[name.casefold()] > 1:
+            base = f"{name} [{key[0]}/{key[1]}]"
+            name = base
+            n = 1
+            while name.casefold() in reserved or name.casefold() in used:
+                n += 1
+                name = f"{base} #{n}"
+        clean[key] = name
+        used.add(name.casefold())
+    return clean
+
+
+def _progress(index, cancelled):
+    if index % 512 == 0:
+        touch_current()
+        if cancelled():
+            raise RuntimeError("cancelled")
+
+
 def _pivots(book, details, counts, number, names):
     suffix = "" if number == 1 else f" ({number})"
     ranked = book.sheet("Лист4" + suffix)
@@ -69,7 +95,7 @@ def _pivots(book, details, counts, number, names):
     names = [title for _, title in FIELDS]
     fields = [cache.CacheField(name=n, sharedItems=cache.SharedItems()) for n in names]
     fields[idx].sharedItems = cache.SharedItems(_fields=[Text(v=k) for k in labels])
-    source = cache.WorksheetSource(sheet=details.ws.title, ref=f"A1:{get_column_letter(len(names))}{details.rows}")
+    source = cache.WorksheetSource(sheet=details.ws.title, ref=f"A1:{get_column_letter(len(names))}{max(details.rows, 2)}")
     pc = cache.CacheDefinition(cacheSource=cache.CacheSource(type="worksheet", worksheetSource=source), cacheFields=fields,
                                saveData=False, refreshOnLoad=True, enableRefresh=True, recordCount=details.rows - 1,
                                createdVersion=6, refreshedVersion=6)
@@ -161,7 +187,8 @@ def _populate(book, directory, data, period, csv_path, cancelled):
     rank.freeze()
     _header(rank, ["Устройство", "Источник", "ID устройства", "Количество"])
     names = {}
-    for r in _rows(directory / "ranking"):
+    for index, r in enumerate(_rows(directory / "ranking")):
+        _progress(index, cancelled)
         if rank.rows > MAX_DATA:
             rank.filter(4)
             rank = book.sheet(f"Рейтинг ({len(names) // MAX_DATA + 1})")
@@ -170,14 +197,14 @@ def _populate(book, directory, data, period, csv_path, cancelled):
             _header(rank, ["Устройство", "Источник", "ID устройства", "Количество"])
         rank.append([_safe(r["device"]), _safe(r["source_name"]), str(r["host_id"]), r["count"]])
         names[(r["source_id"], r["host_id"])] = r["device"] or f'#{r["host_id"]}'
-    frequencies = Counter(v.casefold() for v in names.values())
-    names = {key: _safe(name if frequencies[name.casefold()] == 1 else f"{name} [{key[0]}/{key[1]}]") for key, name in names.items()}
+    names = _labels(names)
     rank.filter(4)
     summary = book.sheet("Summary")
     summary.widths(55, 35, 18)
     summary.freeze()
     _header(summary, ["Обнаруженный объект", "Тип объекта", "Количество"])
     for index, r in enumerate(_rows(directory / "objects")):
+        _progress(index, cancelled)
         if index and index % MAX_DATA == 0:
             summary.filter(3)
             summary = book.sheet(f"Summary ({index // MAX_DATA + 1})")
@@ -195,8 +222,7 @@ def _populate(book, directory, data, period, csv_path, cancelled):
         if writer:
             writer.writerow([title for _, title in FIELDS])
         for n, row in enumerate(_rows(directory / "details")):
-            if n % 512 == 0 and cancelled():
-                raise RuntimeError("cancelled")
+            _progress(n, cancelled)
             if n and n % MAX_DATA == 0:
                 details.filter(len(FIELDS))
                 _pivots(book, details, counts, part, names)
