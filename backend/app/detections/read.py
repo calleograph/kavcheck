@@ -71,11 +71,17 @@ def validate_period(start, end):
     return start, end
 
 
-async def _selection(db, source_ids, start, end, *, category, group, snapshot):
+def validate_scope(source_ids, host_id, top_only):
+    if host_id is not None and (top_only or len(source_ids) != 1):
+        raise ValueError("Для срабатываний одного ПК укажите ровно один источник")
+
+
+async def _selection(db, source_ids, start, end, *, category, group, snapshot, host_id=None, top_only=False):
     start, end = validate_period(start, end)
     if category and category not in CATEGORIES:
         raise ValueError("Неизвестная группа срабатываний")
     ids = _uuids(source_ids)
+    validate_scope(ids, host_id, top_only)
     selected = await scans(db, ids, snapshot)
     visible = [and_(D.source_id == sid, D.revision <= scan.revision,
                     or_(D.until_revision.is_(None), D.until_revision > scan.revision)) for sid, scan in selected.items()]
@@ -85,6 +91,11 @@ async def _selection(db, source_ids, start, end, *, category, group, snapshot):
         conditions.append(D.category == category)
     if group:
         conditions.append(D.group_name == group)
+    if host_id is not None:
+        conditions.append(D.host_id == host_id)
+    if top_only:
+        leaders = _rank_query(conditions, selected).limit(10).subquery()
+        conditions.append(tuple_(D.source_id, D.host_id).in_(select(leaders.c.source_id, leaders.c.host_id)))
     return ids, selected, base, conditions
 
 
@@ -102,8 +113,8 @@ def _rank_row(row, selected):
     return {**row, "source_id": str(row["source_id"]), "source_name": selected[row["source_id"]].source_name}
 
 
-async def summary(db, source_ids, start, end, *, category="", group="", snapshot=None):
-    ids, selected, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot)
+async def summary(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
+    ids, selected, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
     missing = set(ids) - selected.keys()
     names = dict((await db.execute(select(KscSource.id, KscSource.name).where(KscSource.id.in_(missing)))).all()) if missing else {}
     coverage, token = [], {}
@@ -120,15 +131,15 @@ async def summary(db, source_ids, start, end, *, category="", group="", snapshot
     devices = leaders[0]["device_total"] if leaders else 0
     for row in leaders:
         del row["device_total"]
-    top = [_rank_row(row, selected) for row in leaders]
+    top = [dict(_rank_row(row, selected), host_key=str(row["host_id"])) for row in leaders]
     groups = (await db.scalars(select(D.group_name).where(*base, D.group_name != "").distinct().order_by(D.group_name))).all()
     return {"start": start, "end": end, "snapshot": token, "complete": bool(coverage) and all(c["complete"] for c in coverage),
             "coverage": coverage, "total": sum(counts.values()), "devices": devices, "groups": groups,
             "top": top, "categories": [{"key": k, "label": label, "count": counts.get(k, 0)} for k, label in CATEGORIES.items()]}
 
 
-async def ranking(db, source_ids, start, end, *, category="", group="", snapshot=None):
-    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot)
+async def ranking(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
+    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
     rows = await db.stream(_rank_query(where, selected).execution_options(yield_per=500))
     try:
         async for row in rows.mappings():
@@ -137,23 +148,38 @@ async def ranking(db, source_ids, start, end, *, category="", group="", snapshot
         await rows.close()
 
 
-async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, hosts=None):
-    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot)
+def _detail_query(where):
+    return select(D).where(*where).order_by(D.found_at.desc(), D.source_id, D.host_id, D.event_id)
+
+
+def _detail_row(row, selected):
+    return {**row.data, "source_id": str(row.source_id), "source_name": selected[row.source_id].source_name,
+            "event_id": row.event_id, "host_id": row.host_id, "found_at": row.found_at, "device": row.device,
+            "group": row.group_name, "category": row.category, "category_label": CATEGORIES[row.category]}
+
+
+async def detail_page(db, source_ids, start, end, *, offset=0, limit=50, total=None, **filters):
+    _, selected, _, where = await _selection(db, source_ids, start, end, **filters)
+    if total is None:
+        total = await db.scalar(select(func.count()).select_from(D).where(*where))
+    rows = (await db.scalars(_detail_query(where).offset(offset).limit(limit))).all()
+    return {"items": [_detail_row(row, selected) for row in rows], "total": total, "offset": offset, "limit": limit}
+
+
+async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, hosts=None):
+    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
     if hosts is not None:
         where.append(tuple_(D.source_id, D.host_id).in_([(uuid.UUID(str(s)), h) for s, h in hosts]))
-    query = select(D).where(*where).order_by(D.found_at.desc(), D.source_id, D.host_id, D.event_id)
-    rows = await db.stream_scalars(query.execution_options(yield_per=500))
+    rows = await db.stream_scalars(_detail_query(where).execution_options(yield_per=500))
     try:
         async for r in rows:
-            yield {**r.data, "source_id": str(r.source_id), "source_name": selected[r.source_id].source_name, "event_id": r.event_id,
-                   "host_id": r.host_id, "found_at": r.found_at, "device": r.device, "group": r.group_name,
-                   "category": r.category, "category_label": CATEGORIES[r.category]}
+            yield _detail_row(r, selected)
     finally:
         await rows.close()
 
 
-async def object_counts(db, source_ids, start, end, *, category="", group="", snapshot=None):
-    _, _, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot)
+async def object_counts(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
+    _, _, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
     threat, name = D.data["threat"].as_string(), D.data["type_name"].as_string()
     subtotals = select(threat.label("threat"), name.label("type_name")).where(*where).subquery()
     c = subtotals.c

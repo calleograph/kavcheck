@@ -533,6 +533,9 @@ class QuickDetections(Params):
     ksc_group: str = Field(default="", max_length=512)
     snapshot: dict[str, Annotated[int, Field(ge=0)]] | None = Field(default=None, max_length=1000)
 
+    host_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    top_only: bool = False
+
     @model_validator(mode="after")
     def valid_period(self):
         from ..detections.read import validate_period

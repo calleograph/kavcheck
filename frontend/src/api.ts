@@ -69,8 +69,13 @@ export interface DetectionSummary {
   start: string; end: string; snapshot: Record<string, number>; complete: boolean; total: number; devices: number;
   coverage: { source_id: string; source_name: string; from_at: string | null; until_at: string | null; error: string; complete: boolean }[];
   categories: { key: DetectionCategory; label: string; count: number }[];
-  top: { source_id: string; source_name: string; host_id: number; device: string; count: number }[];
+  top: { source_id: string; source_name: string; host_id: number; host_key?: string; device: string; count: number }[];
   groups: string[];
+}
+export interface DetectionEvent {
+  source_id: string; source_name: string; host_id: string | number; event_id: string | number; found_at: string; device: string;
+  group: string; category_label: string; type_name: string; threat: string; action: string; result_event: string;
+  object: string; account: string; product: string; product_version: string; ip: string;
 }
 export type EvGroup = "detections" | "notcured" | "resolved" | "attacks";
 export interface EvSummary { days: number; unit: "hour" | "day"; types: { key: string; title: string; group: EvGroup; n: number; hosts: number }[]; totals: Record<EvGroup, number>; hosts: Record<EvGroup | "any_hosts", number>;
@@ -603,6 +608,9 @@ export const api = {
   protection: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<ProtHost> & { summary: ProtSummary | null; unsupported?: string[] }>("GET", `/protection${qs(p)}`),
   events: {
     detections: (p: Record<string, string>, scope: string) => req<DetectionSummary>("GET", `/events/detections${qs(p)}`, undefined, { sourceId: scope }),
+    detectionDetails: (p: { start: string; end: string; snapshot: DetectionSummary["snapshot"]; group: string; category: string;
+      host_id?: string; top_only?: boolean; offset: number; limit: number }, scope: string) =>
+      req<Page<DetectionEvent>>("POST", "/events/detections/details", p, { sourceId: scope }),
     summary: (days: number, refresh?: boolean) => req<EvSummary>("GET", `/events/summary${qs({ days, refresh })}`),
     list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<SecEvent> & { days?: number; unsupported?: string[] }>("GET", `/events${qs(p)}`),
   },
@@ -682,7 +690,7 @@ export const api = {
     sessions: (p: Record<string, string | number | boolean | undefined | null>) => req<SessionsNow>("GET", `/devices/sessions${qs(p)}`),
     status: () => req<DevicesStatus>("GET", "/devices/status"),
     poll: () => req<{ queued: number }>("POST", "/devices/poll"),
-    card: (sid: string, hid: number, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${hid}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
+    card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
   },
   adaudit: {
     state: (run?: string, include_inactive = false) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive })}`),

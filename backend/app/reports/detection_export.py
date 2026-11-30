@@ -39,16 +39,25 @@ def _comment(row):
     return " · ".join(p for p in parts if p)
 
 
-async def detection_summary(db, source_ids, start, end, *, group="", category="", snapshot=None, personal_groups=()):
+async def detection_summary(db, source_ids, start, end, *, group="", category="", snapshot=None, personal_groups=(),
+                            host_id=None, top_only=False, detail_limit=20, include_comments=True):
     start, end = _at(start), _at(end)
-    data = await read.summary(db, source_ids, start, end, group=group, category=category, snapshot=snapshot)
-    hosts = [(r["source_id"], r["host_id"]) for r in data["top"]]
-    evidence = await read.evidence(db, source_ids, start, end, hosts=hosts, personal_groups=personal_groups,
-                                   category=category, group=group, snapshot=data["snapshot"]) if hosts else []
-    by = {(str(r["source_id"]), r["host_id"]): r for r in evidence}
-    data["top"] = [dict(r, comment=_comment(by.get((str(r["source_id"]), r["host_id"]), {}))) for r in data["top"]]
+    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+    data = await read.summary(db, source_ids, start, end, **filters)
+    filters["snapshot"] = data["snapshot"]
+    if include_comments:
+        hosts = [(r["source_id"], r["host_id"]) for r in data["top"]]
+        evidence = await read.evidence(db, source_ids, start, end, hosts=hosts, personal_groups=personal_groups,
+                                       category=category, group=group, snapshot=data["snapshot"]) if hosts else []
+        by = {(str(r["source_id"]), r["host_id"]): r for r in evidence}
+        data["top"] = [dict(r, comment=_comment(by.get((str(r["source_id"]), r["host_id"]), {}))) for r in data["top"]]
     data["selection"] = [(label, val) for label, val in (("Группа KSC", group), ("Вид срабатывания",
                         next((c["label"] for c in data["categories"] if c["key"] == category), category))) if val]
+    if host_id is not None or top_only:
+        device = data["top"][0]["device"] if data["top"] else ""
+        data["scope"] = "События топ-10 ПК" if top_only else f"Срабатывания ПК · {device or f'ID {host_id}'}"
+        data["selection"].append(("Устройства", data["scope"]))
+        data["details"] = (await read.detail_page(db, source_ids, start, end, limit=detail_limit, total=data["total"], **filters))["items"]
     return jsonable_encoder(data)
 
 
@@ -59,7 +68,7 @@ def document(data, start, end):
     conditions = [{"label": "Период", "text": period_text(start, end)}, {"label": "Охват источников",
                   "text": "Выбранный период дочитан" if data["complete"] else "Неполные данные за выбранный период"}]
     conditions += [{"label": label, "text": val} for label, val in data.get("selection", [])]
-    return {"title": "Топ-10 ПК по срабатываниям", "conditions": conditions, "detection_categories": data["categories"],
+    doc = {"title": data.get("scope", "Топ-10 ПК по срабатываниям"), "conditions": conditions, "detection_categories": data["categories"],
             "metrics": [metric("total", "Обнаружения", data["total"]), metric("hosts", "Устройства", data["devices"]),
                         metric("top", "В первой десятке", top_count), metric("share", "Доля первой десятки", share)],
             "notes": ["Каждая запись истории вирусной активности KSC учитывается один раз. Повторная обработка объекта обновляет результат.",
@@ -68,6 +77,17 @@ def document(data, start, end):
                         col("count", "Срабатывания", "num")], "rows": top},
                        {"id": "coverage", "title": "Данные источников", "columns": [col("source_name", "Источник"), col("from_at", "Начало (UTC)", "date"),
                         col("until_at", "Дочитано до (UTC)", "date"), col("error", "Состояние сбора")], "rows": data["coverage"]}]}
+
+    if "details" in data:
+        doc["metrics"] = doc["metrics"][:2]
+        doc["tables"][0]["title"] = "Рейтинг выбранных устройств"
+        details = data["details"]
+        if len(details) < data["total"]:
+            doc["notes"].append(f"Показано {len(details)} из {data['total']} срабатываний. Все строки — в Excel и CSV.")
+        doc["tables"].insert(0, {"id": "detections", "title": "Срабатывания", "rows": details, "columns": [
+            col("found_at", "Время (UTC)", "date"), col("device", "Устройство"), col("source_name", "Источник"),
+            col("category_label", "Категория"), col("threat", "Обнаружение"), col("object", "Путь или адрес"), col("action", "Обработка")]})
+    return doc
 
 
 def json_value(value):
@@ -100,11 +120,12 @@ async def _spool(path, rows, cancelled):
 
 
 async def write_detection_report(db, *, path: Path, source_ids, start, end, group="", category="", snapshot=None,
-                                 personal_groups=(), csv_path=None, cancelled=lambda: False):
+                                 personal_groups=(), host_id=None, top_only=False, csv_path=None, cancelled=lambda: False):
     start, end = _at(start), _at(end)
-    data = await detection_summary(db, source_ids, start, end, group=group, category=category, snapshot=snapshot, personal_groups=personal_groups)
     args = (db, source_ids, start, end)
-    filters = dict(category=category, group=group, snapshot=data["snapshot"])
+    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+    data = await detection_summary(*args, **filters, personal_groups=personal_groups, detail_limit=100)
+    filters["snapshot"] = data["snapshot"]
     # Длительная упаковка XML работает в отдельном потоке. В памяти только порция исходных строк и индекс устройств.
     with TemporaryDirectory(dir=path.parent) as tmp:
         folder = Path(tmp)

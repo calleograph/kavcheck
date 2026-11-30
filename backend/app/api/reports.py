@@ -235,10 +235,12 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         from ..auth.deps import source_scope
 
         sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
-        from ..detections.read import scans
+        from ..detections.read import scans, validate_scope
 
         try:
-            revisions = await scans(db, [s.id for s in sources], params["snapshot"])
+            ids = [s.id for s in sources]
+            validate_scope(ids, params["host_id"], params["top_only"])
+            revisions = await scans(db, ids, params["snapshot"])
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         params["snapshot"] = {str(s.id): revisions[s.id].revision if s.id in revisions else 0 for s in sources}

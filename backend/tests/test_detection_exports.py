@@ -64,6 +64,57 @@ async def test_detection_report_files_and_access(app, client):
     assert len(list(csv.reader(io.StringIO((await client.get(path + "csv")).content.decode("utf-8-sig")), delimiter=";"))) == 245
     assert "<svg" in (await client.get(path + "html")).text
     assert (await client.get(path + "pdf")).content.startswith(b"%PDF")
+    detail_url = "/api/v1/events/detections/details"
+    params = {**args, "snapshot": selection["snapshot"], "group": "Тест", "category": "links"}
+    headers = {"X-Source-Id": str(sid)}
+    by_pc = await client.post(detail_url, json={**params, "host_id": 1, "offset": 4, "limit": 5}, headers=headers)
+    assert by_pc.status_code == 200, by_pc.text
+    assert by_pc.json()["total"] == 40
+    assert [r["event_id"] for r in by_pc.json()["items"]] == ["36", "35", "34", "33", "32"]
+    assert {r["host_id"] for r in by_pc.json()["items"]} == {"1"}
+    leaders = await client.post(detail_url, json={**params, "top_only": True, "limit": 200}, headers=headers)
+    assert leaders.status_code == 200 and leaders.json()["total"] == 228, leaders.text
+    assert leaders.json()["items"][0]["host_id"] == "10"
+    conflicting = await client.post(detail_url, json={**params, "top_only": True, "host_id": 1}, headers=headers)
+    assert conflicting.status_code == 422
+    assert (await client.post(detail_url, json={**params, "snapshot": {}, "host_id": 1}, headers=headers)).status_code == 422
+
+    other = await client.post("/api/v1/admin/sources", json={"name": "Другой тест", "host": "second.example.local",
+                             "database": "example", "username": "reader", "password": "fixture-only"})
+    assert other.status_code < 300, other.text
+    other_sid = uuid.UUID(other.json()["id"])
+    async with app.state.session_maker() as db:
+        db.add(DetectionScan(source_id=other_sid, revision=1, at=end, from_at=start, until_at=end, last_full=end, source_name="Другой тест"))
+        db.add(Detection(source_id=other_sid, event_id=1, host_id=1, found_at=start + timedelta(minutes=1), revision=1,
+                         device="ПК-01", group_name="Тест", category="links", data={}))
+        await db.commit()
+    all_headers = {"X-Source-Id": "all"}
+    pinned = await client.post(detail_url, json={**params, "top_only": True, "limit": 1}, headers=all_headers)
+    assert pinned.status_code == 200 and pinned.json()["total"] == 228
+    both_snapshots = {**params["snapshot"], str(other_sid): 1}
+    combined = await client.post(detail_url, json={**params, "snapshot": both_snapshots, "host_id": 1}, headers=all_headers)
+    assert combined.status_code == 422
+    denied_scope = await client.post(detail_url, json={**params, "snapshot": both_snapshots, "top_only": True}, headers=headers)
+    assert denied_scope.status_code == 422
+    wrong_category = await client.post(detail_url, json={**params, "category": "malware", "host_id": 1}, headers=headers)
+    assert wrong_category.json()["total"] == 0
+
+    scoped = {**request, "params": {**request["params"], "host_id": "1", "ksc_group": "Тест", "category": "links"}}
+    scoped_preview = await client.post("/api/v1/quick/preview", json=scoped)
+    assert scoped_preview.status_code == 200, scoped_preview.text
+    assert scoped_preview.json()["total"] == 40 and len(scoped_preview.json()["items"]) == 20
+    create = await client.post("/api/v1/reports", json=scoped)
+    assert create.status_code == 201, create.text
+    scoped_id = create.json()["id"]
+    async with app.state.session_maker() as db:
+        await runner.run_job(await db.get(ReportJob, uuid.UUID(scoped_id)))
+    scoped_path = f"/api/v1/reports/{scoped_id}/download/"
+    workbook = load_workbook(io.BytesIO((await client.get(scoped_path + "xlsx")).content))
+    assert workbook["Лист4"]["B3"].value == 40 and workbook["Details"].max_row == 41
+    assert {c.value for c in workbook["Details"]["C"][1:]} == {"ПК-01"}
+    assert "Путь или адрес" in (await client.get(scoped_path + "html")).text
+    assert (await client.get(scoped_path + "pdf")).content.startswith(b"%PDF")
+
     await login(client, "viewer", "Viewer-Passw0rd-123")
     assert (await client.get(path + "xlsx")).status_code == 404
     assert (await client.post("/api/v1/quick/preview", json=request)).status_code == 403

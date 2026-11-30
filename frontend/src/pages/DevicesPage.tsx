@@ -145,7 +145,7 @@ function CardModal({ id, service, onClose, ctx }: { id: string; service: boolean
     let active = true;
     setD(null);
     setErr("");
-    api.devices.card(sid, Number(hid), service).then((result) => { if (active) setD(result); })
+    api.devices.card(sid, hid ?? "", service).then((result) => { if (active) setD(result); })
       .catch((e: ApiError) => { if (active) setErr(e.message); });
     return () => { active = false; };
   }, [sid, hid, service]);

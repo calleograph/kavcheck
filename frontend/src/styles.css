@@ -2255,6 +2255,7 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .detection-top th:last-child { width: 116px; }
 .detection-top td:nth-child(2) { overflow-wrap: anywhere; }
 .detection-top .hb-track { display: block; margin: 3px 0 0 auto; height: 4px; width: 60px; }
+.detection-events .sub, .detection-events td { overflow-wrap: anywhere; }
 @media (max-width: 1050px) {
   .detection-grid { grid-template-columns: minmax(0, 1fr); }
 }

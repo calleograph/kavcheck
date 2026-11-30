@@ -272,7 +272,8 @@ class Runner:
                 async with self._sm() as db:
                     data = await write_detection_report(db, path=d / "report.xlsx", csv_path=d / "report.csv",
                                 source_ids=[uuid.UUID(k) for k in job.source_ids], start=p["start"], end=p["end"],
-                                category=p["category"], group=p["ksc_group"], snapshot=p["snapshot"], cancelled=ctx.cancelled)
+                                category=p["category"], group=p["ksc_group"], snapshot=p["snapshot"],
+                                host_id=p.get("host_id"), top_only=p.get("top_only", False), cancelled=ctx.cancelled)
                 doc = document(data, p["start"], p["end"])
                 doc.update(kind=job.kind, generated_at=ctx.now.isoformat(), source=job.source_name, org=org)
             else:

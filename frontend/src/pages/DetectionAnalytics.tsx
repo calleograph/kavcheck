@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, isAnalyst, type DetectionCategory, type DetectionSummary } from "../api";
+import { api, isAnalyst, type DetectionCategory, type DetectionEvent, type DetectionSummary } from "../api";
 import type { Ctx } from "../App";
 import { DetectionDonut } from "../components/Charts";
+import { Modal } from "../components/Dialogs";
 import { DeviceLink } from "../components/EolBits";
-import { FilterBar } from "../components/FilterBar";
+import { ExpandCell, ExpandedRow, ExpandTh, SafeText, useExpanded, XGrid, XItem } from "../components/ExpandRow";
+import { CountButton, FilterBar, ReportButton } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
+import { ListFoot, useInfinite, usePanel, VirtualRows } from "../components/Infinite";
 import { buildQuickReport, downloadReport, QuickReportPanel } from "../components/QuickReport";
-import { Empty, SkelRows } from "../components/ui";
-import { num, plural } from "../util";
+import { Empty, SkelRows, ToTop } from "../components/ui";
+import { maskSecrets, num, plural } from "../util";
 
 const PERIODS = [
   ["week", "Отчётная неделя"], ["rolling_week", "Последние 7 суток"], ["month", "Последний месяц"],
@@ -18,6 +21,64 @@ const moscow = new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dat
 const stamp = (iso: string) => moscow.format(new Date(iso));
 const localInput = (ms: number) => new Date(ms + 3 * 3600_000).toISOString().slice(0, 16);
 const pct = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 1 });
+type RankingHost = DetectionSummary["top"][number];
+type Selection = {
+  start: string; end: string; snapshot: DetectionSummary["snapshot"]; sourceIds: string[]; scope: string;
+  group: string; category: string; categoryLabel: string; count: number; host?: RankingHost;
+};
+
+function DetectionDetails({ selection, listKey, canReport, onClose }: { selection: Selection; listKey: string; canReport: boolean; onClose: () => void }) {
+  const { start, end, scope, snapshot, sourceIds, group, category, categoryLabel, count, host } = selection;
+  const target = host ? { host_id: host.host_key ?? String(host.host_id) } : { top_only: true };
+  const subject = host ? `${host.device || `ID ${target.host_id}`} · ${host.source_name}` : "ПК из топ-10";
+  const title = `Срабатывания · ${subject}`;
+  const lede = [`${stamp(start)} — ${stamp(end)} МСК`, group, categoryLabel].filter(Boolean).join(" · ");
+  const scroll = useRef<HTMLDivElement>(null);
+  const exp = useExpanded();
+  const [report, setReport] = useState(false);
+  const closeReport = useCallback(() => setReport(false), []);
+  const list = useInfinite<DetectionEvent & { id: string }>(listKey, [selection], async (offset, limit) => {
+    const page = await api.events.detectionDetails({ start, end, snapshot, group, category, ...target, offset, limit }, scope);
+    return { ...page, items: page.items.map((event) => ({ ...event, id: `${event.source_id}:${event.host_id}:${event.event_id}:${event.found_at}` })) };
+  }, 50);
+  return <>
+    <Modal side title={title} lede={lede} onClose={onClose} scrollRef={scroll}>
+      <div className="dp-bar">
+        <span className="dp-count"><b>{num(count)}</b> <span className="muted">{plural(count, "срабатывание", "срабатывания", "срабатываний")}</span></span>
+        {canReport && <ReportButton onClick={() => setReport(true)} title="Сформировать отчёт по срабатываниям из этого списка" />}
+      </div>
+      {list.initial ? <SkelRows rows={6} cols={4} /> : list.items.length ? <div className="table-scroll"><table className="table compact virt detection-events">
+        <thead><tr><ExpandTh /><th scope="col">Время · МСК</th>{!host && <th scope="col">Устройство</th>}<th scope="col">Обнаружение</th><th scope="col">Действие KSC</th></tr></thead>
+        <VirtualRows group list={list} colSpan={host ? 4 : 5} estimate={56} scrollEl={scroll} row={(event) => <tbody>
+          <tr><ExpandCell id={event.id} open={exp.has(event.id)} onToggle={() => exp.toggle(event.id)} label={maskSecrets(event.threat) || stamp(event.found_at)} />
+            <td className="small nowrap">{stamp(event.found_at)}</td>
+            {!host && <td><DeviceLink sourceId={event.source_id} hostId={event.host_id} name={event.device || `ID ${event.host_id}`} /><span className="sub">{event.source_name}</span></td>}
+            <td><b>{maskSecrets(event.threat) || "—"}</b><span className="sub">{event.type_name || event.category_label}</span></td>
+            <td>{maskSecrets(event.action) || "—"}</td>
+          </tr>
+          <ExpandedRow id={event.id} open={exp.has(event.id)} colSpan={host ? 4 : 5}>
+            <XGrid>
+              {event.object && <XItem wide label="Файл или адрес"><SafeText text={event.object} /></XItem>}
+              <XItem label="Вид срабатывания">{event.category_label}</XItem>
+              <XItem label="Учётная запись">{maskSecrets(event.account)}</XItem>
+              <XItem label="Приложение">{maskSecrets([event.product, event.product_version].filter(Boolean).join(" · "))}</XItem>
+              <XItem label="Группа KSC">{event.group}</XItem>
+              <XItem label="IP-адрес">{event.ip}</XItem>
+              <XItem label="Код события обработки">{maskSecrets(event.result_event)}</XItem>
+              <XItem label="ID обнаружения">{event.event_id}</XItem>
+            </XGrid>
+          </ExpandedRow>
+        </tbody>} />
+      </table></div> : list.error ? <div className="alert error" role="alert">
+        <div className="alert-body">{list.error}</div><button type="button" className="btn mini" onClick={list.reload}>Повторить</button>
+      </div> : <Empty icon="checkCircle" title="Срабатывания не найдены" />}
+      {list.items.length > 0 && <ListFoot list={list} scrollEl={scroll} />}
+      <ToTop target={scroll} after={700} />
+    </Modal>
+    {report && <QuickReportPanel kind="quick_detections" title={title} lede={lede} params={{ start, end, snapshot, category, ksc_group: group, ...target }}
+      sourceIds={sourceIds} activityDays={0} options={{ scope: false }} canReport={canReport} onClose={closeReport} />}
+  </>;
+}
 
 function Coverage({ data }: { data: DetectionSummary }) {
   return <details className="disclosure mt">
@@ -45,6 +106,8 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
   const requestKey = JSON.stringify([period, start, end, group, category, scope, revision]);
   const [answer, setAnswer] = useState<{ key: string; data?: DetectionSummary; error?: string }>();
   const [report, setReport] = useState(false);
+  const [details, setDetails] = usePanel<Selection>(`detection-details:${ctx.me.user.id}`);
+  const closeDetails = useCallback(() => setDetails(null), [setDetails]);
   const [download, setDownload] = useState<{ key: string; busy: boolean; message?: string; error?: string }>();
   const data = answer?.key === requestKey ? answer.data : undefined;
   const error = answer?.key === requestKey ? answer.error : undefined;
@@ -87,6 +150,13 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
   const categoryOptions = data?.categories ?? answer?.data?.categories ?? [];
   const categoryLabel = categoryOptions.find((c) => c.key === category)?.label ?? category;
   const totalTop = data?.top.reduce((sum, row) => sum + row.count, 0) ?? 0;
+  const showDetails = (host?: RankingHost) => {
+    if (!data) return;
+    const { start, end, snapshot } = data;
+    setDetails({ start, end, scope: host?.source_id ?? scope,
+      snapshot: host ? { [host.source_id]: snapshot[host.source_id] } : snapshot,
+      sourceIds: host ? [host.source_id] : sourceIds, group, category, categoryLabel, count: host?.count ?? totalTop, host });
+  };
   return <div className="detections">
     <FilterBar primary={<>
       <label className="field">Период<select aria-label="Период" value={period} onChange={(e) => choosePeriod(e.target.value)}>
@@ -128,11 +198,12 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
           <Coverage data={data} />
         </div>
         <div className="card flush detection-top"><div className="card-head"><h2>Топ-10 ПК</h2>
-          <span className="muted small">{num(totalTop)} {plural(totalTop, "срабатывание", "срабатывания", "срабатываний")}</span></div>
+          <span className="muted small"><CountButton n={totalTop} label="Открыть срабатывания всех ПК из топ-10" onClick={() => showDetails()} /> {plural(totalTop, "срабатывание", "срабатывания", "срабатываний")}</span></div>
           {data.top.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th scope="col" className="num">Место</th><th scope="col">Устройство</th><th scope="col" className="num">Количество</th></tr></thead>
-            <tbody>{data.top.map((h, i) => <tr key={`${h.source_id}:${h.host_id}`}>
-              <td className="num muted">{i + 1}</td><td><DeviceLink sourceId={h.source_id} hostId={h.host_id} name={h.device || `ID ${h.host_id}`} />
-                <span className="sub">{h.source_name}</span></td><td className="num" title={`${pct.format(h.count / data.total)} срабатываний выборки`}><b>{num(h.count)}</b>
+            <tbody>{data.top.map((h, i) => <tr key={`${h.source_id}:${h.host_key ?? h.host_id}`}>
+              <td className="num muted">{i + 1}</td><td><DeviceLink sourceId={h.source_id} hostId={h.host_key ?? h.host_id} name={h.device || `ID ${h.host_key ?? h.host_id}`} />
+                <span className="sub">{h.source_name}</span></td><td className="num" title={`${pct.format(h.count / data.total)} срабатываний выборки`}>
+                  <CountButton n={h.count} label={`Открыть срабатывания ${h.device || `ID ${h.host_key ?? h.host_id}`}`} onClick={() => showDetails(h)} />
                   <span className="hb-track" aria-hidden><i className="tone-protection" style={{ width: `${h.count / data.top[0].count * 100}%` }} /></span></td>
             </tr>)}</tbody></table></div> :
             <Empty icon={data.complete ? "checkCircle" : "clock"} title={data.complete ? "Срабатываний нет" : "Нет сохранённых обнаружений"}>
@@ -142,5 +213,7 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
       {report && <QuickReportPanel kind="quick_detections" title="Топ-10 ПК по срабатываниям" params={reportParams} sourceIds={sourceIds} activityDays={0}
         options={{ scope: false }} canReport={canReport} onClose={() => setReport(false)} />}
     </>}
+    {details && <DetectionDetails key={JSON.stringify(details)} selection={details} listKey={`detection-details:${ctx.me.user.id}:${JSON.stringify(details)}`}
+      canReport={canReport} onClose={closeDetails} />}
   </div>;
 }

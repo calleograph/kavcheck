@@ -71,8 +71,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
     if body.kind == "quick_detections":
         from uuid import UUID
         from ..auth.deps import source_scope
-        from ..reports.detection_export import document
-        from ..detections import read
+        from ..reports.detection_export import detection_summary, document
         from .reports import _sources, validate_params
 
         if not su.is_analyst:
@@ -82,17 +81,18 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             ids = [UUID(x) for x in body.source_ids]
             sources = await _sources(db, su, ids, None) if ids else await source_scope(request, su, db)
             ids = [s.id for s in sources]
-            data = await read.summary(db, ids, datetime.fromisoformat(p["start"]), datetime.fromisoformat(p["end"]),
-                                      group=p["ksc_group"], category=p["category"], snapshot=p["snapshot"])
+            data = await detection_summary(db, ids, p["start"], p["end"], group=p["ksc_group"], category=p["category"],
+                                           snapshot=p["snapshot"], host_id=p["host_id"], top_only=p["top_only"], include_comments=False)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
-        data["selection"] = [("Группа KSC", p["ksc_group"])] if p["ksc_group"] else []
-        if p["category"]:
-            data["selection"].extend(("Вид срабатывания", c["label"]) for c in data["categories"] if c["key"] == p["category"])
         doc = document(data, p["start"], p["end"])
         now = datetime.now(timezone.utc).isoformat()
         doc.update(kind=body.kind, generated_at=now, source=", ".join(s.name for s in sources))
-        return _answer(doc, now)
+        out = _answer(doc, now)
+        if "details" in data:
+            out.update(total=data["total"], preview_rows=len(data["details"]))
+            out["doc"]["tables"][0]["n"] = data["total"]
+        return out
     if body.kind == "quick_employee_protection":
         await require_employee_protection(request, su, db)
         try:

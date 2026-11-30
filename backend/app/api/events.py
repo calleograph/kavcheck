@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user, source_scope
 from ..detections import read as D
@@ -63,3 +65,30 @@ async def detections(start: datetime | None = None, end: datetime | None = None,
         return await D.summary(db, source_ids, start, end, category=category, group=group, snapshot=token)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+class DetectionDetailsIn(BaseModel):
+    start: datetime
+    end: datetime
+    snapshot: dict[str, Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]] = Field(max_length=1000)
+    category: str = Field(default="", max_length=12)
+    group: str = Field(default="", max_length=512)
+    host_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    top_only: bool = False
+    offset: int = Field(default=0, ge=0, le=2**31 - 1)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+@router.post("/detections/details")
+async def detection_details(body: DetectionDetailsIn, db=Depends(get_db), sources: list[KscSource] = Depends(source_scope)):
+    ids = [s.id for s in sources if str(s.id) in body.snapshot]
+    if not ids or len(ids) != len(body.snapshot):
+        raise HTTPException(status_code=422, detail="Срез относится к другому набору источников")
+    try:
+        data = await D.detail_page(db, ids, **body.model_dump())
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    for row in data["items"]:
+        row["event_id"] = str(row["event_id"])
+        row["host_id"] = str(row["host_id"])
+    return data

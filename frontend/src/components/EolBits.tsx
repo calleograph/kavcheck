@@ -30,8 +30,8 @@ export function EolDates({ f }: { f: Pick<EolFinding, "eol_from" | "eoes_from" |
 }
 
 /** Ссылка на карточку устройства (подготовленные данные, пользователи, EOL). */
-export const deviceLink = (sourceId: string, hostId: number) => `/devices?card=${sourceId}:${hostId}`;
-export function DeviceLink({ sourceId, hostId, name }: { sourceId: string; hostId: number; name: string }) {
+export const deviceLink = (sourceId: string, hostId: number | string) => `/devices?card=${sourceId}:${hostId}`;
+export function DeviceLink({ sourceId, hostId, name }: { sourceId: string; hostId: number | string; name: string }) {
   return <Link to={deviceLink(sourceId, hostId)} className="strong-link">{name}</Link>;
 }
 
