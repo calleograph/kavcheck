@@ -11,7 +11,12 @@ CREATE TABLE dbo.v_akpub_host (
   wstrWinName nvarchar(256) NULL, wstrWinDomain nvarchar(256) NULL, nIp bigint NULL, wstrOSName nvarchar(256) NULL, nPlatformType int NULL, nVersionMajor int NULL, nVersionMinor int NULL,
   nOsBuildNumber int NULL, nGroup int NOT NULL, tmLastNagentConnected datetime NULL, tmLastVisible datetime NULL, tmLastInfoUpdate datetime NULL, tmLastUpdate datetime NULL,
   tmLastFullScan datetime NULL, tmSystemLastStarted datetime NULL, tmCreated datetime NULL, nStatus int NOT NULL DEFAULT 0, nLastRtpState int NULL, nLastRtpErrorCode int NULL,
-  bIsSlaveServer bit NOT NULL DEFAULT 0, nPkgMgrType int NULL, nComputerType int NULL, nProcType int NULL, nVirusCount int NULL, nUncured int NULL, nConnectionIp bigint NULL);
+  bIsSlaveServer bit NOT NULL DEFAULT 0, nPkgMgrType int NULL, nComputerType int NULL, nProcType int NULL, nVirusCount int NULL, nUncured int NULL, nConnectionIp bigint NULL, nVServer int NULL);
+CREATE TABLE dbo.v_akpub_virus_activity (
+  nEventVirus bigint NOT NULL, nHostId bigint NOT NULL, tmVirusFoundTime datetime NOT NULL,
+  nEventResult bigint NULL, result_ev varchar(50) NULL, wstrVirusName nvarchar(512) NULL, wstrTypeId nvarchar(512) NULL,
+  wstrObject nvarchar(512) NULL, wstrAction nvarchar(1000) NULL, wstrAccount nvarchar(64) NULL, product_name nvarchar(32) NULL,
+  product_version nvarchar(32) NULL, bLocal bit NULL, PRIMARY KEY(nEventVirus,nHostId,tmVirusFoundTime));
 CREATE TABLE dbo.Hosts (nId bigint PRIMARY KEY, nIpPeer bigint NULL, nIpAddress bigint NULL, nNsaIp bigint NULL);
 CREATE TABLE dbo.hst_inventory_products (
   nId bigint PRIMARY KEY, strID char(32) NOT NULL, wstrDisplayName nvarchar(256) NOT NULL, wstrDisplayVersion nvarchar(256) NULL, wstrPublisher nvarchar(256) NULL,
@@ -224,4 +229,9 @@ INSERT INTO dbo.keys_installed VALUES (1, N'служебная', 0);
 IF NOT EXISTS (SELECT 1 FROM sys.sql_logins WHERE name = 'kavcheck_ro') CREATE LOGIN kavcheck_ro WITH PASSWORD = 'KavCheck-Test-Pass-1', CHECK_POLICY = OFF; -- private-data: ignore (тестовый пароль синтетической базы)
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = 'kavcheck_ro') CREATE USER kavcheck_ro FOR LOGIN kavcheck_ro;
 ALTER ROLE db_datareader ADD MEMBER kavcheck_ro;
+GO
+INSERT INTO dbo.v_akpub_virus_activity (nEventVirus,nHostId,tmVirusFoundTime,wstrTypeId,wstrVirusName,nEventResult,result_ev)
+VALUES (801,2,'2026-01-07T01:02:03.003','61','Trojan.Example',NULL,NULL),
+       (802,2,'2026-01-07T01:02:03.003','61','Trojan.Example',NULL,NULL),
+       (803,9999,'2026-01-07T01:02:03.007','71',NULL,810,'GNRL_EV_OBJECT_BLOCKED');
 GO

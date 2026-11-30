@@ -22,7 +22,7 @@ from ..services.logq import SPANS, audit_stmt, journal_stmt
 from .quick import Ctx, col, metric
 
 TITLE = {"licenses": "Лицензии", "journal": "Журнал событий", "audit": "Журнал действий", "users": "Пользователи KAV Checker", "components": "Компоненты", "bi_imports": "Журнал импорта BI",
-         "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек"}
+         "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек"}
 LIC_STATE = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "perpetual": "бессрочная", "unknown": "срок неизвестен"}
 LEVEL_RU = {"debug": "отладка", "info": "сведения", "warn": "предупреждение", "error": "ошибка"}
 ROLE_RU = {"admin": "Администратор", "security": "Специалист по ИБ", "analyst": "Аналитик", "viewer": "Просмотр"}
@@ -217,7 +217,42 @@ async def _inv_auto_fill(db, _p: dict, _ctx: Ctx) -> dict:
                         "columns": [col("field", "Поле карточки"), col("enabled", "Автозаполнение"), col("changed", "Изменено карточек", "num")], "rows": rows}]}
 
 
-VIEWS = {"licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "components": _components,
+async def _mail_schedules(db, _p: dict, ctx: Ctx) -> dict:
+    from ..models import ReportSchedule, Zone
+    from ..zones import detection_mail as DM
+    from ..zones.schedule import describe
+
+    zones = {str(i): n for i, n in await db.execute(select(Zone.id, Zone.name))}
+    sources = {str(i): n for i, n in await db.execute(select(KscSource.id, KscSource.name))}
+    rows = []
+    for s in await _paged(db, select(ReportSchedule), ReportSchedule.name, ctx):
+        filters = s.filters or {}
+        weekly = filters.get("report_type") == DM.TYPE
+        rows.append({"name": s.name, "type": DM.TITLE if weekly else "Отчёт по зонам", "enabled": "Да" if s.enabled else "Нет",
+                     "sources": ", ".join(sources.get(v, v) for v in filters.get("source_ids", [])) or "Все источники",
+                     "scope": (filters.get("group") or "Все группы") if weekly else (", ".join(zones.get(v, v) for v in s.zone_ids) or "Все зоны"),
+                     "recipients": ", ".join(filters.get("recipients", [])) if weekly else "Получатели зон",
+                     "when": describe(s.frequency, s.weekday, s.monthday, s.at_time, s.tz), "next": s.next_run_at, "last": s.last_run_at})
+    return {"tables": [{"id": "rows", "title": TITLE["mail_schedules"], "columns": [col("name", "Название"), col("type", "Вид"), col("enabled", "Включено"),
+                        col("sources", "Источники"), col("scope", "Область"), col("recipients", "Получатели"), col("when", "Когда"),
+                        col("next", "Следующий запуск (UTC)", "date"), col("last", "Последний запуск (UTC)", "date")], "rows": rows}]}
+
+
+async def _mail_outbox(db, p: dict, ctx: Ctx) -> dict:
+    from ..models import MailOutbox
+    from ..services.logq import outbox_stmt
+
+    states = {"accepted": "Принято", "sending": "Отправляется", "queued": "В очереди", "failed": "Не отправлено", "skipped": "Пропущено"}
+    records = await _paged(db, outbox_stmt(p.get("status", ""), p.get("q", "")), MailOutbox.created_at.desc(), ctx)
+    rows = [{"created": r.created_at, "name": r.zone_name, "period": r.period_key, "subject": r.subject,
+             "to": ", ".join(r.to_addrs), "cc": ", ".join(r.cc_addrs), "status": states.get(r.status, r.status),
+             "attempts": r.attempts, "sent": r.sent_at, "error": r.last_error} for r in records]
+    return {"tables": [{"id": "rows", "title": TITLE["mail_outbox"], "columns": [col("created", "Создано (UTC)", "date"), col("name", "Отчёт"), col("period", "Период"),
+                        col("subject", "Тема"), col("to", "Кому"), col("cc", "Копия"), col("status", "Статус"), col("attempts", "Попыток", "num"),
+                        col("sent", "Принято (UTC)", "date"), col("error", "Ошибка")], "rows": rows}]}
+
+
+VIEWS = {"mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "components": _components,
          "bi_imports": _bi_imports, "geoip": _geoip, "inv_auto_fill": _inv_auto_fill}
 
 

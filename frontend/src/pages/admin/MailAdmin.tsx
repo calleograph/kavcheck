@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type ApiError, type OutboxRow, type Schedule, type SourceRef, type ZoneBrief } from "../../api";
+import { api, type ApiError, type DetectionLetter, type OutboxRow, type Schedule, type SourceRef, type ZoneBrief } from "../../api";
 import { SecretInput, secretToSend } from "../../components/Common";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
@@ -8,6 +8,9 @@ import { ListFoot, useInfinite, type Chunk } from "../../components/Infinite";
 import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
 import { fmt, num } from "../../util";
 import { DEFAULT_ZONE_CATS, ZONE_CATEGORIES } from "../zoneCats";
+
+import { DetectionSchedule, detectionTitle } from "./DetectionSchedule";
+import { AdminReportButton } from "../../components/QuickReport";
 
 const WEEKDAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const STATUS: Record<OutboxRow["status"], [string, string]> = { queued: ["в очереди", "accent"], sending: ["отправляется", "accent"], accepted: ["принято сервером", "ok"], failed: ["не отправлено", "err"], skipped: ["пропущено", "outline"] };
@@ -84,25 +87,27 @@ function Smtp() {
 // ------------------------------------------------------------------------------------------------ расписания
 function Schedules({ sources, next }: { sources: SourceRef[]; next: string | null }) {
   const [items, setItems] = useState<Schedule[] | null>(null); const [zones, setZones] = useState<ZoneBrief[]>([]); const [err, setErr] = useState("");
-  const [edit, setEdit] = useState<Schedule | "new" | null>(null); const [del, setDel] = useState<Schedule | null>(null); const [run, setRun] = useState<Schedule | null>(null);
+  const [edit, setEdit] = useState<Schedule | "new" | "newDetection" | null>(null);
+  const [kind, setKind] = useState("zones"); const [del, setDel] = useState<Schedule | null>(null); const [run, setRun] = useState<Schedule | null>(null);
   const [toast, show] = useToast();
   const load = useCallback(() => { api.admin.mail.schedules().then((r) => setItems(r.items)).catch((e) => setErr((e as ApiError).message)); }, []);
   useEffect(() => { load(); api.admin.zones.list().then((r) => setZones(r.items)).catch(() => undefined); }, [load]);
   const toggle = async (s: Schedule) => { try { await api.admin.mail.toggleSchedule(s.id, !s.enabled); load(); show(s.enabled ? "Расписание отключено" : "Расписание включено"); } catch (e) { setErr((e as ApiError).message); } };
   return (<>
-    <div className="toolbar"><span className="muted small">{next ? `Ближайшая отправка: ${fmt(next)}` : "Включённых расписаний нет"}</span><div className="spacer" /><button className="btn primary" onClick={() => setEdit("new")}><Icon name="plus" />Создать расписание</button></div>
+    <div className="toolbar"><span className="muted small">{next ? `Ближайшая отправка: ${fmt(next)}` : "Включённых расписаний нет"}</span><div className="spacer" /><AdminReportButton view="mail_schedules" title="Расписания рассылок" /><select aria-label="Тип нового расписания" value={kind} onChange={e => setKind(e.target.value)}><option value="zones">Отчёт по зонам</option><option value="detections">{detectionTitle}</option></select><button className="btn primary" onClick={() => setEdit(kind === "detections" ? "newDetection" : "new")}><Icon name="plus" />Создать расписание</button></div>
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!items ? <SkelRows cols={6} /> : !items.length ? (
-      <Empty icon="mail" title="Рассылок ещё нет" action={<button className="btn primary" onClick={() => setEdit("new")}><Icon name="plus" />Создать расписание</button>}>Типичный сценарий: каждый понедельник в 08:00 каждый ответственный получает письмо со сводкой по своим компьютерам и подробным отчётом во вложении.</Empty>
+      <Empty icon="mail" title="Рассылок ещё нет">Выберите тип и создайте расписание.</Empty>
     ) : (
-      <table className="table"><thead><tr><th>Расписание</th><th>Зоны</th><th>Когда</th><th>Содержание</th><th>Следующая</th><th>Последняя</th><th /></tr></thead>
+      <table className="table"><thead><tr><th>Расписание</th><th>Область</th><th>Когда</th><th>Содержание</th><th>Следующая</th><th>Последняя</th><th /></tr></thead>
         <tbody>{items.map((s) => (
-          <tr key={s.id} className={s.enabled ? "" : "dim-row"}><td><button className="link-btn strong-link" onClick={() => setEdit(s)}>{s.name}</button>{!s.enabled && <span className="badge outline"> отключено</span>}<span className="sub">{s.level_ru}</span></td>
-            <td className="small">{s.all_zones ? "Все зоны" : s.zone_names.slice(0, 3).join(", ") + (s.zone_names.length > 3 ? ` и ещё ${s.zone_names.length - 3}` : "")}{s.include_unassigned ? <span className="sub">+ «Без ответственного» администратору</span> : null}</td>
-            <td className="small">{s.when}</td><td className="small">{s.sections_ru.slice(0, 2).join("; ")}{s.sections_ru.length > 2 ? ` и ещё ${s.sections_ru.length - 2}` : ""}<span className="sub">{[s.attach_html && "HTML", s.attach_xlsx && "Excel", s.skip_empty && "не слать, если проблем нет"].filter(Boolean).join(", ")}</span></td>
+          <tr key={s.id} className={s.enabled ? "" : "dim-row"}><td><button className="link-btn strong-link" onClick={() => setEdit(s)}>{s.name}</button>{!s.enabled && <span className="badge outline"> отключено</span>}<span className="sub">{s.report_type === "detections" ? detectionTitle : s.level_ru}</span></td>
+            <td className="small">{s.report_type === "detections" ? sources.filter(x => (s.filters.source_ids as string[]).includes(x.id)).map(x => x.name).join(", ") : s.all_zones ? "Все зоны" : s.zone_names.slice(0, 3).join(", ") + (s.zone_names.length > 3 ? ` и ещё ${s.zone_names.length - 3}` : "")}{s.include_unassigned ? <span className="sub">+ «Без ответственного» администратору</span> : null}</td>
+            <td className="small">{s.when}</td><td className="small">{s.report_type === "detections" ? "Топ-10 ПК" : s.sections_ru.slice(0, 2).join("; ")}{s.sections_ru.length > 2 ? ` и ещё ${s.sections_ru.length - 2}` : ""}<span className="sub">{[s.attach_html && "HTML", s.attach_xlsx && "Excel", s.skip_empty && "не слать, если проблем нет"].filter(Boolean).join(", ")}</span></td>
             <td className="small nowrap">{s.enabled ? fmt(s.next_run_at) : "—"}</td><td className="small nowrap">{s.last_run_at ? fmt(s.last_run_at) : "—"}<span className="sub">{s.last_period}</span></td>
             <td className="nowrap"><button className="btn mini" onClick={() => setRun(s)}><Icon name="play" size={14} />Отправить сейчас</button> <button className="btn mini ghost" onClick={() => toggle(s)}>{s.enabled ? "Отключить" : "Включить"}</button> <button className="btn mini ghost icon" aria-label={`Удалить ${s.name}`} onClick={() => setDel(s)}><Icon name="trash" size={15} /></button></td></tr>))}</tbody></table>)}</div>
-    {edit && <ScheduleEditor s={edit === "new" ? null : edit} zones={zones} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); show("Расписание сохранено"); }} />}
+    {(edit === "newDetection" || (typeof edit === "object" && edit?.report_type === "detections")) && <DetectionSchedule schedule={typeof edit === "object" ? edit : null} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); show("Расписание сохранено"); }} />}
+    {edit && edit !== "newDetection" && (edit === "new" || edit.report_type !== "detections") && <ScheduleEditor s={edit === "new" ? null : edit} zones={zones} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); show("Расписание сохранено"); }} />}
     {run && <RunNow s={run} zones={zones} onClose={() => setRun(null)} onDone={(m) => { setRun(null); show(m); }} />}
     {del && <ConfirmDialog title={`Удалить расписание «${del.name}»?`} body="История отправок сохранится." confirmLabel="Удалить" onConfirm={async () => { await api.admin.mail.deleteSchedule(del.id); load(); show("Расписание удалено"); }} onClose={() => setDel(null)} />}
     {toast}
@@ -110,13 +115,14 @@ function Schedules({ sources, next }: { sources: SourceRef[]; next: string | nul
 }
 
 function RunNow({ s, zones, onClose, onDone }: { s: Schedule; zones: ZoneBrief[]; onClose: () => void; onDone: (m: string) => void }) {
+  const weekly = s.report_type === "detections";
   const pool = s.all_zones ? zones : zones.filter((z) => s.zone_ids.includes(z.id));
   const [pick, setPick] = useState<string[]>([]); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
-  const go = async () => { setBusy(true); try { const r = await api.admin.mail.runSchedule(s.id, pick); onDone(`В очередь поставлено писем: ${r.queued}${r.skipped ? `, пропущено (нет получателей): ${r.skipped}` : ""}. Отправка начнётся в течение минуты.`); } catch (e) { setErr((e as ApiError).message); setBusy(false); } };
-  return <Modal title={`Отправить сейчас: ${s.name}`} onClose={onClose} guard={false} lede="Письма уйдут получателям выбранных зон по правилам этого расписания. Плановые отправки не сдвигаются."
-    footer={<><button className="btn ghost" onClick={onClose}>Отмена</button><button className="btn primary" onClick={go} disabled={busy} aria-busy={busy}><span>Отправить{pick.length ? ` (${pick.length})` : " всем зонам"}</span></button></>}>
-    <div className="check-grid">{pool.map((z) => <label key={z.id} className="check"><input type="checkbox" checked={pick.includes(z.id)} onChange={() => setPick(pick.includes(z.id) ? pick.filter((x) => x !== z.id) : [...pick, z.id])} />{z.name}{z.contacts ? "" : <span className="warn-text small"> нет получателей</span>}</label>)}</div>
-    <p className="muted small">Если ничего не выбрать, письмо получат все зоны расписания.</p>{err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}</Modal>;
+  const go = async () => { setBusy(true); try { const r = await api.admin.mail.runSchedule(s.id, pick); onDone(r.duplicates && weekly ? "Письмо за эту неделю уже есть в истории отправок." : `В очередь поставлено писем: ${r.queued}${r.skipped ? `, пропущено (нет получателей): ${r.skipped}` : ""}. Отправка начнётся в течение минуты.`); } catch (e) { setErr((e as ApiError).message); setBusy(false); } };
+  return <Modal title={`Отправить сейчас: ${s.name}`} onClose={onClose} guard={false} lede={weekly ? "Рассылка за последнюю завершённую неделю. Повторный запуск за тот же период не создаст второго письма." : "Письма уйдут получателям выбранных зон по правилам этого расписания. Плановые отправки не сдвигаются."}
+    footer={<><button className="btn ghost" onClick={onClose}>Отмена</button><button className="btn primary" onClick={go} disabled={busy} aria-busy={busy}><span>Отправить{weekly ? " письмо" : pick.length ? ` (${pick.length})` : " всем зонам"}</span></button></>}>
+    {weekly ? <p>{(s.filters.recipients as string[]).join(", ")}</p> : <><div className="check-grid">{pool.map((z) => <label key={z.id} className="check"><input type="checkbox" checked={pick.includes(z.id)} onChange={() => setPick(pick.includes(z.id) ? pick.filter((x) => x !== z.id) : [...pick, z.id])} />{z.name}{z.contacts ? "" : <span className="warn-text small"> нет получателей</span>}</label>)}</div>
+    <p className="muted small">Если ничего не выбрать, письмо получат все зоны расписания.</p></>}{err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}</Modal>;
 }
 
 function ScheduleEditor({ s, zones, sources, onClose, onSaved }: { s: Schedule | null; zones: ZoneBrief[]; sources: SourceRef[]; onClose: () => void; onSaved: () => void }) {
@@ -180,26 +186,29 @@ function History() {
 
   const [toast, show] = useToast();
   const [err, setErr] = useState(""); const [tick, setTick] = useState(0);
+  const [letter, setLetter] = useState<(DetectionLetter & { id: string }) | null>(null);
   const [aq, setAq] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 250); return () => window.clearTimeout(t); }, [q]);
   const list = useInfinite<OutboxRow>("mail:outbox", [status, aq, tick], (offset, limit) => api.admin.mail.outbox({ status, q: aq, offset, limit }) as unknown as Promise<Chunk<OutboxRow>>, 50);
   const data = list.initial ? null : { items: list.items, total: list.total, counts: (list.extra?.counts ?? {}) as Record<string, number> };
   useEffect(() => { if (!data?.items.some((r) => r.status === "queued" || r.status === "sending")) return; const t = window.setInterval(() => setTick((x) => x + 1), 5000); return () => window.clearInterval(t); }, [data]);
   const retry = async (r: OutboxRow) => { try { await api.admin.mail.retry(r.id); show("Отправка поставлена в очередь повторно"); setTick(tick + 1); } catch (e) { setErr((e as ApiError).message); } };
+  const openLetter = async (id: string) => { try { setLetter({ ...await api.admin.mail.letter(id), id }); } catch (e) { setErr((e as ApiError).message); } };
   const c = data?.counts ?? {};
   return (<>
-    <div className="toolbar"><div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Зона, тема, адрес, ошибка" aria-label="Поиск" /></div>
+    <div className="toolbar"><AdminReportButton view="mail_outbox" title="История рассылок" params={{ q: aq, status }} /><div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Зона, тема, адрес, ошибка" aria-label="Поиск" /></div>
       <Segmented label="Статус" value={status} onChange={setStatus} options={[["", "Все"], ["accepted", `Принято ${c.accepted ?? 0}`], ["queued", `В очереди ${c.queued ?? 0}`], ["failed", `Не отправлено ${c.failed ?? 0}`], ["skipped", `Пропущено ${c.skipped ?? 0}`]]} /></div>
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={6} /> : !data.items.length ? <Empty icon="mail" title="Отправок пока не было">Здесь появятся плановые и ручные отправки: когда сформирован отчёт, кому направлен и принял ли его сервер почты.</Empty> : (
-      <table className="table compact"><thead><tr><th>Сформировано</th><th>Зона и период</th><th>Кому</th><th>Статус</th><th>Попыток</th><th /></tr></thead>
+      <table className="table compact"><thead><tr><th>Сформировано</th><th>Отчёт и период</th><th>Кому</th><th>Статус</th><th>Попыток</th><th /></tr></thead>
         <tbody>{data.items.map((r) => (
           <tr key={r.id} className="row-in"><td className="nowrap small">{fmt(r.created_at)}{r.kind === "manual" && <span className="sub">вручную</span>}</td>
             <td>{r.zone_name || "—"}<span className="sub">{r.period_key.startsWith("manual") ? "вне расписания" : r.period_key}{r.stats?.problem_hosts !== undefined ? ` · проблемных: ${num(r.stats.problem_hosts)} из ${num(r.stats.total)}` : ""}</span></td>
             <td className="small">{r.to.join(", ") || "—"}{r.cc.length > 0 && <span className="sub">копия: {r.cc.join(", ")}</span>}{r.refused.length > 0 && <span className="sub warn-text">отклонены сервером: {r.refused.map((x) => x.address).join(", ")}</span>}</td>
             <td><span className={`badge ${STATUS[r.status][1]}`}>{STATUS[r.status][0]}</span>{r.status === "accepted" && <span className="sub">{fmt(r.sent_at)}</span>}{r.status === "queued" && r.next_attempt_at && <span className="sub">следующая попытка {fmt(r.next_attempt_at)}</span>}
               {r.last_error && <span className="sub bad-text" title={r.last_error}>{r.last_error.slice(0, 140)}</span>}</td>
-            <td className="num">{r.attempts}</td><td>{(r.status === "failed" || r.status === "skipped") && <button className="btn mini" onClick={() => retry(r)}>Повторить</button>}</td></tr>))}</tbody></table>)}</div>
+            <td className="num">{r.attempts}</td><td>{r.has_letter && <button className="btn mini" onClick={() => openLetter(r.id)}>Письмо и Excel</button>} {(r.status === "failed" || r.status === "skipped") && <button className="btn mini" onClick={() => retry(r)}>Повторить</button>}</td></tr>))}</tbody></table>)}</div>
+    {letter && <Modal title={letter.subject} onClose={() => setLetter(null)} footer={<a className="btn primary" href={api.admin.mail.letterXlsx(letter.id)} download>Скачать Excel</a>}><p className="inv-note">{letter.text}</p></Modal>}
     <ListFoot list={list} />
     <p className="muted small">«Принято сервером» означает, что почтовый сервер принял письмо к отправке; это не подтверждает доставку и прочтение адресатом. Записи хранятся 180 суток.</p>
     {toast}

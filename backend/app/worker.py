@@ -22,6 +22,7 @@ from .zones.zjobs import ZoneCache
 from .eol.service import EolService
 from .services.jobs import JOBS
 from .devices.service import DevicesService
+from .detections.service import loop as detections_loop
 from .licensing.service import LicenseService
 from .overview.snapshots import SnapshotService
 from .services.resources import RES
@@ -106,6 +107,7 @@ async def main() -> None:
                 "catalog_building": len(catalog._tasks), "vdb_running": len(vdb._running), "zonecache_job": zcache.current, "eol_job": eol.current, "devices_job": devices.current, "bi_job": bi.current, "resources": RES.snapshot(), "waiting": JOBS.waiting_list()}  # noqa: SLF001
 
     tasks = [asyncio.create_task(runner.loop(), name="reports"), asyncio.create_task(catalog.loop(), name="catalog"), asyncio.create_task(vdb.loop(), name="vdb"), asyncio.create_task(mailer.loop(), name="mail"), asyncio.create_task(zcache.loop(), name="zonecache"), asyncio.create_task(eol.loop(), name="eol"), asyncio.create_task(devices.loop(), name="devices"), asyncio.create_task(licenses.loop(), name="licenses"), asyncio.create_task(snapshots.loop(), name="ov-snapshots"), asyncio.create_task(retention.loop(), name="log-retention"), asyncio.create_task(comp_check.loop(), name="components"), asyncio.create_task(bi.loop(), name="bi"), asyncio.create_task(hier.loop(), name="hier"), asyncio.create_task(adaudit.loop(), name="adaudit"), asyncio.create_task(inventory.loop(), name="inventory"), asyncio.create_task(geo_loop(sm, sources, settings, svc, journal), name="inventory-geo"), asyncio.create_task(geoip_loop(sm, svc, settings, journal), name="geoip"),
+             asyncio.create_task(detections_loop(sm, sources, journal), name="detections"),
              asyncio.create_task(employee_protection_loop(sm, svc, journal), name="employee-protection"),
              asyncio.create_task(inventory_autofill_loop(sm, svc, journal), name="inventory-autofill"),
              asyncio.create_task(jh.flush_loop(sm), name="journal-flush"), asyncio.create_task(JOBS.beat_loop(), name="job-leases"), asyncio.create_task(heartbeat_loop(sm, "worker", pulse), name="heartbeat")]

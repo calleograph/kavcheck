@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..inventory.geography import GeoFilters, RulePreview
@@ -449,7 +450,7 @@ class QuickAd(Params):
 
 class QuickAdmin(Params):
     """Таблицы администрирования: вид и фильтры страницы (журнал событий — текст, уровень, компонент, период; журнал действий — текст, действие, период; компоненты — статус; импорт BI — источник)."""
-    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|components|bi_imports|geoip|inv_auto_fill)$")
+    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox)$")
     q: str = Field(default="", max_length=200)
     level: str = Field(default="", pattern=r"^(|debug|info|warn|error)$")
     category: str = Field(default="", max_length=24)
@@ -525,14 +526,37 @@ class QuickEmployeeProtection(EmployeeProtectionFilters, Params):
     pairs: list[Annotated[str, Field(pattern=r"^[^|]{1,120}\|[^|]{1,120}$")]] = Field(default_factory=list, max_length=100)
 
 
-QUICK_PARAMS = {"quick_employee_protection": QuickEmployeeProtection, "quick_sessions": QuickSessions, "quick_admin": QuickAdmin, "quick_pentest": QuickPentest, "quick_hunt": QuickHunt, "quick_bi": QuickBi, "quick_hier": QuickHier, "quick_ad": QuickAd, "quick_adaudit": QuickAdAudit, "quick_inv": QuickInv, "quick_overview": QuickOverview, "quick_zone": QuickZone, "quick_vulns": QuickVulns, "quick_hosts": QuickHosts, "quick_protection": QuickProtection, "quick_events": QuickEvents, "quick_extvulns": QuickExtVulns, "quick_eol": QuickEol, "quick_devices": QuickDevices}
+class QuickDetections(Params):
+    start: str = Field(max_length=45)
+    end: str = Field(max_length=45)
+    category: Literal["", "links", "tools", "malware", "ads", "other"] = ""
+    ksc_group: str = Field(default="", max_length=512)
+    snapshot: dict[str, Annotated[int, Field(ge=0)]] | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def valid_period(self):
+        from ..detections.read import validate_period
+
+        start, end = validate_period(datetime.fromisoformat(self.start), datetime.fromisoformat(self.end))
+        self.start, self.end = start.isoformat(), end.isoformat()
+        return self
+
+
+QUICK_PARAMS = {"quick_detections": QuickDetections, "quick_employee_protection": QuickEmployeeProtection, "quick_sessions": QuickSessions, "quick_admin": QuickAdmin, "quick_pentest": QuickPentest, "quick_hunt": QuickHunt, "quick_bi": QuickBi, "quick_hier": QuickHier, "quick_ad": QuickAd, "quick_adaudit": QuickAdAudit, "quick_inv": QuickInv, "quick_overview": QuickOverview, "quick_zone": QuickZone, "quick_vulns": QuickVulns, "quick_hosts": QuickHosts, "quick_protection": QuickProtection, "quick_events": QuickEvents, "quick_extvulns": QuickExtVulns, "quick_eol": QuickEol, "quick_devices": QuickDevices}
+
+
+def report_source_limit(ids, info: ValidationInfo):
+    limit = 1000 if info.data.get("kind") == "quick_detections" else 50
+    if len(ids) > limit:
+        raise ValueError(f"В отчёте допускается до {limit} источников")
+    return ids
 
 
 class ReportIn(BaseModel):
-    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection)$")
+    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
     title: str = Field(default="", max_length=300)
     params: dict
-    source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    source_ids: Annotated[list[uuid.UUID], AfterValidator(report_source_limit)] = Field(default_factory=list, max_length=1000)
 
 
 class PreviewIn(BaseModel):
@@ -561,7 +585,7 @@ class OverrideIn(BaseModel):
 
 class TemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection)$")
+    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
     params: dict
     shared: bool = True
 

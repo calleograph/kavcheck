@@ -43,7 +43,7 @@ export interface Ctx { me: Me; sources: SourceRef[]; current: SourceRef | null; 
 /** Разделы, работающие со всеми источниками сразу; остальные показывают выбранный источник. */
 export const ALL_PAGES = ["/eol", "/devices", "/reports", "/zones"];
 /** Страницы, для которых «Все источники» не требуют пояснения: главная и независимые от KSC разделы. */
-const scopeAware = (pathname: string) => pathname === "/" || pathname === "/overview" || pathname === "/employee-protection" || pathname.startsWith("/inventory") || pathname.startsWith("/pentest") || pathname.startsWith("/hunt") || ALL_PAGES.some((p) => pathname.startsWith(p));
+const scopeAware = (pathname: string, search: string) => (pathname === "/events" && new URLSearchParams(search).get("tab") === "detections") || pathname === "/" || pathname === "/overview" || pathname === "/employee-protection" || pathname.startsWith("/inventory") || pathname.startsWith("/pentest") || pathname.startsWith("/hunt") || ALL_PAGES.some((p) => pathname.startsWith(p));
 
 export { ADMIN_TABS };
 
@@ -126,7 +126,7 @@ function SourceSwitcher({ sources, current, onPick, isAdmin, all, onAll }: { sou
         {many && (
           <button type="button" role="option" tabIndex={-1} aria-selected={all} className={`src-opt ${kb === 0 ? "kb" : ""}`} onMouseEnter={() => setKb(0)} onClick={chooseAll}>
             <span className={`dot ${bad.length ? "bad" : "ok"}`} aria-hidden /><span className="src-name">Все источники</span>{all ? <Icon name="check" size={16} className="tick" /> : <span />}
-            <span className="src-meta">{sources.length} · новые источники добавляются сами · EOL, устройства и отчёты; остальные разделы показывают выбранный источник</span>
+            <span className="src-meta">{sources.length} · источники добавляются автоматически · доступно в аналитике срабатываний, EOL, устройствах и отчётах</span>
           </button>)}
         {sources.map((s, j) => { const i = j + (many ? 1 : 0); return (
           <button key={s.id} type="button" role="option" tabIndex={-1} aria-selected={!all && s.id === current?.id} className={`src-opt ${i === kb ? "kb" : ""}`} onMouseEnter={() => setKb(i)} onClick={() => choose(s.id)}>
@@ -227,9 +227,9 @@ function Shell({ me, hierOk, version, onLogout, onTheme, children, sources, curr
           <UserMenu me={me} version={version} onLogout={onLogout} onTheme={onTheme} />
         </header>
         <main id="main" tabIndex={-1}>
-          {all && sources.length > 1 && !scopeAware(pathname) && !inAdmin && (
+          {all && sources.length > 1 && !scopeAware(pathname, search) && !inAdmin && (
             <p className="scope-note" role="status"><Icon name="info" size={15} />Выбрано «Все источники», но этот раздел работает с одним источником — показан «{current?.name}». <button type="button" className="link-btn" onClick={() => onAll(false)}>Работать с «{current?.name}»</button></p>)}
-          {all && sources.some((s) => s.last_check_ok === false) && scopeAware(pathname) && !pathname.startsWith("/pentest") && (
+          {all && sources.some((s) => s.last_check_ok === false) && scopeAware(pathname, search) && !pathname.startsWith("/pentest") && (
             <p className="scope-note warn" role="status"><Icon name="alert" size={15} />Источник «{sources.filter((s) => s.last_check_ok === false).map((s) => s.name).join("», «")}» недоступен или не прошёл проверку: показаны сохранённые данные, они могут быть неактуальными.</p>)}
           {children}
         </main>

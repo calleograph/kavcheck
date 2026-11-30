@@ -330,6 +330,12 @@ def render_html(doc: dict) -> str:
                    + ". Полный результат — в файле Excel. Показатели подсчитаны по <b>полному</b> результату отчёта.</div>")
     out.append('<section id="summary"><div class="cards">' + "".join(f'<div class="card {esc(m.get("tone") or "")}"><div class="l">{esc(m["label"])}</div><div class="v">{esc(str(m["value"]))}</div>'
                                                              + (f'<div class="h">{esc(m["hint"])}</div>' if m.get("hint") else "") + "</div>" for m in doc["metrics"]) + "</div>")
+    if doc.get("detection_categories"):
+        from reportlab.graphics import renderSVG
+        from .detection_chart import drawing
+
+        svg = renderSVG.drawToString(drawing(doc["detection_categories"], "Helvetica"))
+        out.append('<h2>Виды срабатываний</h2><div class="panel" style="overflow-x:auto">' + svg[svg.index("<svg"):] + "</div>")
     if doc.get("severity"):
         lv = doc["severity"]["levels"]
         tot = sum(x["value"] for x in lv) or 1

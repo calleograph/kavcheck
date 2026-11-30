@@ -92,6 +92,8 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         return hier is not None and su.is_analyst and (hier_allowed if j.kind == "quick_hier" else ad_allowed)(su, hier)
     if j.kind in ("quick_pentest", "quick_hunt"):          # результаты сканирования не принадлежат источнику KSC: права — аналитик и администратор
         return su.is_analyst
+    if j.kind == "quick_detections" and not su.is_analyst:
+        return False
     ids = job_sources(j)
     return bool(ids) and all(su.can_use_source(uuid.UUID(i)) for i in ids)
 
@@ -117,9 +119,10 @@ async def _sources(db: AsyncSession, su: SessionUser, ids: list[uuid.UUID], fall
     ids = ids or ([fallback] if fallback else [])
     if not ids:
         raise HTTPException(status_code=409, detail={"code": "no_source", "message": "Источник KSC не выбран."})
+    found = {s.id: s for s in (await db.scalars(select(KscSource).where(KscSource.id.in_(ids)))).all()}
     out = []
     for i in dict.fromkeys(ids):
-        s = await db.get(KscSource, i)
+        s = found.get(i)
         if s is None or not s.is_active:
             raise HTTPException(status_code=409, detail="Источник не найден или выключен")
         if not su.can_use_source(s.id):
@@ -228,7 +231,18 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         from .quick import inv_params  # noqa: PLC0415
 
         params = await inv_params(request, db, su, params)
-    if body.kind in quick.NO_KSC:
+    if body.kind == "quick_detections":
+        from ..auth.deps import source_scope
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        from ..detections.read import scans
+
+        try:
+            revisions = await scans(db, [s.id for s in sources], params["snapshot"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        params["snapshot"] = {str(s.id): revisions[s.id].revision if s.id in revisions else 0 for s in sources}
+    elif body.kind in quick.NO_KSC:
         sources = []
     elif body.kind in ("quick_zone", "quick_eol", "quick_devices", "quick_overview", "quick_sessions"):      # зона и EOL могут охватывать несколько источников: без явного выбора — все доступные пользователю
         from ..services.sources import visible_sources  # noqa: PLC0415
@@ -246,7 +260,7 @@ async def get_job(job_id: uuid.UUID, request: Request, su: SessionUser = Depends
     return job_out(await _job(db, job_id, su, request))
 
 
-_SEARCH_KEYS = {"name", "fqdn", "ip", "os", "app_name", "app_version", "group", "program", "host", "threat", "cve", "kla_id", "product",
+_SEARCH_KEYS = {"source_name", "name", "fqdn", "ip", "os", "app_name", "app_version", "group", "program", "host", "threat", "cve", "kla_id", "product",
                 "installed_version", "problems", "av", "type_ru", "target", "user", "object", "employee", "device", "login", "department"}
 _ROWS_CACHE: dict[str, tuple[int, list[dict]]] = {}
 
@@ -329,6 +343,13 @@ async def mail_job(job_id: uuid.UUID, body: MailIn, request: Request, su: Sessio
     to = ((await db.get(User, su.user_id)).email or "").strip()
     if not to:
         raise HTTPException(status_code=409, detail="У вашей учётной записи в каталоге не указана почта: скачайте отчёт в браузере или попросите администратора заполнить адрес")
+    if j.kind == "quick_detections":
+        from ..zones.detection_mail import check_access
+
+        try:
+            await check_access(db, job_sources(j), [to])
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from None
     cfg = await request.app.state.settings_svc.get(db, "smtp")
     err = mail.check_config(cfg)
     if err:

@@ -2234,3 +2234,33 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .inv-geo-pin.approx { background: var(--surface); color: var(--ink); }
 .inv-geo-pin.old { border-style: dashed; }
 .inv-geo-pin:focus-visible { z-index: 1; }
+
+/* История обнаружений KSC. */
+.tone-detection-links { --c: color-mix(in srgb, var(--ok) 58%, var(--accent)); }
+.detections .fbar-main > .field { flex: 0 1 auto; max-width: 100%; margin: 0; }
+.detections .fbar-main select { max-width: 240px; }
+.detection-period { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 10px; padding-block: 9px; }
+.detection-period > span { font-variant-numeric: tabular-nums; }
+.detection-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.17fr); gap: 10px; align-items: start; }
+.detection-breakdown .donut { margin-block: 14px; }
+.detection-breakdown .donut-svg { width: clamp(120px, 12vw, 180px); height: auto; }
+.detection-breakdown .legend-row { min-height: 29px; }
+.detection-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.detection-stats > div { display: flex; flex-direction: column; }
+.detection-stats dt { font-size: var(--fs-xs); color: var(--muted); }
+.detection-stats dd { margin: auto 0 0; padding-top: 2px; font-size: var(--fs-xl); font-weight: 650; font-variant-numeric: tabular-nums; }
+.detection-top .card-head { justify-content: space-between; }
+.detection-top .table { width: 100%; table-layout: fixed; }
+.detection-top th:first-child { width: 60px; }
+.detection-top th:last-child { width: 116px; }
+.detection-top td:nth-child(2) { overflow-wrap: anywhere; }
+.detection-top .hb-track { display: block; margin: 3px 0 0 auto; height: 4px; width: 60px; }
+@media (max-width: 1050px) {
+  .detection-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .detections .fbar-main > .field { flex: 1 1 145px; }
+  .detections .fbar-main select { max-width: 100%; }
+  .detection-top th:first-child { width: 51px; }
+  .detection-top th:last-child { width: 94px; }
+}

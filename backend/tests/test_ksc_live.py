@@ -409,3 +409,21 @@ def test_licenses_without_tables_report_diagnostics():
 
     got = asyncio.run(KL.read(NoTables(), "s"))
     assert got["records"] == [] and "нет таблиц" in got["diag"]["note"]
+
+
+def test_detection_cursor_includes_distinct_rows_and_removed_host():
+    from datetime import datetime
+
+    with Session(params()) as session:
+        p = {"first": 1, "cursor": datetime(2026, 1, 1), "start": datetime(2026, 1, 1), "end": datetime(2026, 2, 1),
+             "event": 0, "host": 0, "limit": 1}
+        events = []
+        for _ in range(4):
+            rows = session.query(q.DETECTIONS_PAGE, p, max_rows=1)
+            if not rows:
+                break
+            row = rows[0]
+            events.append(row)
+            p.update(first=0, cursor=row["found_at"], event=row["event_id"], host=row["host_id"])
+    assert [row["event_id"] for row in events] == [801, 802, 803]
+    assert events[2]["device"] is None and events[2]["result_event"] == "GNRL_EV_OBJECT_BLOCKED"

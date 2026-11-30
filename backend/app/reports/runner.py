@@ -217,7 +217,7 @@ class Runner:
             src = KscSource(id=uuid.uuid4(), name=quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
             client = None
         else:
-            client = self.sources.client(src)
+            client = None if job.kind == "quick_detections" else self.sources.client(src)
         flag = {"cancel": False}
         loop = asyncio.get_running_loop()
 
@@ -263,11 +263,22 @@ class Runner:
                     self._zones = ZoneData(self._sm, self._cfg, self._svc, self.sources)
                 async with self._sm() as db:
                     ctx.zone_hosts, ctx.zone_name = await self._zones.host_ids(db, src, zone), await self._zones.zone_name(db, zone)
-            doc = await quick.build(job.kind, client, {k: v for k, v in (job.params or {}).items() if not k.startswith("_")}, ctx)
-            if job.title:
-                doc["title"] = job.title if job.title != quick.KIND_TITLE.get(job.kind) else doc["title"]
             d = job_dir(self._cfg, job.id)
             d.mkdir(parents=True, exist_ok=True)
+            if job.kind == "quick_detections":
+                from .detection_export import document, write_detection_report
+
+                p = job.params
+                async with self._sm() as db:
+                    data = await write_detection_report(db, path=d / "report.xlsx", csv_path=d / "report.csv",
+                                source_ids=[uuid.UUID(k) for k in job.source_ids], start=p["start"], end=p["end"],
+                                category=p["category"], group=p["ksc_group"], snapshot=p["snapshot"], cancelled=ctx.cancelled)
+                doc = document(data, p["start"], p["end"])
+                doc.update(kind=job.kind, generated_at=ctx.now.isoformat(), source=job.source_name, org=org)
+            else:
+                doc = await quick.build(job.kind, client, {k: v for k, v in (job.params or {}).items() if not k.startswith("_")}, ctx)
+            if job.title:
+                doc["title"] = job.title if job.title != quick.KIND_TITLE.get(job.kind) else doc["title"]
             main = doc["tables"][0]["rows"]
             await asyncio.to_thread(self._write_quick, d, doc)
             summary = {**quick.brief(doc), "rows": len(main), "hosts": next((m["value"] for m in doc["metrics"] if m["key"] == "hosts"), None),
@@ -342,8 +353,9 @@ class Runner:
     @staticmethod
     def _write_quick(d: Path, doc: dict) -> None:
         export.write_jsonl(d / "rows.jsonl", doc["tables"][0]["rows"])
-        quick_export.write_csv_main(d / "report.csv", doc)
-        quick_export.write_xlsx(d / "report.xlsx", doc)
+        if doc.get("kind") != "quick_detections":
+            quick_export.write_csv_main(d / "report.csv", doc)
+            quick_export.write_xlsx(d / "report.xlsx", doc)
         quick_export.write_html(d / "report.html", doc)
         try:
             quick_pdf.write_pdf(d / "report.pdf", doc)

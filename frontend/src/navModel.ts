@@ -95,6 +95,7 @@ const GROUP_OF = (p: string) => NAV_GROUPS.find((g) => g.items.some((i) => i.to 
 export const FUNCTIONS: Fn[] = [
   ...[...NAV_TOP, ...NAV_GROUPS.flatMap((g) => g.items), NAV_REPORTS].map((n): Fn => ({ title: n.label, to: n.to, kw: NAV_KW[n.to] ?? "", icon: n.icon, roles: n.roles, hier: n.hier, group: GROUP_OF(n.to) })),
   ...ADMIN_TABS.map((t): Fn => ({ title: t.label, to: `/admin?tab=${t.id}`, kw: ADMIN_KW[t.id] ?? "", icon: ADMIN_ICONS[t.id], roles: ROLE_ADMIN, group: `Администрирование · ${ADMIN_GROUPS.find((g) => g.tabs.includes(t.id))?.label ?? ""}` })),
+  { title: "Топ-10 ПК по срабатываниям", to: "/events?tab=detections", kw: "аналитика недельный отчёт угрозы обнаружения опасные ссылки трояны реклама кейгены диаграмма рейтинг за период", icon: "bell", group: "Защита и уязвимости" },
   { title: "Владельцы устройств (BI)", to: "/devices?tab=bi", kw: "владелец сотрудник bi принадлежность история устройства", icon: "users", group: "Инфраструктура" },
   { title: "Сопоставление BI и KSC", to: "/devices?tab=match", kw: "сопоставление bi ksc совпадения подтвердить расхождения владелец", icon: "branch", group: "Инфраструктура" },
   { title: "Сейчас в системе", to: "/devices?tab=now", kw: "кто залогинен вошёл сейчас сеанс текущий пользователь где работает онлайн", icon: "users", group: "Инфраструктура" },
@@ -178,6 +179,7 @@ export const QUICK_REPORTS: QuickReportDef[] = [
   { id: "r-owners", title: "Устройства и владельцы (BI)", hint: "владельцы по выгрузке BI", icon: "users", kind: "quick_bi", params: { view: "owners" }, options: { scope: false, bi: true }, section: "/devices?tab=bi", roles: ["analyst", "security", "admin"] },
   { id: "r-bi-disc", title: "Расхождения BI и KSC", hint: "противоречия и неоднозначные", icon: "branch", kind: "quick_bi", params: { view: "discrepancies" }, options: { scope: false, bi: true }, section: "/devices?tab=match", roles: ["analyst", "security", "admin"] },
   { id: "r-eol", title: "EOL в инфраструктуре", hint: "ПО и ОС без поддержки", icon: "clock", kind: "quick_eol", params: {}, options: { scope: false, eol: true, zoneFilter: true }, section: "/eol" },
+  { id: "r-detections", title: "Топ-10 ПК по срабатываниям", hint: "рейтинг устройств и виды срабатываний за выбранный период", icon: "bell", params: {}, options: {}, section: "/events?tab=detections", roles: ["analyst", "security", "admin"] },
   { id: "r-events", title: "События безопасности", hint: "за 7 суток", icon: "bell", kind: "quick_events", params: { days: 7 }, options: { period: true, scope: false }, section: "/events", needsSource: true },
   { id: "r-overview", title: "Сводка инфраструктуры", hint: "показатели главной страницы", icon: "home", kind: "quick_overview", params: {}, options: { scope: false }, section: "/overview", needsSource: true },
   { id: "r-hunt", title: "Результаты CVE Hunt", hint: "история заданий", icon: "search", kind: "quick_hunt", params: { view: "jobs" }, options: { scope: false }, section: "/hunt", roles: ["analyst", "security", "admin"] },

@@ -64,6 +64,14 @@ export interface ProtVersions { code: string; product: string; hosts: number; la
 export interface ProtSummary { hosts: number; hidden_hosts: number; offline_hosts: number; online_only: boolean; online_data: boolean; activity_days: number; bases_days: number; scan_days: number; ok: number; protected: number; problems: { key: ProblemKey; title: string; hint: string; hosts: number }[];
   hw: { linux: number; with_data: number; critical: number; warning: number; thresholds: HostHardware["thresholds"] };
   ksc_status: Record<string, number>; reasons: { bit: number; title: string; hosts: number }[]; versions: ProtVersions[]; fetched_at: string }
+export type DetectionCategory = "links" | "tools" | "malware" | "ads" | "other";
+export interface DetectionSummary {
+  start: string; end: string; snapshot: Record<string, number>; complete: boolean; total: number; devices: number;
+  coverage: { source_id: string; source_name: string; from_at: string | null; until_at: string | null; error: string; complete: boolean }[];
+  categories: { key: DetectionCategory; label: string; count: number }[];
+  top: { source_id: string; source_name: string; host_id: number; device: string; count: number }[];
+  groups: string[];
+}
 export type EvGroup = "detections" | "notcured" | "resolved" | "attacks";
 export interface EvSummary { days: number; unit: "hour" | "day"; types: { key: string; title: string; group: EvGroup; n: number; hosts: number }[]; totals: Record<EvGroup, number>; hosts: Record<EvGroup | "any_hosts", number>;
   trend: ({ at: string } & Record<EvGroup, number>)[]; top_hosts: { host_id: number | null; name: string; ip: string; deleted: boolean; n: number; detections: number; notcured: number; attacks: number; last: string | null }[];
@@ -74,7 +82,7 @@ export interface SessionRow { login: string; domain: string; upn: string; user_n
   online: boolean | null; last_connected: string | null; source_id: string; source: string }
 export interface SessionsNow { items: SessionRow[]; total: number; more: boolean; fetched_at: string; note: string; sources: { source_id: string; source: string; rows: number; more: boolean; error: string }[];
   choices: { id: string; name: string }[] }
-export type QuickKind = "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection";
+export type QuickKind = "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection" | "quick_detections";
 
 export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps";
 export interface OvPeriod { days: number; connected: number; visible: number; av_installed: number; av_running: number; servers: number; workstations: number }
@@ -163,7 +171,7 @@ export interface PtHostCard { ip: string; names: string[]; job: { id: string; ti
 export interface QuickCol { key: string; title: string; type: string }
 export interface QuickMetric { key: string; label: string; value: number | string; hint: string; tone: string }
 /** Документ быстрого отчёта без строк: один источник правды для просмотра, XLSX, HTML и CSV. */
-export interface QuickDoc { kind?: string; title: string; subtitle: string; conditions: { label: string; text: string }[]; metrics: QuickMetric[]; notes: string[]; generated_at?: string; source?: string; dbip_attribution?: boolean;
+export interface QuickDoc { detection_categories?: DetectionSummary["categories"]; kind?: string; title: string; subtitle: string; conditions: { label: string; text: string }[]; metrics: QuickMetric[]; notes: string[]; generated_at?: string; source?: string; dbip_attribution?: boolean;
   severity: { title: string; levels: { key: string; label: string; value: number; hint: string }[] } | null; columns_all?: { key: string; title: string }[]; tables: { id: string; title: string; columns: QuickCol[]; n: number; note: string }[] }
 export interface QuickPreview { doc: QuickDoc | null; items: Record<string, string | number | null>[]; total: number; columns: QuickCol[]; fetched_at?: string; preview_rows?: number; html_row_limit?: number; unsupported?: string[] }
 export interface VulnDescr { descr_id: number; kla_id: string; severity: "critical" | "high" | "warning"; severity_label?: string; cve: string[]; kb: string[]; products: string[]; hosts: number; total: number; patchable: number; last_detected: string | null; url?: string }
@@ -303,9 +311,11 @@ export interface CsvPlan { mode: string; fingerprint: string; ok: boolean; summa
   errors: { line: number; column: string; message: string }[]; warnings: { line: number; column: string; message: string }[]; overlaps: { a: string; b: string; example: string; resolved: boolean }[] }
 export interface Conflict { source_id: string; source: string; host_id: number; name: string; ip: string; via: string; conflict: boolean; zones: { id: string; name: string; chosen: boolean }[] }
 export interface Composition { total: number; active: number; online: number; shared: number; all_hosts: number; items: { source: string; host_id: number; name: string; ip: string; os: string; group: string; active: boolean; online: boolean | null; also_in: string[]; assigned_here: boolean; via: string }[]; rules: { kind: string; value: string }[] }
-export interface Schedule { id: string; name: string; enabled: boolean; zone_ids: string[]; zone_names: string[]; all_zones: boolean; include_unassigned: boolean; sections: string[]; sections_ru: string[]; filters: Record<string, unknown>; level: "management" | "technical"; level_ru: string;
+export interface DetectionMailOptions { source_ids: string[]; recipients: string[]; group: string; personal_groups: string[] }
+export interface DetectionLetter { subject: string; text: string }
+export interface Schedule { report_type: "zones" | "detections"; id: string; name: string; enabled: boolean; zone_ids: string[]; zone_names: string[]; all_zones: boolean; include_unassigned: boolean; sections: string[]; sections_ru: string[]; filters: Record<string, unknown>; level: "management" | "technical"; level_ru: string;
   frequency: "daily" | "weekly" | "monthly"; weekday: number; monthday: number; at_time: string; tz: string; when: string; attach_html: boolean; attach_xlsx: boolean; skip_empty: boolean; next_run_at: string | null; last_run_at: string | null; last_period: string | null; created_by: string | null; created_at: string }
-export interface OutboxRow { id: string; schedule_id: string | null; zone_id: string | null; zone_name: string; period_key: string; kind: "schedule" | "manual" | "test"; status: "queued" | "sending" | "accepted" | "failed" | "skipped"; subject: string; to: string[]; cc: string[];
+export interface OutboxRow { has_letter: boolean; id: string; schedule_id: string | null; zone_id: string | null; zone_name: string; period_key: string; kind: "schedule" | "manual" | "test"; status: "queued" | "sending" | "accepted" | "failed" | "skipped"; subject: string; to: string[]; cc: string[];
   stats: Record<string, number>; attempts: number; last_error: string | null; refused: { address: string; reply: string }[]; created_at: string; next_attempt_at: string | null; sent_at: string | null }
 
 export type EolStatus = "eol" | "extended" | "upcoming" | "unknown" | "undetermined";
@@ -592,6 +602,7 @@ export const api = {
   },
   protection: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<ProtHost> & { summary: ProtSummary | null; unsupported?: string[] }>("GET", `/protection${qs(p)}`),
   events: {
+    detections: (p: Record<string, string>, scope: string) => req<DetectionSummary>("GET", `/events/detections${qs(p)}`, undefined, { sourceId: scope }),
     summary: (days: number, refresh?: boolean) => req<EvSummary>("GET", `/events/summary${qs({ days, refresh })}`),
     list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<SecEvent> & { days?: number; unsupported?: string[] }>("GET", `/events${qs(p)}`),
   },
@@ -783,6 +794,9 @@ export const api = {
       check: () => req<{ ok: boolean; error: string; transient: boolean }>("POST", "/admin/mail/check"),
       test: (to: string) => req<{ ok: boolean; error: string; refused: Record<string, string>; note: string }>("POST", "/admin/mail/test", { to }),
       schedules: () => req<{ items: Schedule[]; categories: { key: string; title: string }[] }>("GET", "/admin/mail/schedules"),
+      detectionPreview: (b: DetectionMailOptions) => req<DetectionLetter & { complete: boolean }>("POST", "/admin/mail/detection-preview", b),
+      letter: (id: string) => req<DetectionLetter>("GET", `/admin/mail/outbox/${id}/letter`),
+      letterXlsx: (id: string) => `/api/v1/admin/mail/outbox/${id}/letter?attachment=true`,
       createSchedule: (b: object) => req<Schedule>("POST", "/admin/mail/schedules", b),
       updateSchedule: (id: string, b: object) => req<Schedule>("PUT", `/admin/mail/schedules/${id}`, b),
       toggleSchedule: (id: string, enabled: boolean) => req<Schedule>("POST", `/admin/mail/schedules/${id}/toggle${qs({ enabled })}`),

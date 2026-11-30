@@ -2259,3 +2259,32 @@ class EmployeeWorkplaceDecision(Base):
     device_id: Mapped[str] = mapped_column(String(120), primary_key=True)
     decision: Mapped[str] = mapped_column(String(10), nullable=False)
     decided_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class DetectionScan(Base):
+    """Завершение чтения источника. Номер ревизии фиксирует строки для отчётов и рассылок."""
+    __tablename__ = "detection_scans"
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_name: Mapped[str] = mapped_column(String(120))
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+    from_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    until_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_full: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class Detection(Base):
+    __tablename__ = "detections"
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    event_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    found_at: Mapped[datetime] = mapped_column(UTCDateTime, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    until_revision: Mapped[int | None] = mapped_column(Integer)
+    device: Mapped[str] = mapped_column(String(256))
+    group_name: Mapped[str] = mapped_column(String(512))
+    category: Mapped[str] = mapped_column(String(12))
+    data: Mapped[dict] = mapped_column(JSONType)
+    __table_args__ = (Index("ix_detections_period", "source_id", "found_at"),
+                      Index("ix_detections_host_period", "host_id", "source_id", "found_at"))

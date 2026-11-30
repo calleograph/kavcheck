@@ -18,8 +18,9 @@ from ..models import KscSource, MailOutbox, ReportSchedule, VulnTriage, ZcDashbo
 from ..search import any_field, matcher
 from ..services import mail as M
 from ..services.audit import write_audit
+from ..services.logq import outbox_stmt
 from ..eol import read as EOLR
-from ..zones import csv_io, mailer
+from ..zones import csv_io, detection_mail as DM, mailer
 from ..zones import dataset as D
 from ..zones import match as ZM
 from ..zones import report as R
@@ -810,6 +811,8 @@ async def mail_test(body: TestMail, request: Request, su: SessionUser = Depends(
 
 
 class ScheduleIn(BaseModel):
+    report_type: Literal["zones", "detections"] = "zones"
+    detection: DM.Options | None = None
     name: str = Field(min_length=1, max_length=160)
     enabled: bool = True
     zone_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
@@ -846,7 +849,8 @@ def _clean_filters(f: dict) -> dict:
 
 
 def _sched_out(s: ReportSchedule, zones: dict[str, str], recipients_n: dict[str, int] | None = None) -> dict:
-    return {"id": str(s.id), "name": s.name, "enabled": s.enabled, "zone_ids": [str(z) for z in s.zone_ids or []], "zone_names": [zones.get(str(z), "?") for z in s.zone_ids or []], "all_zones": not s.zone_ids,
+    detection = (s.filters or {}).get("report_type") == DM.TYPE
+    return {"report_type": DM.TYPE if detection else "zones", "id": str(s.id), "name": s.name, "enabled": s.enabled, "zone_ids": [str(z) for z in s.zone_ids or []], "zone_names": [zones.get(str(z), "?") for z in s.zone_ids or []], "all_zones": not s.zone_ids,
             "include_unassigned": s.include_unassigned, "sections": s.sections, "sections_ru": [R.CATEGORIES.get(c, c) for c in s.sections or []], "filters": s.filters, "level": s.level, "level_ru": R.LEVELS.get(s.level, s.level),
             "frequency": s.frequency, "weekday": s.weekday, "monthday": s.monthday, "at_time": s.at_time, "tz": s.tz, "when": SC.describe(s.frequency, s.weekday, s.monthday, s.at_time, s.tz),
             "attach_html": s.attach_html, "attach_xlsx": s.attach_xlsx, "skip_empty": s.skip_empty, "next_run_at": s.next_run_at if s.enabled else None, "last_run_at": s.last_run_at,
@@ -854,6 +858,21 @@ def _sched_out(s: ReportSchedule, zones: dict[str, str], recipients_n: dict[str,
 
 
 async def _sched_apply(s: ReportSchedule, b: ScheduleIn, db: AsyncSession) -> None:
+    if b.report_type == DM.TYPE:
+        if b.detection is None:
+            raise HTTPException(422, "Укажите параметры отчёта по срабатываниям")
+        try:
+            await DM.check_access(db, b.detection.source_ids, b.detection.recipients)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        s.name, s.enabled = b.name.strip(), (b.enabled if "enabled" in b.model_fields_set else False)
+        s.filters = {"report_type": DM.TYPE, "pause_id": (s.filters or {}).get("pause_id"), **b.detection.model_dump(mode="json")}
+        s.zone_ids, s.include_unassigned, s.sections, s.level = [], False, [], "technical"
+        s.frequency, s.weekday, s.monthday, s.at_time, s.tz = "weekly", 0, 1, "10:00", DM.TZ
+        s.attach_html, s.attach_xlsx, s.skip_empty = False, True, False
+        s.updated_at = datetime.now(timezone.utc)
+        s.next_run_at = SC.next_after(s.frequency, s.weekday, s.monthday, s.at_time, s.tz, s.updated_at) if s.enabled else None
+        return
     try:
         SC.parse_time(b.at_time)
         SC.tz_of(b.tz)
@@ -884,6 +903,11 @@ async def schedules(su: SessionUser = Depends(require_admin), db: AsyncSession =
     return {"items": [_sched_out(s, names) for s in rows], "categories": [{"key": k, "title": v} for k, v in R.CATEGORIES.items()]}
 
 
+@mail_router.post("/detection-preview")
+async def detection_mail_preview(body: DM.Options, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    return await DM.preview(db, body)
+
+
 @mail_router.post("/schedules", status_code=201)
 async def schedule_create(body: ScheduleIn, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     s = ReportSchedule(id=uuid.uuid4(), created_by=su.display_name)
@@ -899,7 +923,10 @@ async def schedule_update(sid: uuid.UUID, body: ScheduleIn, su: SessionUser = De
     s = await db.get(ReportSchedule, sid)
     if s is None:
         raise HTTPException(status_code=404, detail="Расписание не найдено")
+    was_weekly = s.filters.get("report_type") == DM.TYPE
     await _sched_apply(s, body, db)
+    if was_weekly and (not s.enabled or s.filters.get("report_type") != DM.TYPE):
+        await DM.cancel_pending(db, s, deleted=s.filters.get("report_type") != DM.TYPE)
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="mail.schedule.update", target_type="schedule", target_id=str(s.id), details={"name": s.name, "enabled": s.enabled})
     await db.commit()
     return _sched_out(s, await _zone_names(db))
@@ -911,6 +938,13 @@ async def schedule_toggle(sid: uuid.UUID, enabled: bool, su: SessionUser = Depen
     s = await db.get(ReportSchedule, sid)
     if s is None:
         raise HTTPException(status_code=404, detail="Расписание не найдено")
+    if enabled and s.filters.get("report_type") == DM.TYPE:
+        try:
+            await DM.check_access(db, s.filters["source_ids"], s.filters["recipients"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    if not enabled and s.filters.get("report_type") == DM.TYPE:
+        await DM.cancel_pending(db, s)
     s.enabled = enabled
     s.next_run_at = SC.next_after(s.frequency, s.weekday, s.monthday, s.at_time, s.tz, datetime.now(timezone.utc)) if enabled else None
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="mail.schedule.toggle", target_type="schedule", target_id=str(s.id), details={"enabled": enabled})
@@ -924,6 +958,8 @@ async def schedule_delete(sid: uuid.UUID, su: SessionUser = Depends(require_admi
     if s is None:
         raise HTTPException(status_code=404, detail="Расписание не найдено")
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="mail.schedule.delete", target_type="schedule", target_id=str(s.id), details={"name": s.name})
+    if s.filters.get("report_type") == DM.TYPE:
+        await DM.cancel_pending(db, s, deleted=True)
     await db.delete(s)
     await db.commit()
     return Response(status_code=204)
@@ -948,8 +984,9 @@ async def schedule_run(sid: uuid.UUID, request: Request, body: RunIn | None = No
 
 
 def _outbox_out(r: MailOutbox) -> dict:
-    return {"id": str(r.id), "schedule_id": str(r.schedule_id) if r.schedule_id else None, "zone_id": str(r.zone_id) if r.zone_id else None, "zone_name": r.zone_name, "period_key": r.period_key,
-            "kind": r.kind, "status": r.status, "subject": r.subject, "to": r.to_addrs, "cc": r.cc_addrs, "stats": r.stats, "attempts": r.attempts, "last_error": r.last_error, "refused": r.refused,
+    weekly = r.stats.get("report_type") == DM.TYPE
+    return {"has_letter": bool(weekly and r.body_path), "id": str(r.id), "schedule_id": str(r.schedule_id) if r.schedule_id else None, "zone_id": str(r.zone_id) if r.zone_id else None, "zone_name": r.zone_name, "period_key": r.period_key,
+            "kind": r.kind, "status": r.status, "subject": r.subject, "to": r.to_addrs, "cc": r.cc_addrs, "stats": {k: v for k, v in r.stats.items() if isinstance(v, int)} if weekly else r.stats, "attempts": r.attempts, "last_error": r.last_error, "refused": r.refused,
             "created_at": r.created_at, "next_attempt_at": r.next_attempt_at if r.status == "queued" else None, "sent_at": r.sent_at}
 
 
@@ -957,32 +994,49 @@ def _outbox_out(r: MailOutbox) -> dict:
 async def outbox(status: str = Query("", pattern="^(|queued|sending|accepted|failed|skipped)$"), schedule_id: uuid.UUID | None = None, q_: str = Query("", alias="q", max_length=200),
                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     """История и очередь рассылок: когда сформирован отчёт, кому направлен, принят ли сервером SMTP, когда следующая попытка."""
-    stmt = select(MailOutbox)
-    if status:
-        stmt = stmt.where(MailOutbox.status == status)
-    if schedule_id:
-        stmt = stmt.where(MailOutbox.schedule_id == schedule_id)
-    rows = (await db.execute(stmt.order_by(MailOutbox.created_at.desc()).limit(2000))).scalars().all()
-    m = any_field(q_)
-    if m:
-        rows = [r for r in rows if m(r.zone_name, r.subject, " ".join(r.to_addrs or []), r.last_error)]
+    stmt = outbox_stmt(status, q_, schedule_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(MailOutbox.created_at.desc(), MailOutbox.id).offset(offset).limit(limit))).all()
     counts = dict((await db.execute(select(MailOutbox.status, func.count()).group_by(MailOutbox.status))).all())
-    return {"items": [_outbox_out(r) for r in rows[offset:offset + limit]], "total": len(rows), "counts": counts}
+    return {"items": [_outbox_out(r) for r in rows], "total": total, "counts": counts}
+
+
+@mail_router.get("/outbox/{oid}/letter")
+async def detection_letter(oid: uuid.UUID, attachment: bool = False, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    import asyncio
+    from pathlib import Path
+
+    row = await db.get(MailOutbox, oid)
+    if not row or row.stats.get("report_type") != DM.TYPE or not row.body_path:
+        raise HTTPException(404, "Сохранённое письмо отсутствует")
+    try:
+        content = await asyncio.to_thread(DM.saved_letter, Path(row.body_path), attachment)
+    except FileNotFoundError:
+        raise HTTPException(404, "Файл письма недоступен") from None
+    if attachment:
+        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="detections-{row.period_key}.xlsx"'})
+    return content
 
 
 @mail_router.post("/outbox/{oid}/retry")
 async def outbox_retry(oid: uuid.UUID, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     """Повторить неудачную (или пропущенную) отправку. Отчёт собирается заново по свежим данным."""
-    r = await db.get(MailOutbox, oid)
+    r = await db.get(MailOutbox, oid, with_for_update=True)
     if r is None:
         raise HTTPException(status_code=404, detail="Запись не найдена")
     if r.status not in ("failed", "skipped"):
         raise HTTPException(status_code=409, detail="Повторить можно только неудачную или пропущенную отправку")
-    if r.body_path:
+    if r.stats.get("report_type") == DM.TYPE:
+        if not r.schedule_id:
+            raise HTTPException(409, "Расписание удалено")
+        r.kind = "manual"
+    if r.body_path and r.stats.get("report_type") != DM.TYPE:
         from pathlib import Path  # noqa: PLC0415
 
         Path(r.body_path).unlink(missing_ok=True)
-    r.status, r.attempts, r.last_error, r.body_path, r.next_attempt_at = "queued", 0, None, None, datetime.now(timezone.utc)
+        r.body_path = None
+    r.status, r.attempts, r.last_error, r.next_attempt_at = "queued", 0, None, datetime.now(timezone.utc)
     if r.zone_id:
         z = (await zd_info(db, r.zone_id))
         if z:

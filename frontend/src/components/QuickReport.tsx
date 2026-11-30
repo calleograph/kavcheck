@@ -6,6 +6,7 @@ import { CompactList } from "./CompactList";
 import { geoCreditProvider, GeoIpAttribution } from "./DbIpAttribution";
 import { Modal } from "./Dialogs";
 import { Icon } from "./Icons";
+import { DetectionDonut } from "./Charts";
 import { Dock, Segmented } from "./ui";
 import { ZoneField } from "./ZoneBits";
 import { ZONE_CATEGORIES } from "../pages/zoneCats";
@@ -204,6 +205,26 @@ function HierOptions({ base, params, depts, onChange, aside }: { base: Record<st
   );
 }
 
+export async function buildQuickReport(kind: QuickKind | "version_audit", params: Record<string, unknown>, sourceIds: string[], progress: (message: string) => void) {
+  let job = await api.reports.create(kind, "", params, sourceIds);
+  while (job.status === "queued" || job.status === "running") {
+    progress(job.status === "queued" ? "Отчёт в очереди…" : `Формируется: ${job.progress ?? "чтение данных"}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    job = await api.reports.get(job.id);
+  }
+  if (job.status !== "done") throw new Error(job.error || "Отчёт не сформирован");
+  return job.id;
+}
+
+export function downloadReport(id: string, format: string) {
+  const link = document.createElement("a");
+  link.href = api.reports.downloadUrl(id, format as "xlsx");
+  link.download = "";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export function QuickReportPanel({ kind, params: base, title, lede, options = { scope: true }, activityDays, canReport, sourceIds = [], onClose }: {
   kind: QuickKind | "version_audit"; params: Record<string, unknown>; title: string; lede?: string; options?: QuickScopeOpts; activityDays: number; canReport: boolean; sourceIds?: string[]; onClose: () => void;
 }) {
@@ -224,25 +245,17 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
     return () => window.clearTimeout(t);
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const download = useCallback((id: string, fmtKey: string) => {
-    const a = document.createElement("a"); a.href = api.reports.downloadUrl(id, fmtKey as "xlsx"); a.download = ""; document.body.appendChild(a); a.click(); a.remove();
-  }, []);
   // Один отчёт формирует все три файла, поэтому после первого скачивания остальные форматы берутся без повторного чтения KSC.
   const make = async (fmtKey: string, mail = false) => {
     setMsg(""); setErr(""); setBusy(mail ? "mail" : fmtKey);
     try {
       let id = jobId && jobId.key === key ? jobId.id : "";
       if (!id) {
-        let j = await api.reports.create(kind, "", params, sourceIds);
-        id = j.id; setJobId({ key, id });
-        while (j.status === "queued" || j.status === "running") {
-          setMsg(j.status === "queued" ? "Отчёт в очереди…" : `Формируется: ${j.progress ?? "чтение данных"}`);
-          await new Promise((r) => setTimeout(r, 1000)); j = await api.reports.get(id);
-        }
-        if (j.status !== "done") { setJobId(null); throw new Error(j.error || "Отчёт не сформирован"); }
+        id = await buildQuickReport(kind, params, sourceIds, setMsg);
+        setJobId({ key, id });
       }
       if (mail) { const r = await api.reports.mail(id, ["xlsx", "pdf"]); setMsg(`Отчёт (Excel и PDF) отправлен на ${r.to}.`); }
-      else { download(id, fmtKey); setMsg("Файл сформирован и скачан."); }
+      else { downloadReport(id, fmtKey); setMsg("Файл сформирован и скачан."); }
     } catch (e) { setMsg(""); setErr((e as Error).message); } finally { setBusy(""); }
   };
 
@@ -262,16 +275,16 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   return (
     <Modal side wide title={title} lede={lede} onClose={onClose}
       footer={canReport ? <div className="qr-actions">
-        {FORMATS.map(([k, l], i) => <button key={k} className={`btn ${i === 0 ? "primary" : ""}`} disabled={!!busy || !data || !!data.unsupported || data.total === 0} onClick={() => make(k)}>
+        {FORMATS.map(([k, l], i) => <button key={k} className={`btn ${i === 0 ? "primary" : ""}`} disabled={!!busy || !data || !!data.unsupported || (data.total === 0 && kind !== "quick_detections")} onClick={() => make(k)}>
           {busy === k ? <span className="spin" /> : <Icon name="download" />}{l}</button>)}
-        <button className="btn" disabled={!!busy || !data || !!data.unsupported || data.total === 0} onClick={() => make("xlsx", true)} title="Excel и PDF — на адрес вашей учётной записи">
+        <button className="btn" disabled={!!busy || !data || !!data.unsupported || (data.total === 0 && kind !== "quick_detections")} onClick={() => make("xlsx", true)} title="Excel и PDF — на адрес вашей учётной записи">
           {busy === "mail" ? <span className="spin" /> : <Icon name="mail" />}Себе на почту</button>
         {jobId && jobId.key === key && <Link className="btn ghost" to={`/reports/${jobId.id}`} onClick={onClose}>Открыть в «Отчётах»</Link>}
       </div> : <span className="muted small">Выгрузка доступна аналитику и администратору.</span>}>
       <div className="qr">
         {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
         {msg && <div className="alert info" role="status">{busy ? <span className="spin accent" /> : <Icon name="check" />}<div className="alert-body">{msg}</div></div>}
-        {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
+        {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
         {data?.unsupported && <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет нужных объектов KSC ({data.unsupported.join(", ")}): отчёт недоступен.</div></div>}
         {options.hunt && <fieldset className="qr-sections"><legend>Результаты в отчёте</legend>
           {([["confirmed", "Подтверждено"], ["probable", "Вероятно"], ["needs_check", "Требует проверки"]] as [string, string][]).map(([k, l]) => {
@@ -294,6 +307,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           <dl className="qr-cond">{doc.conditions.map((c) => <div key={c.label}><dt>{c.label}</dt><dd>{c.text}</dd></div>)}</dl>
           <div className="qr-metrics">{doc.metrics.filter((m) => m !== hosts).map((m) => (
             <div key={m.key} className="qr-metric" title={m.hint}><b className={m.tone === "danger" ? "bad-text" : ""}>{typeof m.value === "number" ? num(m.value) : m.value}</b><span>{m.label}</span></div>))}</div>
+          {doc.detection_categories && <div className="detection-breakdown"><h3>Виды срабатываний</h3><DetectionDonut categories={doc.detection_categories} /></div>}
           {doc.severity && doc.severity.levels.some((l) => l.value > 0) && (
             <div className="qr-sev" aria-label={doc.severity.title}>
               <div className="qr-sev-bar">{doc.severity.levels.filter((l) => l.value > 0).map((l) => <span key={l.key} className={`qs-${l.key}`} style={{ flexGrow: l.value }} title={`${l.label}: ${l.value} (${l.hint})`} />)}</div>
@@ -303,16 +317,16 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
           {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
         </>)}
-        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице.</div></div>}
+        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
         {data && data.total > 0 && (<>
           <h3 className="qr-h">Предпросмотр{data.total > previewRows.length ? `: первые ${previewRows.length} из ${num(data.total)}` : `: ${num(data.total)}`}</h3>
           <div className="table-scroll"><table className="table compact">
             <thead><tr>{cols.map((c) => <th key={c.key} className={c.type === "num" ? "num" : ""}>{c.title}</th>)}</tr></thead>
             <tbody>{previewRows.map((r, i) => <tr key={i}>{cols.map((c) => <td key={c.key} className={c.type === "num" ? "num" : ""}>{cell(c, r[c.key])}</td>)}</tr>)}</tbody>
           </table></div>
-          <p className="muted small">В файле — полный набор столбцов и дополнительные листы со сводкой.</p>
+          <p className="muted small">{kind === "quick_detections" ? "Диаграмма и рейтинг входят в Excel, HTML и PDF. Полный список срабатываний доступен в Excel и CSV." : "В файле — полный набор столбцов и дополнительные листы со сводкой."}</p>
         </>)}
-        <details className="disclosure qr-more">
+        {kind !== "quick_detections" && <details className="disclosure qr-more">
           <summary>Дополнительно</summary>
           <div className="qr-fields">
             {options.period && <label className="field">Период<select value={String(params.days ?? 7)} onChange={(e) => setExtra({ ...extra, days: Number(e.target.value) })}>
@@ -368,8 +382,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
               <option value="">Все уровни</option><option value="critical">Только критические</option><option value="high">Только высокие</option><option value="warning">Только предупреждения</option></select></label>}
             {options.patchable && <label className="check"><input type="checkbox" checked={!!params.patchable} onChange={(e) => setExtra({ ...extra, patchable: e.target.checked })} />Только с доступным исправлением</label>}
           </div>
-        </details>
-        {data && data.html_row_limit && data.doc && data.doc.tables.some((t) => t.n > data.html_row_limit!) && (
+        </details>}
+        {kind !== "quick_detections" && data && data.html_row_limit && data.doc && data.doc.tables.some((t) => t.n > data.html_row_limit!) && (
           <div className="alert warn"><Icon name="info" /><div className="alert-body">В HTML войдут только первые {num(data.html_row_limit)} строк каждой таблицы (сокращённая выборка), показатели в сводке — по полному результату. Полный список — в Excel и CSV.</div></div>)}
         {data?.fetched_at && <p className="muted small">{kind === "quick_employee_protection" ? "Срез аналитики" : "Данные отчёта на"} {fmt(data.fetched_at)}.</p>}
       </div>

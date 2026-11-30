@@ -27,6 +27,8 @@ from ..models import MailOutbox, ReportSchedule, Zone
 from ..reports import quick_export
 from ..services import mail as M
 from ..services.audit import Journal
+from ..services.jobs import JOBS
+from . import detection_mail as DM
 from . import report as R
 from . import schedule as SC
 from .reporter import UNASSIGNED, ZoneData
@@ -93,7 +95,31 @@ class Mailer:
         self._wake = asyncio.Event()
 
     # ---------------------------------------------------------------- постановка в очередь
-    async def enqueue(self, db: AsyncSession, sched: ReportSchedule, *, period: str, kind: str = "schedule", zone_ids: list[str] | None = None) -> dict:
+    async def enqueue(self, db: AsyncSession, sched: ReportSchedule, *, period: str, kind: str = "schedule", zone_ids: list[str] | None = None, scheduled_at: datetime | None = None) -> dict:
+        if (sched.filters or {}).get("report_type") == DM.TYPE:
+            start, end = DM.period_bounds("week", scheduled_at or datetime.now(timezone.utc))
+            date_key = end.date().isoformat()
+            # zone_id здесь NULL: составное ограничение очереди не исключает дубликат в PostgreSQL.
+            oid = uuid.uuid5(sched.id, f"detections/{date_key}")
+            row = MailOutbox(id=oid, schedule_id=sched.id, zone_name=DM.TITLE, period_key=date_key, kind=kind,
+                             to_addrs=sched.filters["recipients"], cc_addrs=[], status="queued",
+                             stats={**sched.filters, "start": start.isoformat(), "end": end.isoformat()})
+            try:
+                async with db.begin_nested():
+                    db.add(row)
+                    await db.flush()
+            except IntegrityError:
+                existing = await db.get(MailOutbox, oid, with_for_update=True)
+                if existing is None:
+                    raise
+                if kind == "manual" and existing.kind == "schedule" and existing.status == "skipped" and existing.last_error == DM.DISABLED:
+                    existing.kind, existing.status, existing.last_error = "manual", "queued", None
+                    existing.next_attempt_at = datetime.now(timezone.utc)
+                    self._wake.set()
+                    return {"queued": 1, "skipped": 0, "duplicates": 0}
+                return {"queued": 0, "skipped": 0, "duplicates": 1}
+            self._wake.set()
+            return {"queued": 1, "skipped": 0, "duplicates": 0}
         ids = zone_ids if zone_ids is not None else [str(z) for z in (sched.zone_ids or [])]
         zq = select(Zone).where(Zone.enabled.is_(True))
         if ids:
@@ -132,7 +158,7 @@ class Mailer:
         now = datetime.now(timezone.utc)
         n = 0
         async with self.sm() as db:
-            rows = (await db.execute(select(ReportSchedule).where(ReportSchedule.enabled.is_(True), or_(ReportSchedule.next_run_at.is_(None), ReportSchedule.next_run_at <= now)))).scalars().all()
+            rows = (await db.execute(select(ReportSchedule).where(ReportSchedule.enabled.is_(True), or_(ReportSchedule.next_run_at.is_(None), ReportSchedule.next_run_at <= now)).with_for_update(skip_locked=True))).scalars().all()
             for s in rows:
                 try:
                     run_at, nxt = SC.due(s.frequency, s.weekday, s.monthday, s.at_time, s.tz, s.next_run_at, now, s.created_at)
@@ -146,7 +172,7 @@ class Mailer:
                 period = SC.period_key(s.frequency, run_at, s.tz)
                 if s.last_period == period:
                     continue
-                res = await self.enqueue(db, s, period=period)
+                res = await self.enqueue(db, s, period=period, scheduled_at=run_at)
                 s.last_period, s.last_run_at = period, now
                 n += res["queued"]
                 await self.journal.emit("report", "mail_scheduled", message=f"{s.name}: период {period}, в очереди {res['queued']}, без получателей {res['skipped']}", data={"schedule": str(s.id), **res})
@@ -165,7 +191,7 @@ class Mailer:
         now = datetime.now(timezone.utc)
         async with self.sm() as db:
             row = (await db.execute(select(MailOutbox).where(MailOutbox.status == "queued", or_(MailOutbox.next_attempt_at.is_(None), MailOutbox.next_attempt_at <= now))
-                                    .order_by(MailOutbox.created_at).limit(1))).scalar_one_or_none()
+                                    .order_by(MailOutbox.created_at).limit(1).with_for_update(skip_locked=True))).scalar_one_or_none()
             if row is None:
                 return None
             res = await db.execute(update(MailOutbox).where(MailOutbox.id == row.id, MailOutbox.status == "queued").values(status="sending", attempts=MailOutbox.attempts + 1, next_attempt_at=now))
@@ -200,8 +226,75 @@ class Mailer:
             n += 1
         return n
 
+    async def _check_detection_delivery(self, db: AsyncSession, row: MailOutbox) -> None:
+        try:
+            schedule = await db.get(ReportSchedule, row.schedule_id, populate_existing=True) if row.schedule_id else None
+            if not schedule or schedule.filters.get("report_type") != DM.TYPE:
+                raise _CancelledDelivery(DM.DELETED)
+            if row.kind == "schedule" and (not schedule.enabled or schedule.filters.get("pause_id") != row.stats.get("pause_id")):
+                raise _CancelledDelivery(DM.DISABLED)
+            await DM.check_access(db, row.stats["source_ids"], row.to_addrs)
+            current = schedule.filters
+            if (not set(row.to_addrs).issubset(current["recipients"]) or not set(row.stats["source_ids"]).issubset(current["source_ids"])
+                    or (current["group"] and current["group"] != row.stats["group"])
+                    or not set(current["personal_groups"]).issubset(row.stats["personal_groups"])):
+                raise ValueError("Изменились получатели или область доступа расписания")
+        except ValueError as exc:
+            raise _Fail(str(exc), transient=False) from None
+
+    async def _prepare_detections(self, db: AsyncSession, row: MailOutbox, smtp) -> bytes:
+        from ..detections.read import summary
+        from ..reports.detection_export import write_detection_report
+
+        if row.body_path:
+            if not Path(row.body_path).is_file():
+                raise _Fail("Сохранённое письмо недоступно на диске", transient=True)
+            return await asyncio.to_thread(Path(row.body_path).read_bytes)
+
+        args = DM.report_args(row.stats, datetime.fromisoformat(row.stats["start"]), datetime.fromisoformat(row.stats["end"]))
+        async with JOBS.run_heavy("detection_mail", str(row.id), task=DM.TITLE) as lease:
+            if not lease:
+                raise _Fail("Подготовка отчёта уже выполняется", transient=True)
+            async with self.sm() as read_db:
+                check = await summary(read_db, args["source_ids"], args["start"], args["end"], group=args["group"])
+                if not check["complete"]:
+                    raise _WaitingForData("Сбор обнаружений за неделю не завершён для всех выбранных источников")
+                with tempfile.TemporaryDirectory() as tmp:
+                    file = Path(tmp) / "detections.xlsx"
+                    doc = await write_detection_report(read_db, path=file, snapshot=check["snapshot"], **args)
+                    if not doc["complete"]:
+                        raise _WaitingForData("Сведения об обнаружениях за период неполны")
+                    if file.stat().st_size > smtp.max_attach_mb * 1024 * 1024:
+                        raise _Fail(f"Размер обязательного XLSX превышает предел вложения {smtp.max_attach_mb} МБ", transient=False)
+                    attachment = (f"Срабатывания-{row.period_key}.xlsx", await asyncio.to_thread(file.read_bytes),
+                                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+            subject, text, htm = DM.body(doc, args["start"], args["end"])
+            directory = Path(self.cfg.reports_dir) / "mail"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = directory / f"{row.id}.eml"
+            def save_message():
+                raw = M.compose(smtp, to=row.to_addrs, cc=[], subject=subject, text=text, html=htm, attachments=[attachment]).as_bytes()
+                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as part:
+                    try:
+                        part.write(raw)
+                        part.close()
+                        Path(part.name).replace(path)
+                    finally:
+                        Path(part.name).unlink(missing_ok=True)
+                return raw
+
+            await lease.fence(db)
+            raw = await asyncio.to_thread(save_message)
+            row.stats = {**row.stats, "snapshot": check["snapshot"], "total": doc["total"], "devices": doc["devices"]}
+            row.body_path, row.subject = str(path), subject
+            await db.commit()
+            return raw
+
     async def _prepare(self, db: AsyncSession, row: MailOutbox, smtp) -> tuple[bytes | None, str | None, bool]:
         """(письмо в байтах, причина пропуска, нужен ли отчёт) — собирает письмо один раз; при повторе читает сохранённое."""
+        if row.stats.get("report_type") == DM.TYPE:
+            return await self._prepare_detections(db, row, smtp), None, True
         if row.body_path and Path(row.body_path).exists():
             return Path(row.body_path).read_bytes(), None, False
         sched = await db.get(ReportSchedule, row.schedule_id) if row.schedule_id else None
@@ -247,6 +340,10 @@ class Mailer:
             row = await db.get(MailOutbox, oid)
             smtp = await self.svc.get(db, "smtp")
             try:
+                if row.stats.get("report_type") == DM.TYPE:
+                    await self._check_detection_delivery(db, row)
+                    # Освобождаем соединение, пока подготовка XLSX ждёт своей очереди.
+                    await db.commit()
                 if not smtp.enabled:
                     raise _Fail("Отправка почты выключена в настройках SMTP", transient=True)
                 raw, skip, _ = await self._prepare(db, row, smtp)
@@ -255,9 +352,25 @@ class Mailer:
                     row.status, row.last_error = "skipped", skip
                     await db.commit()
                     return
-                msg = email.message_from_bytes(raw, policy=policy.default)
+                msg = await asyncio.to_thread(email.message_from_bytes, raw, policy=policy.default)
                 rc = list(dict.fromkeys((row.to_addrs or []) + (row.cc_addrs or [])))
+                if row.stats.get("report_type") == DM.TYPE:
+                    await self._check_detection_delivery(db, row)
                 res = await M.send(smtp, msg, rc)
+            except _CancelledDelivery as exc:
+                row.status, row.last_error, row.next_attempt_at = "skipped", str(exc), None
+                row.attempts -= 1
+                await db.commit()
+                return
+            except _WaitingForData as exc:
+                # У сборщика свой цикл. Ожидание очередного среза не расходует попытки SMTP.
+                if datetime.now(timezone.utc) - row.created_at < timedelta(days=KEEP_DAYS):
+                    row.status, row.last_error = "queued", str(exc)
+                    row.attempts -= 1
+                    row.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+                    await db.commit()
+                    return
+                res = M.SendResult(False, False, str(exc))
             except _Fail as f:
                 res = M.SendResult(False, f.transient, str(f))
             except Exception as exc:  # noqa: BLE001
@@ -268,7 +381,9 @@ class Mailer:
             if res.ok:
                 row.status, row.sent_at, row.last_error, row.message_id = "accepted", datetime.now(timezone.utc), None, res.message_id
                 row.next_attempt_at = None
-                done, row.body_path = row.body_path, None
+                done = None
+                if row.stats.get("report_type") != DM.TYPE:
+                    done, row.body_path = row.body_path, None
                 await db.commit()
                 if done:                                 # файл удаляется после фиксации: при сбое записи письмо не собирается заново
                     Path(done).unlink(missing_ok=True)
@@ -282,7 +397,9 @@ class Mailer:
                 await self.journal.emit("report", "mail_retry", level="warn", message=f"{row.zone_name}: {res.error[:200]}; повтор {row.next_attempt_at:%H:%M} UTC", data={"outbox": str(oid), "attempt": row.attempts})
                 return
             row.status, row.next_attempt_at = "failed", None
-            done, row.body_path = row.body_path, None    # письмо не ушло: файл с вложениями не храним (повтор вручную соберёт письмо заново) — при сломанном SMTP диск не растёт
+            done = None
+            if row.stats.get("report_type") != DM.TYPE:
+                done, row.body_path = row.body_path, None
             await db.commit()
             if done:
                 Path(done).unlink(missing_ok=True)
@@ -336,3 +453,11 @@ class _Fail(Exception):
     def __init__(self, text: str, transient: bool):
         super().__init__(text)
         self.transient = transient
+
+
+class _WaitingForData(Exception):
+    pass
+
+
+class _CancelledDelivery(Exception):
+    pass

@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { num } from "../util";
+import { num, plural } from "../util";
+import type { DetectionCategory, DetectionSummary } from "../api";
 
 /** Сегмент диаграммы: tone задаёт цвет через CSS-класс tone-<tone>, value — число компьютеров (или записей). */
-export interface Seg { key: string; label: string; value: number; tone: string; hint?: string }
+export interface Seg { key: string; label: string; value: number; tone: string; hint?: string; outside?: boolean }
 
 const R = 46, C = 2 * Math.PI * R;
 
@@ -27,13 +28,28 @@ export function Donut({ segs, selected, onSelect, center, label }: { segs: Seg[]
       <ul className="legend" aria-label={label}>
         {segs.map((s) => (
           <li key={s.key}>
-            <button type="button" className={`legend-row ${selected === s.key ? "on" : ""} ${s.value === 0 ? "zero" : ""}`} aria-pressed={selected === s.key} disabled={!onSelect || s.value === 0} onClick={() => onSelect?.(s.key)} title={s.hint}>
-              <i className={`sw tone-${s.tone}`} aria-hidden /><span className="lg-t">{s.label}</span><b className="num">{num(s.value)}</b><span className="lg-p">{total ? `${Math.round((s.value / total) * 100)}%` : ""}</span>
+            <button type="button" className={`legend-row ${selected === s.key ? "on" : ""} ${s.value === 0 && !s.outside ? "zero" : ""}`} aria-pressed={selected === s.key} disabled={!onSelect || (s.value === 0 && !s.outside && selected !== s.key)} onClick={() => onSelect?.(s.key)} title={s.hint}>
+              <i className={`sw tone-${s.tone}`} aria-hidden /><span className="lg-t">{s.label}</span><b className="num">{s.outside ? "—" : num(s.value)}</b><span className="lg-p">{total && !s.outside ? `${s.value > 0 && s.value / total < 0.005 ? "<1" : Math.round((s.value / total) * 100)}%` : ""}</span>
             </button>
           </li>))}
       </ul>
     </div>
   );
+}
+
+const detectionTones: Record<DetectionCategory, string> = { links: "detection-links", ads: "protection", tools: "high", malware: "critical", other: "none" };
+const compactCount = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 });
+
+export function DetectionDonut({ categories, selected, onSelect }: { categories: DetectionSummary["categories"]; selected?: string; onSelect?: (key: string) => void }) {
+  const total = categories.reduce((sum, c) => sum + c.count, 0);
+  const segs = categories.filter((c) => c.key !== "other" || c.count > 0 || selected).map((c) => {
+    const outside = !!selected && selected !== c.key;
+    return { key: c.key, label: c.label, value: c.count, tone: detectionTones[c.key], outside, hint: outside ? `Выбрать вид «${c.label}»` : undefined };
+  });
+  const center = total >= 10000 ? { value: compactCount.format(total), label: "срабатываний" }
+    : { value: num(total), label: plural(total, "срабатывание", "срабатывания", "срабатываний") };
+  return <Donut segs={segs} selected={selected} onSelect={onSelect} center={center}
+    label={`Распределение ${num(total)} срабатываний по видам`} />;
 }
 
 /** Горизонтальные столбцы: ширина — доля от наибольшего значения; строки выбираются щелчком. */

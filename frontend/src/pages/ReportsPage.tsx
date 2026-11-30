@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type AuditParams, type Job, type ReportParams, type SavedCheck, type VersionOp } from "../api";
 import { NoSource, type Ctx } from "../App";
+import { DetectionDonut } from "../components/Charts";
+import { DeviceLink } from "../components/EolBits";
 import { Fetched } from "../components/Common";
 import { geoCreditProvider, GeoIpAttribution } from "../components/DbIpAttribution";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../components/Infinite";
@@ -261,6 +263,7 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
       {s && quickJob && (<>
         {s.conditions && <dl className="qr-cond job-cond">{s.conditions.map((c) => <div key={c.label}><dt>{c.label}</dt><dd>{c.text}</dd></div>)}</dl>}
         <div className="meters">{(s.metrics ?? []).map((m) => <div key={m.key} className="meter" title={m.hint}><span className="l">{m.label}</span><span className={`v ${m.tone === "danger" ? "bad-text" : ""}`}>{typeof m.value === "number" ? num(m.value) : m.value}</span>{m.hint && <span className="t">{m.hint}</span>}</div>)}</div>
+        {s.detection_categories && <div className="card detection-breakdown mt"><h2>Виды срабатываний</h2><DetectionDonut categories={s.detection_categories} /></div>}
         {s.severity && s.severity.levels.some((l) => l.value > 0) && <div className="qr-sev job-sev" aria-label={s.severity.title}>
           <div className="qr-sev-bar">{s.severity.levels.filter((l) => l.value > 0).map((l) => <span key={l.key} className={`qs-${l.key}`} style={{ flexGrow: l.value }} title={`${l.label}: ${l.value}`} />)}</div>
           <ul className="qr-sev-legend">{s.severity.levels.map((l) => <li key={l.key} className={l.value ? "" : "zero"}><span className={`dot-sev qs-${l.key}`} />{l.label}: <b>{num(l.value)}</b></li>)}</ul>
@@ -277,15 +280,15 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
       )}
       {j.status === "done" && (<>
         <div className="section-head" id="job-rows"><h2>{program ? `Компьютеры: ${program}` : "Данные"}</h2>{!rows.initial && <span className="count">{num(rows.total)}</span>}<div className="spacer" />
-          {multi && <select className="w-auto" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Источник"><option value="">Все источники</option>{s?.sources?.map((x) => <option key={x.source} value={x.source}>{x.source}</option>)}</select>}
+          {multi && j.kind !== "quick_detections" && <select className="w-auto" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Источник"><option value="">Все источники</option>{s?.sources?.map((x) => <option key={x.source} value={x.source}>{x.source}</option>)}</select>}
           {audit && (s?.programs?.length ?? 0) > 1 && <select className="w-auto" value={program} onChange={(e) => setProgram(e.target.value)} aria-label="Программа"><option value="">Все программы</option>{s?.programs?.map((p) => <option key={p.program} value={p.program}>{p.program}</option>)}</select>}
-          <div className="input-icon w-search"><Icon name="filter" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={j.kind === "quick_employee_protection" ? "Сотрудник, компьютер, подразделение" : "Компьютер, IP, ОС, версия"} aria-label="Фильтр строк" /><MaskHint /></div></div>
+          <div className="input-icon w-search"><Icon name="filter" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={j.kind === "quick_detections" ? "Устройство, источник" : j.kind === "quick_employee_protection" ? "Сотрудник, компьютер, подразделение" : "Компьютер, IP, ОС, версия"} aria-label="Фильтр строк" /><MaskHint /></div></div>
         <div className={`table-scroll ${rows.refreshing && !rows.initial ? "is-busy" : ""}`}>
           {rows.initial ? <SkelRows cols={7} /> : (
             <table className="table compact virt">
               <thead><tr>{cols.map(([k, t]) => <SortTh key={k} k={k} label={t} sort={sort} desc={desc} onSort={onSort} />)}</tr></thead>
               <tbody><VirtualRows list={rows} colSpan={cols.length} estimate={36} row={(r) => <tr>{cols.map(([k, , cls]) => <td key={k} className={`${cls ?? ""} ${k === "last_connected" || k === "ip" ? "nowrap" : ""}`}>
-                {k === "name" && !multi && r.host_id ? <Link to={`/hosts/${String(r.host_id)}`}>{String(r[k] ?? "")}</Link> : k === "last_connected" || dateKeys.has(k) ? fmt(r[k] as string) : k === "program" ? <>{String(r[k] ?? "")}{r.app_name !== r.program && <span className="sub">{String(r.app_name ?? "")}</span>}</> : String(r[k] ?? "")}</td>)}</tr>} />
+                {j.kind === "quick_detections" && k === "device" && typeof r.host_id === "number" && typeof r.source_id === "string" ? <DeviceLink sourceId={r.source_id} hostId={r.host_id} name={String(r.device)} /> : k === "name" && !multi && r.host_id ? <Link to={`/hosts/${String(r.host_id)}`}>{String(r[k] ?? "")}</Link> : k === "last_connected" || dateKeys.has(k) ? fmt(r[k] as string) : k === "program" ? <>{String(r[k] ?? "")}{r.app_name !== r.program && <span className="sub">{String(r.app_name ?? "")}</span>}</> : String(r[k] ?? "")}</td>)}</tr>} />
                 {!rows.items.length && !rows.loading && <tr><td colSpan={cols.length}><Empty icon={filtered ? "search" : "checkCircle"} title={filtered ? "Ничего не найдено" : audit ? "Устаревших версий не найдено" : "В отчёте нет строк"}>
                   {filtered ? "Измените фильтр." : audit ? "На учтённых компьютерах версий, подходящих под условие, нет." : "По заданным условиям данных не нашлось."}</Empty></td></tr>}
               </tbody>

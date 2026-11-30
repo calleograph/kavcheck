@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Annotated
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user
@@ -21,7 +22,7 @@ from ..vdb import store as vdb_store
 from .catalog import audit_preview
 from .employee_protection import require_allowed as require_employee_protection
 from .hier import allowed as hier_allowed
-from .schemas import QUICK_PARAMS, AuditParams, QuickZone as AuditParamsZone
+from .schemas import QUICK_PARAMS, AuditParams, QuickZone as AuditParamsZone, report_source_limit
 from .vulns import _ksc, groups_cached, unsupported
 
 router = APIRouter(prefix="/quick", tags=["quick"])
@@ -29,9 +30,9 @@ PREVIEW_ROWS = 1000          # строк в просмотре; полный с
 
 
 class QuickPreviewIn(BaseModel):
-    kind: str = Field(pattern=r"^(version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection)$")
+    kind: str = Field(pattern=r"^(version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
     params: dict
-    source_ids: list[str] = Field(default_factory=list, max_length=50)
+    source_ids: Annotated[list[str], AfterValidator(report_source_limit)] = Field(default_factory=list, max_length=1000)
     refresh: bool = False
 
 
@@ -67,6 +68,31 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         except KscError as exc:
             raise HTTPException(status_code=409, detail=exc.message) from None
         return _answer(doc, doc.get("data_at") or doc.get("generated_at"))
+    if body.kind == "quick_detections":
+        from uuid import UUID
+        from ..auth.deps import source_scope
+        from ..reports.detection_export import document
+        from ..detections import read
+        from .reports import _sources, validate_params
+
+        if not su.is_analyst:
+            raise HTTPException(status_code=403, detail="Нужны права аналитика")
+        p = validate_params(body.kind, body.params)
+        try:
+            ids = [UUID(x) for x in body.source_ids]
+            sources = await _sources(db, su, ids, None) if ids else await source_scope(request, su, db)
+            ids = [s.id for s in sources]
+            data = await read.summary(db, ids, datetime.fromisoformat(p["start"]), datetime.fromisoformat(p["end"]),
+                                      group=p["ksc_group"], category=p["category"], snapshot=p["snapshot"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        data["selection"] = [("Группа KSC", p["ksc_group"])] if p["ksc_group"] else []
+        if p["category"]:
+            data["selection"].extend(("Вид срабатывания", c["label"]) for c in data["categories"] if c["key"] == p["category"])
+        doc = document(data, p["start"], p["end"])
+        now = datetime.now(timezone.utc).isoformat()
+        doc.update(kind=body.kind, generated_at=now, source=", ".join(s.name for s in sources))
+        return _answer(doc, now)
     if body.kind == "quick_employee_protection":
         await require_employee_protection(request, su, db)
         try:

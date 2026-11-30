@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FilterBar } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
@@ -8,8 +8,10 @@ import { NoSource, type Ctx } from "../App";
 import { Fetched } from "../components/Common";
 import { Icon } from "../components/Icons";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
-import { Empty, PageHead, Segmented, SkelRows } from "../components/ui";
+import { Empty, PageHead, Segmented, SkelRows, Tabs } from "../components/ui";
 import { fmt, num } from "../util";
+
+import { DetectionAnalytics } from "./DetectionAnalytics";
 
 const PERIODS: [string, string][] = [["1", "Сутки"], ["7", "7 суток"], ["30", "30 суток"]];
 export type EvFilter = "" | EvGroup;
@@ -21,6 +23,16 @@ const bucketLabel = (iso: string, unit: "hour" | "day") => new Date(iso).toLocal
 
 /** Раздел «События безопасности»: что Kaspersky обнаружил за период, что осталось не вылеченным, где и какие угрозы. */
 export default function EventsPage({ ctx }: { ctx: Ctx }) {
+  const [sp, setSp] = useSearchParams();
+  const tab = sp.get("tab") === "detections" ? "detections" : "journal";
+  const tabs = <Tabs label="События безопасности" value={tab} items={[{ id: "journal", label: "Журнал событий" }, { id: "detections", label: "Топ-10 ПК по срабатываниям" }]}
+    onChange={(next) => setSp((p) => { if (next === "journal") p.delete("tab"); else p.set("tab", next); return p; })} />;
+  if (!ctx.current) return <NoSource ctx={ctx} />;
+  if (tab === "detections") return <section><PageHead title="События безопасности" />{tabs}<DetectionAnalytics ctx={ctx} /></section>;
+  return <EventJournal ctx={ctx} tabs={tabs} />;
+}
+
+function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
   const [sp, setSp] = useSearchParams();
   const days = ["1", "7", "30"].includes(sp.get("days") ?? "") ? Number(sp.get("days")) : 7;
   const group = (GROUP_OPTS.some(([k]) => k === sp.get("type")) ? sp.get("type") : "") as EvFilter;
@@ -34,7 +46,6 @@ export default function EventsPage({ ctx }: { ctx: Ctx }) {
     setBusy(true);
     api.events.summary(days, refresh).then((r) => { setS(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false));
   }, [ctx.current, days, tick]);
-  if (!ctx.current) return <NoSource ctx={ctx} />;
   const set = (kv: Record<string, string>) => setSp((p) => { for (const [k, v] of Object.entries(kv)) { if (v) p.set(k, v); else p.delete(k); } return p; });
   // фильтр из показателя или списка угроз — к журналу, где виден результат
   const setShow = (kv: Record<string, string>) => { set(kv); if (Object.values(kv).some(Boolean)) window.requestAnimationFrame(() => document.getElementById("ev-journal")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
@@ -46,7 +57,7 @@ export default function EventsPage({ ctx }: { ctx: Ctx }) {
         <span className="l">{label}</span><span className={`v ${n ? tone : ""}`}>{s ? num(n) : "…"}</span><span className="t">{s ? foot(s.hosts[g]) : ""}</span>
       </button>);
   };
-  if (s?.unsupported) return <section><PageHead title="События безопасности" /><div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет журнала событий KSC ({s.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
+  if (s?.unsupported) return <section><PageHead title="События безопасности" />{tabs}<div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет журнала событий KSC ({s.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
   const max = Math.max(1, ...(s?.trend ?? []).map((b) => b.detections + b.notcured + b.attacks));
   const peak = s?.trend.reduce((a, b) => (b.detections + b.notcured + b.attacks > a.detections + a.notcured + a.attacks ? b : a), s.trend[0]);
   return (
@@ -55,6 +66,7 @@ export default function EventsPage({ ctx }: { ctx: Ctx }) {
         <Segmented label="Период" value={String(days)} onChange={(v) => set({ days: v === "7" ? "" : v })} options={PERIODS} />
         <button className="btn" onClick={() => { force.current = true; setTick((x) => x + 1); }} aria-busy={busy && !!s}><Icon name="refresh" /><span>Обновить</span></button>
       </PageHead>
+      {tabs}
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="meters">
         {meter("detections", "Обнаружено угроз", "warn-text", (h) => `на ${num(h)} комп. ${per}`)}

@@ -269,6 +269,7 @@ FEATURE_OBJECTS = {
     "vulnerabilities": ("vapm_vulnerability_occurence", "vapm_product_vulnerability", "vapm_vulnerability_descr", "vapm_vulnerability_names",
                         "vapm_product_exact_version", "v_vapm_product", "hst_inventory_products", "v_akpub_host"),
     "events": ("v_akpub_ev_event", "v_akpub_host"),
+    "detections": ("v_akpub_virus_activity", "v_akpub_host", "v_akpub_adm_group"),
     "users": ("hst_user_visited", "ak_users", "v_akpub_host"),
     "hardware": ("hst_hwinv_dev", "hwinv_dev_name", "hwinv_dev_descr", "hwinv_dev_manuf", "v_akpub_host"),
     "inventory_network": ("v_akpub_host",),
@@ -286,3 +287,17 @@ def ids_list(ids) -> str:
 LIC_HOSTS = ("SELECT a.nHostId AS host_id, MAX(h.wstrDisplayName) AS name, MAX(a.wstrDisplayName) AS product, MAX(a.wstrBuild) AS version FROM dbo.v_akpub_application a "
              "JOIN dbo.v_akpub_host h ON h.nId = a.nHostId WHERE a.wstrDisplayName LIKE %(p)s AND (%(since)s IS NULL OR h.tmLastNagentConnected >= %(since)s) "
              "GROUP BY a.nHostId ORDER BY MAX(h.wstrDisplayName) OFFSET 0 ROWS FETCH NEXT %(n)s ROWS ONLY")
+
+# Порядок составного ключа не зависит от названий и поздних результатов обработки.
+DETECTIONS_PAGE = """SELECT a.nEventVirus AS event_id, a.nHostId AS host_id, a.tmVirusFoundTime AS found_at,
+a.nEventResult AS result_id, a.result_ev AS result_event, a.wstrAction AS action, a.wstrVirusName AS threat, a.wstrTypeId AS type_id,
+a.wstrObject AS object_name, a.wstrAccount AS account, a.product_name AS product, a.product_version AS product_version,
+a.bLocal AS is_local, h.wstrDisplayName AS device, h.wstrDnsName AS dns_name, h.wstrDnsDomain AS dns_domain, h.nIp AS ip_int,
+h.nVServer AS virtual_server, g.wstrName AS group_name
+FROM dbo.v_akpub_virus_activity a
+LEFT JOIN dbo.v_akpub_host h ON h.nId = a.nHostId
+LEFT JOIN dbo.v_akpub_adm_group g ON g.nId = h.nGroup
+WHERE a.tmVirusFoundTime >= %(start)s AND a.tmVirusFoundTime < %(end)s
+AND (%(first)s = 1 OR a.tmVirusFoundTime > %(cursor)s OR (a.tmVirusFoundTime = %(cursor)s
+AND (a.nEventVirus > %(event)s OR (a.nEventVirus = %(event)s AND a.nHostId > %(host)s))))
+ORDER BY a.tmVirusFoundTime, a.nEventVirus, a.nHostId OFFSET 0 ROWS FETCH NEXT %(limit)s ROWS ONLY"""

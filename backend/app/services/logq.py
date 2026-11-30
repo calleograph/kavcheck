@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, String, cast, select
 
-from ..models import AuditLog, EventLog, utcnow
+from ..models import AuditLog, EventLog, MailOutbox, utcnow
 from ..search import any_of
 
 SPANS = {"1h": 1, "24h": 24, "7d": 24 * 7, "30d": 24 * 30}
@@ -43,4 +43,15 @@ def audit_stmt(q: str = "", action: str = "", since: datetime | None = None, unt
         stmt = stmt.where(AuditLog.at >= since)
     if until:
         stmt = stmt.where(AuditLog.at <= until)
+    return stmt
+
+
+def outbox_stmt(status: str = "", q: str = "", schedule_id=None) -> Select:
+    stmt = select(MailOutbox)
+    if status:
+        stmt = stmt.where(MailOutbox.status == status)
+    if schedule_id:
+        stmt = stmt.where(MailOutbox.schedule_id == schedule_id)
+    if (cond := any_of(q, MailOutbox.zone_name, MailOutbox.subject, cast(MailOutbox.to_addrs, String), MailOutbox.last_error)) is not None:
+        stmt = stmt.where(cond)
     return stmt

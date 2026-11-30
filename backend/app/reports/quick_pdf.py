@@ -98,6 +98,10 @@ def write_pdf(path: Path, doc: dict) -> None:
         g.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#c3cad2")), ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#dee2e7")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f6f7f9")), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
         story += [Paragraph("Сводка", h2), g]
+    if doc.get("detection_categories"):
+        from .detection_chart import drawing
+
+        story.append(KeepTogether([Paragraph("Виды срабатываний", h2), drawing(doc["detection_categories"], "DV")]))
     sev = doc.get("severity")
     if sev:
         story += [Paragraph(_t(sev["title"]), h3), Paragraph("; ".join(f"{_t(l['label'])}: <b>{l['value']}</b>" for l in sev["levels"]), base)]
