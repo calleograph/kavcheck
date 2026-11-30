@@ -117,6 +117,10 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
         <aside className="qa-side"><Sources ctx={ctx} /><Recent ctx={ctx} /><Reports ctx={ctx} /></aside>
       </div>
 
+      <footer className="qa-footer muted small">
+        © 2026 KAV Checker · Дизайн и разработка <a href="https://calleograph.ru/" target="_blank" rel="noopener noreferrer">@calleograph</a>
+      </footer>
+
       {picker && <Picker kind={picker} ctx={ctx} have={current()[picker]} onPick={(id) => add(picker, id)} onClose={() => setPicker(null)} />}
       {panel && panel.kind && <QuickReportPanel kind={panel.kind} title={`Отчёт: ${panel.title}`} lede="Условия можно изменить перед формированием; тот же конструктор открывается и в самом разделе"
         options={panel.options} params={panel.params} activityDays={ctx.me.activity_days} canReport={role !== "viewer"} onClose={() => setPanel(null)} />}

@@ -11,6 +11,8 @@ localhost
 github.com
 githubusercontent.com
 ghcr.io
+# Публичное портфолио автора проекта
+calleograph.ru
 docker.io
 mirror.gcr.io
 dockerhub.timeweb.cloud

@@ -1824,6 +1824,7 @@ svg.hier-g { display: block; user-select: none; -webkit-user-select: none; }
 .qa-find kbd, .gs-kbd { font-family: var(--mono); font-size: var(--fs-xs); border: 1px solid var(--line-strong); border-radius: var(--radius-xs); padding: 1px 6px; color: var(--muted); }
 .qa-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; } .qa-head h2 { font-size: var(--fs-md); margin: 0; } .qa-head.mt { margin-top: var(--sp-5); } .qa-head .small { font-size: var(--fs-sm); }
 .qa-cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--sp-5); align-items: start; }
+.qa-footer { margin-top: var(--sp-5); padding-block: var(--sp-3); border-top: 1px solid var(--line); }
 .qa-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--sp-2); }
 .qa-card { position: relative; display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); transition: border-color var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast); animation: qa-in var(--t-slow) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 22ms); }
 .qa-card:hover:not(.edit) { border-color: var(--accent-line); box-shadow: var(--sh-1); transform: translateY(-1px); }
