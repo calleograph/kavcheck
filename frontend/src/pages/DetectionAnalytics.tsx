@@ -48,10 +48,10 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
         {canReport && <ReportButton onClick={() => setReport(true)} title="Сформировать отчёт по срабатываниям из этого списка" />}
       </div>
       {list.initial ? <SkelRows rows={6} cols={4} /> : list.items.length ? <div className="table-scroll"><table className="table compact virt detection-events">
-        <thead><tr><ExpandTh /><th scope="col">Время · МСК</th>{!host && <th scope="col">Устройство</th>}<th scope="col">Обнаружение</th><th scope="col">Действие KSC</th></tr></thead>
-        <VirtualRows group list={list} colSpan={host ? 4 : 5} estimate={56} scrollEl={scroll} row={(event) => <tbody>
+        <thead><tr><ExpandTh /><th scope="col" className="event-time">Время · МСК</th>{!host && <th scope="col" className="event-device">Устройство</th>}<th scope="col">Обнаружение</th><th scope="col" className="event-action">Действие</th></tr></thead>
+        <VirtualRows group list={list} colSpan={host ? 4 : 5} estimate={56} scrollEl={scroll} row={(event) => <>
           <tr><ExpandCell id={event.id} open={exp.has(event.id)} onToggle={() => exp.toggle(event.id)} label={maskSecrets(event.threat) || stamp(event.found_at)} />
-            <td className="small nowrap">{stamp(event.found_at)}</td>
+            <td className="small"><time dateTime={event.found_at}>{stamp(event.found_at)}</time></td>
             {!host && <td><DeviceLink sourceId={event.source_id} hostId={event.host_id} name={event.device || `ID ${event.host_id}`} /><span className="sub">{event.source_name}</span></td>}
             <td><b>{maskSecrets(event.threat) || "—"}</b><span className="sub">{event.type_name || event.category_label}</span></td>
             <td>{maskSecrets(event.action) || "—"}</td>
@@ -68,7 +68,7 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
               <XItem label="ID обнаружения">{event.event_id}</XItem>
             </XGrid>
           </ExpandedRow>
-        </tbody>} />
+        </>} />
       </table></div> : list.error ? <div className="alert error" role="alert">
         <div className="alert-body">{list.error}</div><button type="button" className="btn mini" onClick={list.reload}>Повторить</button>
       </div> : <Empty icon="checkCircle" title="Срабатывания не найдены" />}
