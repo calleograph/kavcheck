@@ -802,7 +802,7 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
     if params.get("detail") == "summary" and kind == "quick_eol":
         params = {**params, "devices": False}                 # краткий отчёт не строит таблицу устройств (самая тяжёлая часть)
     doc = await BUILDERS[kind](client, params, ctx)
-    if (kind == "quick_employee_protection" and ctx.light and doc.get("selection_total", 0) > len(doc["tables"][0]["rows"])
+    if (kind in ("quick_employee_protection", "quick_pentest") and ctx.light and doc.get("selection_total", 0) > len(doc["tables"][0]["rows"])
             and (params.get("sort") or params.get("group"))):
         doc["notes"].append("Предпросмотр показывает образец строк. Сортировка и группировка применяются ко всему готовому отчёту.")
         params = {**params, "sort": "", "group": ""}

@@ -270,12 +270,17 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
         general = await request.app.state.settings_svc.get(db, "general")
-        ctx = quick.Ctx(source_name="Pentest", activity_days=int(general.activity_days), sm=request.app.state.session_maker)
+        ctx = quick.Ctx(source_name="Pentest", activity_days=int(general.activity_days), sm=request.app.state.session_maker, light=True)
         try:
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
         except KscError as exc:
             raise HTTPException(status_code=422, detail=exc.message) from None
-        return _answer(doc, ctx.now)
+        total = doc.pop("selection_total", None)
+        out = _answer(doc, ctx.now)
+        if total is not None:
+            out.update(total=total, preview_rows=len(out["items"]))
+            out["doc"]["tables"][0]["n"] = total
+        return out
     if body.kind == "quick_overview":                 # главная: записи защиты из общего кэша страницы «Состояние защиты»; несколько источников — «Все источники»
         import uuid  # noqa: PLC0415
 

@@ -17,6 +17,7 @@ from ..db import xact_lock
 from ..ksc import schema as ksc_schema
 from ..ksc.grouping import BUILTIN_RULES, validate_rule
 from ..search import any_of
+from ..pentest import reachability as REACH
 from ..models import AuditLog, EventLog, GroupingRule, KscSource, ReportJob, User, utcnow
 from ..services import local_admin as la
 from ..services.audit import write_audit
@@ -436,7 +437,7 @@ async def system(request: Request, su: SessionUser = Depends(require_admin), db:
     pt_age = (utcnow() - pt.at).total_seconds() if pt else None
     from ..models import PtJob  # noqa: PLC0415
 
-    pt_queued = int((await db.execute(select(func.count()).select_from(PtJob).where(PtJob.status.in_(("queued", "running"))))).scalar_one())
+    pt_queued = int((await db.execute(select(func.count()).select_from(PtJob).where(PtJob.status.in_(("queued", "running", *REACH.STATUS))))).scalar_one())
     pt_ok = (pt_age is not None and pt_age < 120) or (pt is None and not pt_queued)
     comps.append({"key": "pentest", "title": "Сканер Pentest (Nmap)", "ok": True if pt_ok and pt is not None else None if pt is None and not pt_queued else False,
                   "detail": (f"сигнал {int(pt_age)} с назад; Nmap {(pt.data or {}).get('nmap', '—')}, заданий в работе {(pt.data or {}).get('jobs_running', 0)}, в очереди {pt_queued}" if pt_age is not None and pt_age < 120

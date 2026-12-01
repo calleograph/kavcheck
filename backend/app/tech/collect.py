@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..pentest import reachability as REACH
 from ..models import (BiImport, BiSource, CatalogState, DevicesState, EolState, EventLog, JobLease, JobRun, KscSource, PtEngine, PtJob, ReportJob, ServiceHeartbeat, ZcSource,
                       utcnow)
 from ..services.cache import TtlCache
@@ -322,13 +323,14 @@ async def _jobs(db: AsyncSession, hbs: dict, services: list, th, problem) -> dic
     for r in (await db.execute(select(ReportJob).where(ReportJob.status == "queued").order_by(ReportJob.created_at).limit(50))).scalars():
         items.append({"id": f"report:{r.id}", "kind": "report", "kind_ru": "Отчёт", "group": "reports", "scope": r.title or r.kind, "state": "waiting", "state_ru": "В очереди", "stage": "",
                       "queued_at": r.created_at, "started_at": None, "wait_s": _age(r.created_at), "executor": "worker", "lane": LANE_RU["interactive"], "reason": "", "progress": None})
-    for p in (await db.execute(select(PtJob).where(PtJob.status.in_(("queued", "running"))).order_by(PtJob.created_at).limit(50))).scalars():
+    for p in (await db.execute(select(PtJob).where(PtJob.status.in_(("queued", "running", *REACH.STATUS))).order_by(PtJob.created_at).limit(50))).scalars():
         kind = "hunt" if p.profile == "hunt" else "pentest"
-        if p.status == "running" and any(i["kind"] == "pentest" and i["scope"] == str(p.id) for i in items):
+        status = REACH.STATUS.get(p.status, p.status)
+        if status == "running" and any(i["kind"] == "pentest" and i["scope"] == str(p.id) for i in items):
             continue
-        items.append({"id": f"pt:{p.id}", "kind": kind, "kind_ru": KIND_RU[kind], "group": kind, "scope": p.title, "state": "waiting" if p.status == "queued" else "running",
-                      "state_ru": "В очереди" if p.status == "queued" else "Выполняется", "stage": p.stage_ru or p.stage or "", "queued_at": p.created_at, "started_at": p.started_at,
-                      "wait_s": _age(p.created_at) if p.status == "queued" else None, "duration_s": _age(p.started_at) if p.started_at else None, "executor": "pentest", "lane": "", "reason": "",
+        items.append({"id": f"pt:{p.id}", "kind": kind, "kind_ru": KIND_RU[kind], "group": kind, "scope": p.title, "state": "waiting" if status == "queued" else "running",
+                      "state_ru": "В очереди" if status == "queued" else "Выполняется", "stage": p.stage_ru or p.stage or "", "queued_at": p.created_at, "started_at": p.started_at,
+                      "wait_s": _age(p.created_at) if status == "queued" else None, "duration_s": _age(p.started_at) if p.started_at else None, "executor": "pentest", "lane": "", "reason": "",
                       "progress": f"{p.pct} %" if p.pct else None})
     from ..bi.importer import STATUS_RU  # noqa: PLC0415
 
@@ -412,13 +414,13 @@ async def _sources(app, db: AsyncSession, th, items: list, hbs: dict, problem) -
     pt_hb = hbs.get("pentest")
     pdata = (pt_hb.data or {}) if pt_hb else {}
     eng = await db.get(PtEngine, "nuclei")
-    q = dict((await db.execute(select(PtJob.status, func.count()).where(PtJob.status.in_(("queued", "running"))).group_by(PtJob.status))).all())
+    q = dict((await db.execute(select(PtJob.status, func.count()).where(PtJob.status.in_(("queued", "running", *REACH.STATUS))).group_by(PtJob.status))).all())
     failed = int((await db.execute(select(func.count()).select_from(PtJob).where(PtJob.status == "failed", PtJob.finished_at >= now - timedelta(hours=24)))).scalar_one())
     alive = pt_hb is not None and _age(pt_hb.at) <= th.heartbeat_seconds
     pentest = {"installed": pt_hb is not None, "alive": alive, "heartbeat_age_s": _age(pt_hb.at) if pt_hb else None, "nmap": pdata.get("nmap"), "net_raw": pdata.get("net_raw"),
                "nse_scripts": pdata.get("nse_scripts"), "nuclei": {"version": eng.version if eng else "", "templates": eng.templates_ver if eng else "", "templates_n": eng.templates_n if eng else 0,
                                                                   "templates_at": eng.templates_at if eng else None, "status": (eng.status if eng else "") or "idle", "message": eng.message if eng else ""},
-               "queued": int(q.get("queued", 0)), "running": int(q.get("running", 0)), "failed_24h": failed}
+               "queued": q.get("queued", 0) + q.get(REACH.QUEUED, 0), "running": q.get("running", 0) + q.get(REACH.RUNNING, 0), "failed_24h": failed}
     if (pentest["queued"] or pentest["running"]) and not alive:
         problem("bad", "Pentest", "сканер не отвечает, а задания ждут в очереди", "sources")
     elif alive and not pentest["nmap"]:

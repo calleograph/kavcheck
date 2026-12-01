@@ -483,6 +483,7 @@ class QuickPentest(Params):
     job_id: str = Field(default="", max_length=40)
     view: Literal["results", "jobs"] = "results"
     status: str = Field(default="", max_length=120)
+    state: str = Field(default="", max_length=80)
     ips: list[str] = Field(default_factory=list, max_length=2000)
     q: str = Field(default="", max_length=200)
     ip: str = Field(default="", max_length=200)
