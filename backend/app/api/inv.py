@@ -306,6 +306,7 @@ class BulkBody(BaseModel, extra="forbid"):
     basis: str = Field(default="", max_length=500)
     dry_run: bool = False
     only_empty: bool = False
+    owner_from_user: bool = False
     preview_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
@@ -314,6 +315,8 @@ class BulkBody(BaseModel, extra="forbid"):
             raise ValueError("Укажите либо идентификаторы карточек, либо отбор")
         if self.exclude_ids and self.filters is None:
             raise ValueError("Исключения применяются к выборке по отбору")
+        if self.owner_from_user and self.data:
+            raise ValueError("Назначение учётного пользователя применяется только к полю владельца")
         self.ids = sorted(set(self.ids))
         self.exclude_ids = sorted(set(self.exclude_ids))
         return self
@@ -337,11 +340,11 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
     bad_f = set(body.data) - BULK_FIELDS
     if bad_f:
         raise HTTPException(status_code=422, detail=f"Массово эти поля не меняются: {', '.join(sorted(bad_f))}")
-    if not body.data:
+    if not body.data and not body.owner_from_user:
         raise HTTPException(status_code=422, detail="Не выбрано, что изменить")
-    if body.filters is not None and not body.dry_run and not body.preview_token:
+    if (body.filters is not None or body.owner_from_user) and not body.dry_run and not body.preview_token:
         raise HTTPException(status_code=422, detail="Перед изменением выборки выполните предпросмотр")
-    C.need_changes(ix.acc, set(body.data))
+    C.need_changes(ix.acc, {"owner_id"} if body.owner_from_user else set(body.data))
     data = dict(body.data)
     for field in {*M.REF_FIELDS, *M.PEOPLE_FIELDS, "location_id"} & data.keys():
         value = data[field]
@@ -358,7 +361,11 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
         if st is not None and (st.data or {}).get("cls") == "writeoff":
             ix.acc.need("writeoff")
     filters = body.filters if body.filters is not None else Filters(ids=body.ids)
+    if body.owner_from_user:
+        filters = filters.model_copy(update={"owner_missing": True})
     w = await where_of(db, filters, ix.acc, ix.cfg)
+    if body.owner_from_user:
+        w.append(InvAsset.st_cls.in_(M.ST_ACTIVE))
     if body.exclude_ids:
         w.append(InvAsset.id.not_in(body.exclude_ids))
     stmt = select(InvAsset).where(*w).order_by(InvAsset.id).limit(500)
@@ -370,10 +377,13 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
     labels = {p.code: p.name for p in defs}
     fields = [{"key": k, "label": M.FIELD_RU[k]} for k in data if k != "props"]
     fields += [{"key": f"props.{k}", "label": labels.get(k, k)} for k in data.get("props") or {}]
+    if body.owner_from_user:
+        fields = [{"key": "owner_id", "label": M.FIELD_RU["owner_id"]}]
     found = changed = error_count = last = 0
     refresh_employees = False
     errors: list[dict] = []
     selected: list[int] = []
+    owner_sample: list[dict] = []
     with db.no_autoflush:
         while rows := (await db.scalars(stmt.where(InvAsset.id > last))).all():
             last = rows[-1].id
@@ -382,6 +392,9 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
             selected.extend(a.id for a in rows[:max(0, 100 - len(selected))])
             for a in rows:
                 patch = bulk_patch(data, a) if body.only_empty else data
+                if body.owner_from_user:
+                    person = names.people.get(a.user_id)
+                    patch = {"owner_id": person.id} if person and person.active else {}
                 version = a.version
                 ch, error = [], ""
                 try:
@@ -395,12 +408,15 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
                 digest.update(json.dumps([a.id, version, ch, error], sort_keys=True).encode())
                 if ch:
                     changed += 1
+                    if body.owner_from_user and body.dry_run and len(owner_sample) < 12:
+                        owner_sample.append({"id": a.id, "inv_no": a.inv_no, "owner": ch[0]["new"]})
                     if not body.dry_run:
                         edited = {c["f"] for c in ch}
                         if "type_id" in edited or (a.cls in M.COMPUTERS and edited & EMPLOYEE_FIELDS):
                             refresh_employees = True
                         title = "Массовое изменение: " + ", ".join(dict.fromkeys(c["label"] for c in ch))
-                        await C.record(db, a, C.kind_of(ch), ch, ix.su.display_name, comment=body.comment, basis=body.basis, title=title, names=names)
+                        basis = "Пользователь в учётной карточке" if body.owner_from_user else body.basis
+                        await C.record(db, a, C.kind_of(ch), ch, ix.su.display_name, comment=body.comment, basis=basis, title=title, names=names)
             if not body.dry_run:
                 await db.flush()
             for a in rows:
@@ -409,11 +425,12 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
     result = {"found": found, "fields": fields, "errors": errors, "error_count": error_count, "missing": len(body.ids) - found if body.ids else 0}
     if body.dry_run:
         await db.rollback()
-        return {**result, "would_change": changed, "preview_token": token}
+        return {**result, "would_change": changed, "preview_token": token, **({"owner_sample": owner_sample} if body.owner_from_user else {})}
     if body.preview_token and body.preview_token != token:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Выборка или карточки изменились. Повторите предпросмотр.")
-    audit(db, ix, "asset.bulk", f"{changed} карточек", {"ids": selected, "n": found, "fields": [f["key"] for f in fields], "only_empty": body.only_empty})
+    audit(db, ix, "asset.bulk", f"{changed} карточек", {"ids": selected, "n": found, "fields": [f["key"] for f in fields],
+                                                        "only_empty": body.only_empty or body.owner_from_user, "owner_from_user": body.owner_from_user})
     if refresh_employees:
         await employee_protection.request_refresh(db)
     await db.commit()
@@ -481,7 +498,7 @@ async def by_host(source: uuid.UUID, host: int, ix: Ix = Depends(inv_ctx), db: A
         if (af := ix.acc.asset_filter()) is not None and not (await db.execute(select(InvAsset.id).where(InvAsset.id == a.id, af))).first():
             return {"asset": None, "hidden": True, "candidates": [], "can_link": False, "can_create": False}
         n = await C.names_for(db, [a])
-        return {"asset": C.asset_row(a, n), "candidates": [], "can_link": can_link, "can_create": False}
+        return {"asset": C.asset_row(a, n), "candidates": [], "can_link": can_link, "can_create": False, "can_people": ix.acc.can("people")}
     h = await zc_host(db, source, host)
     cands = []
     if h is not None and h.name:

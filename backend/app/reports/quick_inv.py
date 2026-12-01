@@ -79,6 +79,8 @@ def _cond(p: dict) -> list[dict]:
         out.append({"label": "Сняты отметки", "text": f"{len(set(p['exclude_ids']))} карточек"})
     if p.get("scope_ids"):
         out.append({"label": "Область учёта", "text": "ограничена местоположениями пользователя"})
+    if p.get("owner_missing"):
+        out.append({"label": "Владелец", "text": "не назначен"})
     if reason := (p.get("geography") or {}).get("reason"):
         out.append({"label": "Координаты и причины", "text": G.GEO_REASONS[reason]})
     if p.get("view") == "docs":
@@ -102,7 +104,9 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
     async with ctx.sm() as db:
         cfg = await _cfg(db)
         scopes = tuple(x for (x,) in (await db.execute(select(InvLocation.ids_path).where(InvLocation.id.in_(p.get("scope_ids") or [])))).all()) if p.get("scope_ids") else ()
-        acc = C.Access(frozenset({"view"}), scopes or (("/-/",) if p.get("scope_ids") else ()))
+        ksc_source_ids = p.get("owner_source_ids")
+        acc = C.Access(frozenset({"view"}), scopes or (("/-/",) if p.get("scope_ids") else ()),
+                       ksc_source_ids=frozenset(ksc_source_ids) if ksc_source_ids is not None else None)
         actor = p.get("scope_actor") or p.get("overview_actor") or ""
         notes = ["Данные — учётные сведения раздела «Инвентаризация» на момент формирования. Время — UTC. Отчёт может содержать персональные данные (ФИО сотрудников)."]
         tables, metrics, tabs = [], [], None

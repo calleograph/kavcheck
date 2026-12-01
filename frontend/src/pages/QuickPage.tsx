@@ -5,6 +5,7 @@ import { api, type Job, type OvMetric, type OverviewAttention, type QuickPrefs }
 import { Icon, type IconName } from "../components/Icons";
 import { GlobalSearch } from "../components/GlobalSearch";
 import { OverviewHostsDrawer } from "./DashboardPage";
+import { inv } from "./inventory/invApi";
 import { usePanel } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
 import { PageHead } from "../components/ui";
@@ -168,7 +169,10 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
   const [coverage, setCoverage] = useState<{ key: string | undefined; result?: OverviewAttention } | null>(null);
   const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string; scope: string }>("attention-hosts");
   const [other, setOther] = useState<Tile[] | null>(null);
+  const [unowned, setUnowned] = useState<{ key: string; total: number } | null>(null);
   const canReport = role !== "viewer";
+  const inventorySource = ctx.all ? undefined : ctx.current?.id;
+  const inventoryKey = `${ctx.me.user.id}:${role}:${scopeKey ?? ""}`;
   useEffect(() => {
     if (!scope) return;
     let alive = true;
@@ -192,14 +196,21 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
       jobs.push(api.bi.matches({ level: "needs_manual", limit: 1 }).then((r) => {
         const c = (r as { counts?: Record<string, number> }).counts;
         return c?.needs_manual ? [{ id: "bi-manual", label: "Сопоставление BI требует решения", value: c.needs_manual, to: "/devices?tab=match", tone: "warn", icon: "branch" }] : [];
-      }), api.bi.devices({ filter: "unknown_owner", limit: 1 }).then((r) =>
-        r.total ? [{ id: "bi-owner", label: "Устройства без подтверждённого владельца", value: r.total, to: "/devices?tab=bi", tone: "warn", icon: "users" }] : []));
+      }));
     }
     void Promise.allSettled(jobs).then((results) => {
       if (alive) setOther(results.flatMap((r) => r.status === "fulfilled" ? r.value : []));
     });
     return () => { alive = false; };
   }, [role]);
+  useEffect(() => {
+    if (!ctx.sourcesReady) return;
+    let alive = true;
+    inv.assets({ owner_missing: 1, st: "active", ksc_source_id: inventorySource, limit: 1 })
+      .then(({ total }) => { if (alive) setUnowned({ key: inventoryKey, total }); })
+      .catch(() => { if (alive) setUnowned({ key: inventoryKey, total: 0 }); });
+    return () => { alive = false; };
+  }, [ctx.sourcesReady, inventoryKey, inventorySource]);
   const answer = coverage?.key === scopeKey ? coverage : null;
   const result = answer?.result;
   const pending = !!scope && !answer;
@@ -208,6 +219,11 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
   const crit = result?.security.hosts_crit;
   const bad = ctx.sources.filter((s) => s.last_check_ok === false);
   const tiles = [...(other ?? [])];
+  if (ctx.sourcesReady && unowned?.key === inventoryKey && unowned.total) {
+    const filter = new URLSearchParams({ owner_missing: "1", st: "active" });
+    if (inventorySource) filter.set("ksc_source_id", inventorySource);
+    tiles.push({ id: "bi-owner", label: "Устройства без подтверждённого владельца", value: unowned.total, to: `/inventory/assets?${filter}`, tone: "warn", icon: "users" });
+  }
   if (bad.length) tiles.push({ id: "src-err", label: "Ошибки источников", value: bad.length, to: ctx.me.user.is_admin ? "/admin?tab=sources" : undefined, tone: "bad", hint: bad.slice(0, 2).map((s) => s.name).join(", "), icon: "database" });
   if (t?.rtp_off) tiles.push({ id: "rtp", label: "Защита не работает", value: t.rtp_off, metric: "rtp_off", tone: "bad", icon: "shieldPulse" });
   if (t?.no_av) tiles.push({ id: "noav", label: "Компьютеры без антивируса", value: t.no_av, metric: "no_av", tone: "bad", icon: "alert" });
@@ -220,7 +236,7 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
     <div className="qa-att">
       <div className="qa-head"><h2>Требует внимания</h2>{tiles && <span className="count">{num(shown.length)}</span>}</div>
       {partial && <p className="muted small" role="status">Данные KSC неполные. Показаны доступные источники.</p>}
-      {!shown.length && (pending || other === null) ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
+      {!shown.length && (pending || other === null || unowned?.key !== inventoryKey) ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
         : !shown.length ? (partial ? null : <p className="qa-ok"><Icon name="checkCircle" size={16} />Срочных проблем не видно: защита, источники и задания в порядке.</p>)
         : <ul className="qa-tiles">{shown.map((t) => {
           const body = <><span className="qa-ic sm"><Icon name={t.icon} size={16} /></span><span className="qa-n">{num(t.value)}</span><span className="qa-l">{t.label}{t.hint && <small>{t.hint}</small>}</span></>;

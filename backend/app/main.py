@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None, *, start_workers: bool = True, 
         session_maker = create_session_maker(engine)
         from .services.jobs import JOBS  # noqa: PLC0415
 
-        JOBS.configure(session_maker, ttl=settings.job_lease_seconds, version=settings.app_version)       # backend только читает аренды (состояния в интерфейсе); продлевает и захватывает worker
+        JOBS.configure(session_maker, ttl=settings.job_lease_seconds, version=settings.app_version)
         try:
             box = SecretBox(settings.app_master_key) if settings.app_master_key else None
         except SecretBoxError:
@@ -145,7 +145,11 @@ def create_app(settings: Settings | None = None, *, start_workers: bool = True, 
                 await asyncio.sleep(600)
 
         if start_workers:
+            from .services.autoupdate import loop as autoupdate_loop  # noqa: PLC0415
+
             tasks.append(asyncio.create_task(housekeeping(), name="housekeeping"))
+            # Канал помощника доступен на запись только backend, а такт планировщика защищён арендой.
+            tasks.append(asyncio.create_task(autoupdate_loop(session_maker, settings_svc, settings.data_dir, settings.app_version), name="autoupdate"))
             tasks.append(asyncio.create_task(jh.flush_loop(session_maker), name="journal-flush"))
             from .services.system import heartbeat_loop  # noqa: PLC0415
 

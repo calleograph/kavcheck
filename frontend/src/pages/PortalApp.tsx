@@ -17,7 +17,7 @@ type ZoneRow = Awaited<ReturnType<typeof api.zones.overview>>["items"][number];
 /** Портал ответственного за зону: доменный пользователь, назначенный зоне, видит только свои зоны — панель зоны, карточки компьютеров и отчёты по ним (в браузер или себе на почту).
  * Остальной интерфейс KAV Checker, источники KSC и чужие зоны ему недоступны — это проверяет сервер; оболочка лишь не показывает лишнего. */
 export default function PortalApp({ me, version, onLogout, onTheme }: { me: Me; version: string; onLogout: () => void; onTheme: (id: ThemeId | null) => void }) {
-  const ctx: Ctx = { me, sources: [], current: null, all: false, reloadSources: async () => undefined, setScope: () => undefined, hier: false, onQuick: () => undefined };
+  const ctx: Ctx = { me, sources: [], current: null, sourcesReady: true, all: false, reloadSources: async () => undefined, setScope: () => undefined, hier: false, onQuick: () => undefined };
   return (
     <div className="portal">
       <a className="skip-link" href="#main">К содержимому</a>

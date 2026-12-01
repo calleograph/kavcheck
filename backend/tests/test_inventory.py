@@ -568,6 +568,54 @@ async def test_bulk_filter_respects_scope_and_edit_permissions(client, app):
     assert card["cost"] is None and card["purpose"] == ""
 
 
+async def test_owner_queue_count_report_and_scoped_bulk_confirmation(client, app):
+    s = await setup(client, app)
+    async with app.state.session_maker() as db:
+        first = KscSource(name="Источник А", host="first.example.local", database="KAV", username="reader")
+        second = KscSource(name="Источник Б", host="second.example.local", database="KAV", username="reader")
+        db.add_all([first, second])
+        await db.flush()
+        analyst = await la.find_local(db, "analyst1")
+        analyst.all_sources, analyst.source_ids = False, [str(first.id)]
+        p1, p2 = s["p1"]["id"], s["p2"]["id"]
+        rows = [
+            InvAsset(inv_no="FIXTURE-1", ksc_source_id=first.id, ksc_host_id=1, st_cls="use", user_id=p1),
+            InvAsset(inv_no="FIXTURE-2", ksc_source_id=first.id, ksc_host_id=2, st_cls="use"),
+            InvAsset(inv_no="FIXTURE-3", ksc_source_id=second.id, ksc_host_id=1, st_cls="use", user_id=p2),
+            InvAsset(inv_no="FIXTURE-4", ksc_source_id=first.id, ksc_host_id=3, st_cls="use", user_id=p1, owner_id=p2),
+            InvAsset(inv_no="FIXTURE-5", ksc_source_id=first.id, ksc_host_id=4, st_cls="writeoff", user_id=p1),
+        ]
+        db.add_all(rows)
+        await db.flush()
+        eligible, no_user, inaccessible, assigned, retired = [row.id for row in rows]
+        first_id, second_id = str(first.id), str(second.id)
+        await db.commit()
+    await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": ["people"]}]})
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+    filters = {"owner_missing": True, "st": "active", "ksc_source_id": first_id}
+    listing = (await client.get(f"{API}/assets", params=filters)).json()
+    assert listing["total"] == 2 and [row["id"] for row in listing["items"]] == [eligible, no_user]
+    assert (await client.get(f"{API}/assets", params={**filters, "ksc_source_id": second_id})).json()["total"] == 0
+    preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+        **filters, "ksc_source_id": None, "owner_source_ids": [first_id, second_id]}})
+    assert preview.status_code == 200 and preview.json()["total"] == 2
+    chosen = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+        **filters, "ids": [eligible, inaccessible, assigned]}})
+    assert chosen.status_code == 200 and [row["inv_no"] for row in chosen.json()["items"]] == ["FIXTURE-1"]
+    bulk = {"ids": [eligible, no_user, inaccessible, assigned, retired], "owner_from_user": True}
+    assert (await client.post(f"{API}/assets/bulk", json=bulk)).status_code == 422
+    plan = (await client.post(f"{API}/assets/bulk", json={**bulk, "dry_run": True})).json()
+    assert plan["found"] == 2 and plan["would_change"] == 1
+    assert plan["owner_sample"] == [{"id": eligible, "inv_no": "FIXTURE-1", "owner": s["p1"]["name"]}]
+    assert (await client.get(f"{API}/assets/{eligible}")).json()["owner_id"] is None
+    result = (await client.post(f"{API}/assets/bulk", json={**bulk, "preview_token": plan["preview_token"]})).json()
+    assert result["changed"] == 1
+    async with app.state.session_maker() as db:
+        assert [(await db.get(InvAsset, aid)).owner_id for aid in (eligible, no_user, inaccessible, assigned, retired)] == [p1, None, None, p2, None]
+        change = await db.scalar(select(InvHistory).where(InvHistory.asset_id == eligible))
+        assert change.basis == "Пользователь в учётной карточке"
+
+
 async def test_document_stage_rechecks_transit_and_writeoff(client, app):
     s = await setup(client, app)
     x = (await client.post(f"{API}/assets", json={"data": {"type_id": s["t"]["monitor"], "location_id": s["room"]["id"]}})).json()["id"]

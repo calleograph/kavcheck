@@ -92,7 +92,7 @@ export default function InvApp({ ctx }: { ctx: Ctx }) {
             <Route index element={<Overview ctx={ctx} />} />
             <Route path="assets" element={<Assets ctx={ctx} />} />
             <Route path="assets/new" element={<AssetNew />} />
-            <Route path="assets/:id" element={<AssetPage ctx={ctx} />} />
+            <Route path="assets/:id" element={<AssetPage key={pathname} ctx={ctx} />} />
             <Route path="a/:uid" element={<ByUid />} />
             <Route path="docs" element={<Docs ctx={ctx} />} />
             <Route path="docs/new" element={<DocNew />} />

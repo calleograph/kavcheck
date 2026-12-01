@@ -2,20 +2,29 @@
 типы лицензий, категории программ), дополнительные свойства, сотрудники учёта (свои и перенесённые из BI и адресной книги)."""
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..ad import client as AD
+from ..ad import filters as AF
 from ..auth.deps import get_db
+from ..auth.ldap import LdapConfig, escape_filter, user_filter
+from ..db import xact_lock
+from ..devices.users import qualified_address
+from ..employee_protection import service as protection
 from ..inventory import core as C
 from ..inventory import model as M
-from ..models import BiPerson, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef
+from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
 from ..search import column_like
-from .inv import Ix, audit, inv_ctx, prop_out
+from .ad import _run as read_ad, ad_user
+from .inv import Ix, audit, bad, get_asset, inv_ctx, prop_out
 
 router = APIRouter(prefix="/inv", tags=["inventory"])
 
@@ -332,6 +341,136 @@ def person_out(p: InvPerson, counts: dict | None = None) -> dict:
 
 def person_search(p: InvPerson) -> str:
     return " ".join(x for x in (p.name, p.login, p.email, p.dept, p.title) if x).casefold()[:1300]
+
+
+class OwnerSession(BaseModel, extra="forbid"):
+    login: str = Field(min_length=1, max_length=256)
+    domain: str = Field(min_length=1, max_length=256)
+
+
+class OwnerBody(BaseModel, extra="forbid"):
+    ad_ref: str | None = Field(default=None, min_length=1, max_length=1200)
+    session: OwnerSession | None = None
+    version: int | None = Field(default=None, ge=1)
+    replace: bool = False
+
+    @model_validator(mode="after")
+    def one_identity(self):
+        if (self.ad_ref is None) == (self.session is None):
+            raise ValueError("Выберите одну учётную запись")
+        return self
+
+
+async def _owner_session(db: AsyncSession, request: Request, a: InvAsset, selected: OwnerSession) -> str:
+    if not a.ksc_source_id or a.ksc_host_id is None or a.ksc_link != "confirmed":
+        raise HTTPException(status_code=409, detail="Для назначения по сеансу нужна действующая связь с компьютером KSC")
+    st = await db.get(DevicesState, a.ksc_source_id, populate_existing=True)
+    settings = await request.app.state.settings_svc.get(db, "devices")
+    now = utcnow()
+    if (not settings.enabled or st is None or not st.polled_at or st.error
+            or not now - timedelta(minutes=max(15, int(settings.interval_minutes) * 2)) <= st.polled_at <= now):
+        raise HTTPException(status_code=409, detail="Нужен свежий успешный опрос пользователей KSC. Можно выбрать владельца через «Найти в AD».")
+    item = (await db.execute(select(DeviceUser).where(
+        DeviceUser.source_id == a.ksc_source_id, DeviceUser.host_id == a.ksc_host_id,
+        func.lower(DeviceUser.login) == selected.login.lower(), func.lower(DeviceUser.domain) == selected.domain.lower(),
+        DeviceUser.kind == "user", DeviceUser.resolved.is_(True), DeviceUser.identity_verified.is_(True),
+        DeviceUser.session_now.is_(True), DeviceUser.last_session_at == st.polled_at,
+    ).limit(2))).scalars().all()
+    if len(item) != 1:
+        raise HTTPException(status_code=409, detail="Этот доменный сеанс больше не подтверждается в KSC")
+    return qualified_address((item[0].verified_observations or {}).get("upn"))
+
+
+def _owner_ad_entry(cfg: LdapConfig, body: OwnerBody, upn: str) -> tuple[dict, str]:
+    attrs = [*AD.list_attrs(cfg), "objectClass"]
+    if body.session:
+        session = body.session
+        domain_ok = session.domain.casefold() in {cfg.netbios.casefold(), cfg.domain_dns.casefold()} - {""}
+        if not domain_ok and not upn:
+            raise AF.AdQueryError("Домен сеанса отличается от каталога. Выберите владельца через «Найти в AD».")
+        search_login = upn or session.login
+        if not domain_ok:
+            base = cfg.user_filter or "(objectClass=user)"
+            if "{login}" in base:
+                base = user_filter(cfg, upn)
+            flt = f"(&{base}(userPrincipalName={escape_filter(upn)}))"
+        else:
+            flt = user_filter(cfg, search_login)
+        entries, truncated = AD.run_search(cfg, cfg.base_dn, flt, attrs, max_n=2)
+        if truncated or len(entries) != 1:
+            raise AF.AdQueryError("Сеансу не соответствует одна учётная запись в AD. Выберите владельца вручную.")
+        entry = entries[0]
+    else:
+        entry = AD.entry_by_ref(cfg, body.ad_ref, attrs)
+    account = AD.user_row(entry, cfg.login_attribute)
+    classes = {x.casefold() for x in AF.many(AF.values(entry), "objectClass")}
+    if (not classes & {"user", "inetorgperson", "posixaccount"} or classes & {"computer", "group"}
+            or not account["login"] or account["login"].endswith("$") or account["disabled"]):
+        raise AF.AdQueryError("Владельцем можно назначить действующую пользовательскую учётную запись AD")
+    if body.session:
+        actual = account["upn"] if upn else account["login"]
+        if actual.casefold() != (upn or body.session.login).casefold():
+            raise AF.AdQueryError("Учётная запись AD не совпадает с доменным сеансом")
+    domain = cfg.domain_dns or cfg.netbios
+    login = qualified_address(account["upn"]) or (f"{domain}\\{account['login']}".casefold() if domain else "")
+    ref = account["ref"]
+    key = f"ad:{ref.casefold()}" if not ref.startswith("d:") else "ad:" + hashlib.sha256(f"{cfg.id}:{account['dn'].casefold()}".encode()).hexdigest()
+    return {**account, "login": login}, key
+
+
+@router.post("/assets/{aid}/owner")
+async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depends(inv_ctx),
+                    ad_ctx=Depends(ad_user), db: AsyncSession = Depends(get_db)):
+    """Заполнить учётного владельца по выбранной записи AD или подтверждённому текущему доменному сеансу."""
+    ix.acc.need("people")
+    asset = await get_asset(db, ix, aid)
+    if asset.ksc_source_id and not ix.su.can_use_source(asset.ksc_source_id):
+        raise HTTPException(status_code=403, detail="Нет доступа к источнику KSC")
+    _, cfg = ad_ctx
+    version = asset.version
+    if body.version is not None and version != body.version:
+        raise HTTPException(status_code=409, detail="Карточка изменилась. Обновите её перед назначением владельца.")
+    upn = await _owner_session(db, request, asset, body.session) if body.session else ""
+    account, key = await read_ad(request, db, cfg, ("inventory-owner", body.ad_ref, upn, body.session and body.session.login,
+                                                    body.session and body.session.domain), lambda lc: _owner_ad_entry(lc, body, upn), refresh=True)
+    asset = await get_asset(db, ix, aid, lock=True)
+    await db.refresh(asset)
+    if asset.version != version:
+        raise HTTPException(status_code=409, detail="Карточка изменилась. Обновите её перед назначением владельца.")
+    if body.session and await _owner_session(db, request, asset, body.session) != upn:
+        raise HTTPException(status_code=409, detail="Доменный сеанс изменился")
+
+    await xact_lock(db, "inventory:ad-owner")
+    email = qualified_address(account["mail"])
+    terms = [InvPerson.ext_key == key]
+    if account["login"]:
+        terms.append(func.lower(InvPerson.login) == account["login"])
+    if email:
+        terms.append(func.lower(InvPerson.email) == email)
+    people = (await db.execute(select(InvPerson).where(or_(*terms)).limit(2))).scalars().all()
+    person = people[0] if len(people) == 1 else None
+    if len(people) > 1 or (person and (not person.active or (person.source == "ad" and person.ext_key != key))):
+        raise HTTPException(status_code=409, detail="В учёте есть неоднозначная или отключённая запись сотрудника")
+    if asset.owner_id and (person is None or person.id != asset.owner_id) and (not body.replace or body.version is None):
+        raise HTTPException(status_code=409, detail="Владелец уже назначен. Подтвердите его замену в актуальной карточке.")
+    if person is None:
+        person = InvPerson(name=(account["name"] or account["login"] or account["cn"])[:300], login=account["login"][:256],
+                           email=email[:320], dept=account["department"][:300], title=account["title"][:300], source="ad", ext_key=key)
+        person.search = person_search(person)
+        db.add(person)
+        await db.flush()
+    try:
+        changes = await C.apply_changes(db, asset, {"owner_id": person.id}, ix.acc)
+    except C.Invalid as exc:
+        raise bad(exc) from None
+    if changes:
+        basis = "Текущий доменный сеанс KSC, подтверждённый в AD" if body.session else "Учётная запись выбрана в Active Directory"
+        await C.record(db, asset, C.kind_of(changes), changes, ix.su.display_name, basis=basis)
+        audit(db, ix, "asset.owner", asset.inv_no, {"id": aid, "person_id": person.id, "via": "session" if body.session else "ad"})
+        if asset.cls in M.COMPUTERS:
+            await protection.request_refresh(db)
+    await db.commit()
+    return {"owner_id": person.id, "owner": person.name, "version": asset.version}
 
 
 @router.get("/people")

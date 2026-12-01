@@ -159,8 +159,8 @@ async def host_block(db: AsyncSession, ksc_sid: uuid.UUID, host_id: int, *, pd: 
 
 
 async def owners_for(db: AsyncSession, ksc_sid: uuid.UUID, host_ids: list[int], *, pd: bool, inv: bool = True) -> dict[int, dict]:
-    """Владелец для списка компьютеров KSC (строка «владелец» в списках): текущий по BI; иначе — владелец карточки учёта (инвентаризация, связь с этим компьютером KSC);
-    иначе — последний известный по BI с пометкой состояния. inv=False — только BI (блок BI в самой карточке учёта)."""
+    """Учётный владелец связанной карточки имеет приоритет. Если его нет, используются текущий или последний известный владелец BI.
+    inv=False оставляет только сведения BI для отдельного блока в карточке учёта."""
     out: dict[int, dict] = {}
     if not host_ids:
         return out
@@ -179,10 +179,9 @@ async def owners_for(db: AsyncSession, ksc_sid: uuid.UUID, host_ids: list[int], 
                 out[int(hid)] = {"name": name or (email if pd else ""), "email": email if pd else "", "department": dept, "state": st, "state_ru": STATE_RU[st], "level": level,
                                  "multi": st == "current" and n_now > 1, "seen_at": last, "old_record": level not in LINKED}
     if inv:
-        need = [h for h in host_ids if (out.get(int(h)) or {}).get("state") != "current"]
-        for i in range(0, len(need), 1000):
+        for i in range(0, len(host_ids), 1000):
             q = (select(InvAsset.ksc_host_id, InvPerson.name, InvPerson.email, InvPerson.dept).join(InvPerson, InvPerson.id == InvAsset.owner_id)
-                 .where(InvAsset.ksc_source_id == ksc_sid, InvAsset.ksc_host_id.in_(need[i:i + 1000]), InvAsset.ksc_link.in_(("confirmed", "auto"))))
+                 .where(InvAsset.ksc_source_id == ksc_sid, InvAsset.ksc_host_id.in_(host_ids[i:i + 1000]), InvAsset.ksc_link.in_(("confirmed", "auto"))))
             for hid, name, email, dept in (await db.execute(q)).all():
                 out[int(hid)] = {"name": name, "email": email if pd else "", "department": dept, "state": "current", "state_ru": "Владелец по карточке учёта (инвентаризация)", "level": "inv",
                                  "multi": False, "seen_at": None, "old_record": False}

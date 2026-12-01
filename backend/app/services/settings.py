@@ -44,6 +44,18 @@ class GeneralSettings(_Group):
         return v
 
 
+class AutoUpdateSettings(_Group):
+    """Расписание обновления приложения, которое выполняет помощник на сервере."""
+    enabled: bool = True
+    time: str = Field(default="00:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    timezone: str = Field(default="Europe/Moscow", max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        return GeneralSettings._tz(v)
+
+
 class LdapSettings(_Group):
     """Настройка LDAP версии 0.1.0 (одно подключение). С 0.2.0 подключения хранятся в таблице ldap_connections; группа читается только для переноса."""
     SECRETS: ClassVar[tuple[str, ...]] = ("bind_password",)
@@ -594,7 +606,7 @@ class GeoIPSettings(_Group):
         return data
 
 
-GROUPS: dict[str, type[_Group]] = {"hier": HierSettings, "tech": TechSettings, "appearance": AppearanceSettings, "bi": BiSettings, "pentest": PentestSettings, "general": GeneralSettings, "ldap": LdapSettings, "reports": ReportsSettings, "auth_security": AuthSecuritySettings, "smtp": SmtpSettings,
+GROUPS: dict[str, type[_Group]] = {"hier": HierSettings, "tech": TechSettings, "appearance": AppearanceSettings, "bi": BiSettings, "pentest": PentestSettings, "general": GeneralSettings, "autoupdate": AutoUpdateSettings, "ldap": LdapSettings, "reports": ReportsSettings, "auth_security": AuthSecuritySettings, "smtp": SmtpSettings,
                                    "organization": OrganizationSettings, "zonecache": ZonecacheSettings, "eol": EolSettings, "devices": DevicesSettings, "hardware": HardwareSettings, "logs": LogsSettings, "adaudit": AdAuditSettings, "inventory": InventorySettings, "geoip": GeoIPSettings}
 
 

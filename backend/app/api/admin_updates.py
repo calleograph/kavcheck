@@ -8,6 +8,8 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_admin
+from ..db import xact_lock
+from ..services import autoupdate
 from ..services import updates as upd
 from ..services.audit import write_audit
 
@@ -19,7 +21,7 @@ def channel(request: Request) -> upd.Channel:
 
 
 @router.get("")
-async def overview(request: Request, su: SessionUser = Depends(require_admin)):
+async def overview(request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     s = request.app.state.settings
     ch = channel(request)
     st = ch.status()
@@ -36,11 +38,13 @@ async def overview(request: Request, su: SessionUser = Depends(require_admin)):
                                                "last_output_at", "stalled_s", "interrupted", "api_outdated", "updater_api", "mode", "op_id", "phase", "down_reason", "boot_changed", "helper_pid", "operation_alive", "starts_10m", "script_sha")} | {"api_expected": upd.UPDATER_API, "now": int(time.time())},
             "system": {k: (ch._json("system.json") or {}).get(k) for k in ("update_mode", "registry", "allow_build", "npm_mirror", "pip_mirror", "helper_unit")},  # noqa: SLF001
             "remote": remote, "history": ch.history(), "backups": ch.backups(), "can_act": not reasons, "reasons": reasons,
+            "autoupdate": await autoupdate.info(db, request.app.state.settings_svc),
             "preflight": ch.preflight(), "report": ch.report(), "doctor": ch.doctor(),
             "commands": {"install": "sudo ./scripts/updater.sh install --yes", "manual": "sudo ./scripts/update.sh", "rollback": "sudo ./scripts/rollback.sh"}}
 
 
 async def _request(request: Request, su: SessionUser, db: AsyncSession, action: str, target: str = "", details: dict | None = None, mode: str = "") -> dict:
+    await xact_lock(db, autoupdate.CHANNEL_LOCK)
     ch = channel(request)
     st = ch.status()
     if not st["available"]:

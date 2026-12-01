@@ -194,6 +194,10 @@ async def put_settings(group: str, request: Request, body: dict[str, Any] = Body
     svc = request.app.state.settings_svc
     if group in ("geoip", "inventory"):
         await xact_lock(db, group)
+    if group == "autoupdate":
+        from ..services.autoupdate import CHANNEL_LOCK
+
+        await xact_lock(db, CHANNEL_LOCK)
     try:
         changed = await svc.update(db, group, body, actor=su.display_name)
     except SettingsError as exc:

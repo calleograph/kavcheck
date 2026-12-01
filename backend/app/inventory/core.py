@@ -28,6 +28,7 @@ class Access:
     perms: frozenset[str]
     scopes: tuple[str, ...] = ()                    # ids_path разрешённых узлов
     scope_ids: tuple[int, ...] = ()
+    ksc_source_ids: frozenset[str] | None = None    # None — доступ ко всем источникам
 
     def can(self, p: str) -> bool:
         return p in self.perms
@@ -88,7 +89,7 @@ async def access_for(db: AsyncSession, su, cfg: InventorySettings) -> Access:
         scopes = tuple(p for (p,) in (await db.execute(select(InvLocation.ids_path).where(InvLocation.id.in_(ids)))).all())
         if not scopes:
             scopes = ("/-/",)                     # узлы удалены — ничего не видно, а не всё
-    return Access(frozenset(perms), scopes, tuple(ids))
+    return Access(frozenset(perms), scopes, tuple(ids), None if su.all_sources else su.source_ids)
 
 
 # ------------------------------------------------------------------------------------------------ справочники

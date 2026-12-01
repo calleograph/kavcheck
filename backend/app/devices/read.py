@@ -132,7 +132,7 @@ def seen_week_py(u: DeviceUser, cut: datetime) -> bool:
 
 def user_out(u: DeviceUser) -> dict:
     return {"login": u.login if u.resolved else "", "domain": u.domain, "resolved": u.resolved, "kind": u.kind, "now": u.session_now, "last_session_at": u.last_session_at, "first_seen_at": u.first_seen_at,
-            "initial": u.initial}
+            "initial": u.initial, "identity_verified": u.identity_verified}
 
 
 async def sessions(db: AsyncSession, sid: uuid.UUID, host_id: int, *, limit: int = 200) -> dict:

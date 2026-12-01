@@ -60,11 +60,13 @@ const FIELDS: Field[] = [
 const isEmpty = (value: unknown) => value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
 const asId = (value: unknown) => typeof value === "number" ? value : null;
 
-export function InvBulkEdit({ selection, count, onClose, onDone }: { selection: BulkSelection; count: number; onClose: () => void; onDone: (n: number) => void }) {
+export type BulkMode = "owner" | "owner_from_user";
+
+export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selection: BulkSelection; count: number; mode?: BulkMode; onClose: () => void; onDone: (n: number) => void }) {
   const { meta, can } = useInv();
-  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [draft, setDraft] = useState<Record<string, unknown>>(() => mode === "owner" ? { owner_id: undefined } : {});
   const [people, setPeople] = useState<Record<string, string>>({});
-  const [onlyEmpty, setOnlyEmpty] = useState(false);
+  const [onlyEmpty, setOnlyEmpty] = useState(!!mode);
   const [comment, setComment] = useState("");
   const [plan, setPlan] = useState<BulkResult | null>(null);
   const [result, setResult] = useState<BulkResult | null>(null);
@@ -73,7 +75,7 @@ export function InvBulkEdit({ selection, count, onClose, onDone }: { selection: 
   const fields = [...FIELDS, ...meta.props.filter((p) => p.active).map((prop): Field => ({ key: `props.${prop.code}`, label: prop.name, prop, kind: "prop" }))]
     .filter((f) => can(f.perm ?? "edit"));
   const chosen = fields.filter((f) => Object.hasOwn(draft, f.key));
-  const ready = chosen.length > 0 && chosen.every(({ key }) => draft[key] !== undefined && (!onlyEmpty || !isEmpty(draft[key])));
+  const ready = mode === "owner_from_user" || (chosen.length > 0 && chosen.every(({ key }) => draft[key] !== undefined && (!onlyEmpty || !isEmpty(draft[key]))));
   const invalidate = () => { setPlan(null); setError(""); };
   const change = (key: string, value: unknown) => { setDraft((d) => ({ ...d, [key]: value })); invalidate(); };
   const remove = (key: string) => { setDraft((d) => { const next = { ...d }; delete next[key]; return next; }); invalidate(); };
@@ -89,7 +91,8 @@ export function InvBulkEdit({ selection, count, onClose, onDone }: { selection: 
     const props = Object.fromEntries(chosen.filter((f) => f.prop).map(({ key, prop }) => [prop!.code, draft[key]]));
     if (Object.keys(props).length) data.props = props;
     try {
-      const response = await inv.bulk(selection, data, comment, dryRun, { only_empty: onlyEmpty, preview_token: dryRun ? undefined : plan?.preview_token });
+      const response = await inv.bulk(selection, data, comment, dryRun, { only_empty: onlyEmpty, preview_token: dryRun ? undefined : plan?.preview_token,
+        owner_from_user: mode === "owner_from_user" || undefined });
       if (dryRun) setPlan(response);
       else if (response.error_count || response.missing) setResult(response);
       else onDone(response.changed ?? 0);
@@ -117,34 +120,44 @@ export function InvBulkEdit({ selection, count, onClose, onDone }: { selection: 
   };
 
   return (
-    <Modal title="Массовое редактирование" wide lede={"filters" in selection ? `По текущим фильтрам выбрано ${num(count)}` : `Выбрано карточек: ${num(count)}`} onClose={close}
+    <Modal title={mode === "owner_from_user" ? "Подтвердить по учётным пользователям" : mode === "owner" ? "Назначить владельца" : "Массовое редактирование"} wide
+      lede={"filters" in selection ? `По текущим фильтрам выбрано ${num(count)}` : `Выбрано карточек: ${num(count)}`} onClose={close}
       footer={result ? <button className="btn primary" onClick={close}>Готово</button>
         : <><button className="btn" disabled={!!busy} onClick={close}>Отмена</button><div className="spacer" />
           <button className="btn" disabled={!!busy || !ready} aria-busy={busy === "check"} onClick={() => void run(true)}>{busy === "check" ? "Проверяем…" : "Проверить"}</button>
           <button className="btn primary" disabled={!!busy || !plan?.would_change || !plan.preview_token} aria-busy={busy === "apply"} onClick={() => void run(false)}>
             {busy === "apply" ? "Применяем…" : `Применить${plan?.would_change ? ` к ${num(plan.would_change)}` : ""}`}</button></>}>
       {!result && <form onSubmit={(e) => e.preventDefault()}>
-        <fieldset className="inv-fs form-stack" disabled={!!busy}><legend>Изменяемые свойства</legend>
-          <label className="field">Добавить свойство<select value="" onChange={(e) => { if (e.target.value) change(e.target.value, undefined); }}>
+        <fieldset className="inv-fs form-stack" disabled={!!busy}><legend>{mode ? "Назначение" : "Изменяемые свойства"}</legend>
+          {mode && <p className="muted small">{mode === "owner_from_user"
+            ? "Владельцем станет действующий сотрудник из поля «Пользователь» каждой карточки. Карточки без учётного пользователя и с уже назначенным владельцем пропускаются."
+            : "Выбранный сотрудник будет назначен во все карточки с пустым полем «Владелец»."}</p>}
+          {!mode && <label className="field">Добавить свойство<select value="" onChange={(e) => { if (e.target.value) change(e.target.value, undefined); }}>
             <option value="">Выберите поле</option>{fields.filter((f) => !Object.hasOwn(draft, f.key)).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-          </select></label>
+          </select></label>}
           {chosen.map((field) => <div key={field.key} className="row wrap">
             <div className="grow">{input(field)}</div>
             {!onlyEmpty && field.kind !== "bool" && !field.prop?.required && <button className="btn mini" type="button" aria-label={`Очистить поле «${field.label}»`}
               onClick={() => change(field.key, field.kind === "tags" ? [] : null)}>Очистить значение</button>}
-            <button className="btn mini icon" type="button" aria-label={`Исключить поле «${field.label}»`} onClick={() => remove(field.key)}><Icon name="close" size={15} /></button>
+            {!mode && <button className="btn mini icon" type="button" aria-label={`Исключить поле «${field.label}»`} onClick={() => remove(field.key)}><Icon name="close" size={15} /></button>}
             {draft[field.key] !== undefined && isEmpty(draft[field.key]) && <span className="muted small">{onlyEmpty ? "Укажите новое значение" : "Значение будет очищено"}</span>}
           </div>)}
-          <label className="field">Режим обновления<select value={onlyEmpty ? "empty" : "replace"} onChange={(e) => { setOnlyEmpty(e.target.value === "empty"); invalidate(); }}>
+          {!mode && <label className="field">Режим обновления<select value={onlyEmpty ? "empty" : "replace"} onChange={(e) => { setOnlyEmpty(e.target.value === "empty"); invalidate(); }}>
             <option value="replace">Заменить существующие значения</option><option value="empty">Заполнить только пустые поля</option>
-          </select></label>
+          </select></label>}
           <label className="field">Основание или комментарий<input value={comment} onChange={(e) => { setComment(e.target.value); invalidate(); }} maxLength={2000} /></label>
         </fieldset>
       </form>}
       {plan && !result && <div className="alert flat" role="status"><Icon name="info" /><div className="alert-body">
         <p>Проверено карточек: {num(plan.found)}. Изменится: {num(plan.would_change ?? 0)}.</p>
+        {mode === "owner_from_user" && plan.found > (plan.would_change ?? 0) + plan.error_count &&
+          <p>Нет действующего учётного пользователя в {num(plan.found - (plan.would_change ?? 0) - plan.error_count)} карточках.</p>}
         {plan.fields.length > 0 && <p>Свойства: {plan.fields.map((f) => f.label).join(", ")}.</p>}
       </div></div>}
+      {!!plan?.owner_sample?.length && !result && <div className="table-scroll"><table className="table compact">
+        <thead><tr><th>Инв. номер</th><th>Будущий владелец</th></tr></thead>
+        <tbody>{plan.owner_sample.map((item) => <tr key={item.id}><td className="mono">{item.inv_no}</td><td>{item.owner}</td></tr>)}</tbody>
+      </table></div>}
       {result && <p role="status">Изменено карточек: {num(result.changed ?? 0)}.</p>}
       {(result ?? plan) && <BulkErrors result={(result ?? plan)!} />}
       {error && <p className="field-err" role="alert">{error}</p>}

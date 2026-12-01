@@ -35,9 +35,11 @@ class Filters(BaseModel):
     zone_id: uuid.UUID | None = None
     supplier_id: int | None = None
     ksc: str = Field(default="", pattern=r"^(|linked|unlinked|lost|auto)$")
+    ksc_source_id: uuid.UUID | None = None
     warranty: str = Field(default="", pattern=r"^(|soon|expired|none|valid)$")
     transit: bool = False
     no_owner: bool = False
+    owner_missing: bool = False
     no_resp: bool = False
     stale: bool = False
     parent: int | None = None
@@ -78,6 +80,10 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(and_(InvAsset.ksc_host_id.is_(None), InvAsset.cls.in_(M.COMPUTERS)))
     elif f.ksc:
         w.append(InvAsset.ksc_link == f.ksc)
+    if f.ksc_source_id is not None:
+        w.append(InvAsset.ksc_source_id == f.ksc_source_id)
+    if (f.owner_missing or f.ksc_source_id is not None) and acc.ksc_source_ids is not None:
+        w.append(or_(InvAsset.ksc_source_id.is_(None), InvAsset.ksc_source_id.in_([uuid.UUID(s) for s in acc.ksc_source_ids])))
     today = date.today()
     if f.warranty == "soon":
         w.append(and_(InvAsset.warranty_until >= today, InvAsset.warranty_until <= today + timedelta(days=cfg.warranty_days)))
@@ -91,6 +97,8 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(InvAsset.transit_doc_id.is_not(None))
     if f.no_owner:
         w.append(and_(InvAsset.user_id.is_(None), InvAsset.owner_id.is_(None)))
+    if f.owner_missing:
+        w.append(InvAsset.owner_id.is_(None))
     if f.no_resp:
         w.append(InvAsset.resp_id.is_(None))
     if f.stale:

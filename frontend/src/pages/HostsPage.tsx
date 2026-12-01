@@ -9,7 +9,8 @@ import { ListFoot, VirtualRows, staticList, useInfinite, useKept, type Chunk } f
 import { Icon } from "../components/Icons";
 import { FilterBar, ReportButton } from "../components/FilterBar";
 import { OwnerBlock, OwnerSub } from "../components/OwnerBlock";
-import { InvHostBlock } from "../components/InvHostBlock";
+import { InvHostBlock, useInvHost } from "../components/InvHostBlock";
+import HostOwnerActions from "../components/HostOwnerActions";
 import { SessionsTable, UserChip, UserSub, UsersKv } from "../components/HostPeople";
 import { WorkplaceLink } from "../components/WorkplaceLink";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
@@ -147,6 +148,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   }, [ctx.current, hostId]);
   const hwq = useHardware(Number(hostId), !!ctx.current && !!hostId, scope);      // одна выборка из KSC для строки «Сведения», предупреждений и вкладки
   const [people, setPeople] = useState<DeviceCard | null>(null);         // пользователи и сеансы — по наблюдениям KAV Checker, KSC не опрашивается
+  const inventory = useInvHost(ctx.current?.id, Number(hostId));
   const [peopleErr, setPeopleErr] = useState("");
   useEffect(() => {
     setPeople(null); setPeopleErr("");
@@ -167,11 +169,15 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const hit = maskMatcher(filter);
   const sw = d.software.filter((s) => !hit || hit(s.name, s.version, s.publisher));
   const swList = staticList(`host-sw:${h.host_id}:${filter}`, sw);
+  const asset = inventory.d?.asset;
   const facts: [string, React.ReactNode][] = [["FQDN", h.fqdn || "—"], ["IP-адрес", <span className="mono">{h.ip || "—"}</span>], ["Операционная система", `${h.os} ${h.os_version}`.trim() || "—"], ["Дистрибутив Linux", h.linux_release ? <span className="mono">{h.linux_release}</span> : "—"],
     ["Аппаратная часть", hwq.d ? (hwq.d.hw.known ? <span className={hwq.d.problems.length ? "warn-text" : ""}>{hwq.d.hw.line}{hwq.d.hw.virtual ? " (ВМ)" : ""}</span> : <span className="muted">Нет данных</span>) : hwq.err ? <span className="muted">Нет данных</span> : <span className="muted">…</span>],
-    ["Сейчас в системе", people ? (people.current.length ? people.current.map((u, i) => <span key={i} className="block"><UserChip u={u} /></span>)
+    ["Сейчас в системе", <>{people ? (people.current.length ? people.current.map((u, i) => <span key={i} className="block"><UserChip u={u} /></span>)
       : people.last_user ? <span>никого · последний: <UserChip u={people.last_user} /> <span className="muted small">{fmt(people.last_user.last_session_at)}</span></span> : <span className="muted">нет наблюдений</span>)
-      : <span className="muted">{peopleErr ? "нет данных" : "…"}</span>],
+      : <span className="muted">{peopleErr ? "нет данных" : "…"}</span>}
+      {asset && <HostOwnerActions key={asset.id} assetId={asset.id} sid={ctx.current.id} hid={h.host_id}
+        current={asset.ksc_link === "confirmed" && people?.source_id === ctx.current.id && people.host_id === h.host_id ? people.current : undefined} owner={asset.owner} version={asset.version}
+        canAssign={Boolean(inventory.d?.can_people)} onAssigned={inventory.reload} />}</>],
     ["Группа администрирования", h.group || "—"], ["Подключение к KSC", fmt(h.last_connected)], ["Последняя видимость", fmt(h.last_visible)], ["Обновление антивирусных баз", fmt(h.last_av_update)],
     ["Полная проверка", fmt(h.last_full_scan)], ["Постоянная защита", h.rtp_state_label || "—"], ["Идентификатор в KSC", <span className="mono">{h.host_id}</span>]];
   const st = h.ksc_status;
@@ -189,7 +195,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
         <div className="card">
           <h2>Сведения</h2>
           <dl className="kv pairs">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-          {ctx.current && <InvHostBlock sid={ctx.current.id} hid={h.host_id} hostName={h.name} />}
+          {ctx.current && <InvHostBlock sid={ctx.current.id} hid={h.host_id} hostName={h.name} binding={inventory} />}
           {ctx.current && <OwnerBlock sid={ctx.current.id} hid={h.host_id} activityDays={ctx.me.activity_days} />}
         </div>
         <div className="stack">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "../../components/Markdown";
-import { api, type ApiError, type UpdatesOverview } from "../../api";
+import { api, type ApiError, type AutoUpdateSchedule, type UpdatesOverview } from "../../api";
 import { ConfirmDialog } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
@@ -17,6 +17,54 @@ const PHASE: Record<string, string> = { pulling: "Загрузка готовы�
 const dur = (s: number) => (s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${s % 60} с`);
 const LOG_URL = "/api/v1/admin/updates/log/download";
 const PF: Record<string, [string, string]> = { ok: ["check", "ok-text"], warn: ["alert", "warn-text"], fail: ["xCircle", "bad-text"] };
+
+const AUTO_PHASE: Record<string, string> = { waiting_check: "Ожидает помощника", checking: "Проверка релизов",
+  waiting_update: "Ожидает свободного окна", updating: "Обновление запущено" };
+const AUTO_RESULT: Record<string, string> = { updated: "Обновлено", current: "Новой версии нет",
+  failed: "Ошибка", deferred: "Отложено", skipped: "Пропущено" };
+
+function AutoUpdatePanel({ status, onSaved }: { status: NonNullable<UpdatesOverview["autoupdate"]>; onSaved: () => Promise<void> }) {
+  const [edit, setEdit] = useState<AutoUpdateSchedule | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [toast, show] = useToast();
+  const { enabled, time, timezone } = edit ?? status;
+  const dirty = enabled !== status.enabled || time !== status.time || timezone !== status.timezone;
+  const save = async () => {
+    setBusy(true); setError("");
+    try {
+      await api.admin.saveSettings("autoupdate", { enabled, time, timezone });
+      await onSaved();
+      setEdit(null);
+      show("Расписание сохранено");
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally { setBusy(false); }
+  };
+  return (
+    <form className="card form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <h2>Автообновление</h2>
+      <label className="check"><input className="switch" type="checkbox" checked={enabled} disabled={busy}
+        onChange={(e) => setEdit({ enabled: e.target.checked, time, timezone })} />Обновлять по расписанию</label>
+      <div className="cols">
+        <label>Время автообновления<input type="time" value={time} required disabled={busy}
+          onChange={(e) => setEdit({ enabled, time: e.target.value, timezone })} /></label>
+        <label>Часовой пояс<input value={timezone} required disabled={busy} placeholder="Europe/Moscow" maxLength={64}
+          onChange={(e) => setEdit({ enabled, time, timezone: e.target.value })} /></label>
+      </div>
+      <p className="muted small">Помощник проверяет наличие новых версий каждые 30 минут по умолчанию. В назначенное время он перепроверяет выпуск перед установкой и ждёт до двух часов, пока завершатся активные задания.</p>
+      <div className="row wrap">
+        <button type="submit" className="btn primary" disabled={!dirty || busy} aria-busy={busy}><span>Сохранить расписание</span></button>
+        {status.phase ? <span className="badge accent">{AUTO_PHASE[status.phase]}</span> : status.next_at &&
+          <span className="muted small">Следующее окно обновления {status.next_at.slice(0, 16).replace("T", " ")} ({status.timezone})</span>}
+      </div>
+      {status.last && <p className="muted small">Последняя попытка {fmtTs(status.last.at)} · {AUTO_RESULT[status.last.result]}
+        {status.last.target && ` · ${status.last.target}`}{status.last.reason && ` · ${status.last.reason}`}</p>}
+      {error && <div className="alert error" role="alert"><div className="alert-body">{error}</div></div>}
+      {toast}
+    </form>
+  );
+}
 
 /** Установленная версия, проверка релизов, обновление, откат и резервная копия.
  *  Backend сам ничего не обновляет — запрос передаётся помощнику на сервере (scripts/updater.sh). */
@@ -52,6 +100,7 @@ export default function UpdatesAdmin() {
     <div className="stack">
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {lost && <div className="alert info"><Icon name="info" /><div className="alert-body">Связь с сервером прервана — вероятно, он перезапускается при обновлении. Страница переподключится сама.</div></div>}
+      {ov.autoupdate && <AutoUpdatePanel status={ov.autoupdate} onSaved={loadOverview} />}
       <div className="card">
         <div className="upd-versions">
           <div><div className="l">Установлено</div><div className="v">{versionLabel(ov.installed.version, ov.installed.commit)}</div><div className="l">сборка {ov.installed.built_at}</div></div>
@@ -124,7 +173,7 @@ export default function UpdatesAdmin() {
         <div className="card flush"><div className="card-head"><h2>История</h2></div>
           {!ov.history.length ? <Empty icon="history" title="Действий ещё не было">Здесь появятся обновления, откаты и резервные копии.</Empty> : (
             <div className="table-scroll"><table className="table compact"><thead><tr><th>Когда</th><th>Действие</th><th>Версии</th><th>Кто</th><th>Итог</th></tr></thead>
-              <tbody>{ov.history.map((h, i) => <tr key={i}><td className="nowrap">{fmtTs(h.at)}</td><td>{ACTION[h.action] ?? h.action}</td><td className="mono">{[h.from_version, h.to_version].filter(Boolean).join(" → ")}</td><td>{h.by}</td><td>{h.result === "ok" ? <span className="badge ok">успешно</span> : <span className="badge warn">ошибка{h.stage ? `: ${h.stage}` : ""}</span>}</td></tr>)}</tbody></table></div>)}
+              <tbody>{ov.history.map((h, i) => <tr key={i}><td className="nowrap">{fmtTs(h.at)}</td><td>{ACTION[h.action] ?? h.action}</td><td className="mono">{[h.from_version, h.to_version].filter(Boolean).join(" → ")}</td><td>{h.by}</td><td>{h.result === "ok" ? <span className="badge ok">успешно</span> : <span className="badge warn">{h.result === "skipped" ? "пропущено" : "ошибка"}{h.stage ? ` · ${h.stage}` : ""}</span>}</td></tr>)}</tbody></table></div>)}
         </div>
         <div className="card flush"><div className="card-head"><h2>Резервные копии</h2><span className="muted small">последние 14</span></div>
           {!ov.backups.length ? <Empty icon="save" title="Копий пока нет">Копия создаётся перед каждым обновлением и по кнопке выше.</Empty> : (

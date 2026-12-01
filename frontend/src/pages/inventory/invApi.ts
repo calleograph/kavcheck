@@ -23,9 +23,10 @@ export interface Asset {
   ksc_source_id: string | null; ksc_host_id: number | null; ksc_link: "" | "confirmed" | "auto" | "lost"; ksc_name: string; ext_ids: Record<string, unknown>; no_count: boolean; purpose: string; service: string; rack_unit: number | null; rack_units: number | null; in_transit: boolean; transit_doc_id: number | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string; version: number;
 }
-export type BulkSelection = { ids: number[] } | { filters: Record<string, string | Record<string, string>>; exclude_ids: number[] };
+export type BulkSelection = { ids: number[] } | { filters: Record<string, string | Record<string, string> | number[]>; exclude_ids: number[] };
 export interface BulkResult {
   found: number; changed?: number; would_change?: number; missing: number; error_count: number; preview_token?: string;
+  owner_sample?: { id: number; inv_no: string; owner: string }[];
   fields: { key: string; label: string }[]; errors: { id: number; inv_no: string; error: string }[];
 }
 export interface DocBrief { id: number; no: string; kind: string; kind_ru: string; status: string; status_ru: string; date: string }
@@ -125,7 +126,9 @@ export const inv = {
   asset: (id: number) => req<AssetCard>("GET", `/inv/assets/${id}`),
   create: (data: Record<string, unknown>, comment = "", force = false) => call<AssetCard>("POST", "/inv/assets", { data, comment, force }),
   update: (id: number, data: Record<string, unknown>, version: number, comment = "", basis = "") => call<AssetCard>("PUT", `/inv/assets/${id}`, { data, version, comment, basis }),
-  bulk: (selection: number[] | BulkSelection, data: Record<string, unknown>, comment: string, dry_run = false, options?: { only_empty: boolean; preview_token?: string }) =>
+  setOwner: (id: number, body: { ad_ref?: string; session?: { login: string; domain: string }; version?: number; replace?: boolean }) =>
+    call<{ owner_id: number; owner: string; version: number }>("POST", `/inv/assets/${id}/owner`, body),
+  bulk: (selection: number[] | BulkSelection, data: Record<string, unknown>, comment: string, dry_run = false, options?: { only_empty: boolean; preview_token?: string; owner_from_user?: boolean }) =>
     call<BulkResult>("POST", "/inv/assets/bulk", { ...(Array.isArray(selection) ? { ids: selection } : selection), data, comment, dry_run, ...options }),
   history: (id: number) => req<{ items: Hist[] }>("GET", `/inv/assets/${id}/history`),
   asof: (id: number, on: string) => req<{ on: string; exists: boolean; state: Record<string, string> | null; note?: string; event?: Hist }>("GET", `/inv/assets/${id}/asof${qs({ on })}`),
@@ -133,7 +136,7 @@ export const inv = {
   link: (id: number, source_id: string | null, host_id: number | null, comment = "") => req<{ ok: boolean }>("PUT", `/inv/assets/${id}/ksc`, { source_id, host_id, comment }),
   lookup: (code: string) => req<Asset>("GET", `/inv/lookup${qs({ code })}`),
   byUid: (uid: string) => req<{ id: number }>("GET", `/inv/a/${uid}`),
-  byHost: (source: string, host: number) => req<{ asset: Asset | null; candidates: Asset[]; can_link: boolean; can_create: boolean; hidden?: boolean; host_name?: string }>("GET", `/inv/by-host${qs({ source, host })}`),
+  byHost: (source: string, host: number) => req<{ asset: Asset | null; candidates: Asset[]; can_link: boolean; can_create: boolean; can_people?: boolean; hidden?: boolean; host_name?: string }>("GET", `/inv/by-host${qs({ source, host })}`),
   kscHosts: (p: Q) => req<Page<KscHost> & { note?: string; hidden_old?: number | null }>("GET", `/inv/ksc/hosts${qs(p)}`),
   kscImport: (hosts: { source_id: string; host_id: number }[], status_id?: number | null, location_id?: number | null) => req<{ created: number; skipped: number; ids: number[] }>("POST", "/inv/ksc/import", { hosts, status_id, location_id }),
   views: (page: string) => req<{ items: View[] }>("GET", `/inv/views${qs({ page })}`),
@@ -215,7 +218,7 @@ export const inv = {
 };
 
 /** Параметры отбора списка оборудования: адресная строка ↔ запрос (один набор для списка, группировки, массовых операций и отчёта). */
-export const FILTER_KEYS = ["q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "warranty", "transit", "no_owner", "no_resp", "stale", "parent"] as const;
+export const FILTER_KEYS = ["q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
 export const money = (k: number | null | undefined) => (k === null || k === undefined ? "" : `${(k / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`);
 
 export interface NetscanJob { id: string; title: string; targets: string; targets_n: number; status: string; stage_ru: string; pct: number; hosts_up: number; created_by: string; created_at: string; finished_at: string | null; ingested: boolean; stats: Record<string, number> }

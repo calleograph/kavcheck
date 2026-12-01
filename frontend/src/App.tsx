@@ -38,7 +38,7 @@ import { ADMIN_GROUPS, ADMIN_ICONS, ADMIN_TABS, NAV_GROUPS, NAV_REPORTS, NAV_TOP
 import { pushRecent } from "./recent";
 import { DEFAULT_THEME, THEMES, chooseTheme, isTheme, syncTheme, type ThemeId } from "./theme";
 
-export interface Ctx { me: Me; sources: SourceRef[]; current: SourceRef | null; /** выбрано «Все источники» (разделы, которые это умеют, показывают данные всех доступных источников) */ all: boolean; reloadSources: () => Promise<void>; /** раздел «Иерархия. Предприятие» доступен роли */ hier: boolean; /** сохранить личную панель «Быстрый доступ» в профиле (null — исходный набор) */ onQuick: (q: QuickPrefs | null) => void; /** переключить источник или «Все источники» (id = "all") */ setScope: (id: string) => void }
+export interface Ctx { me: Me; sources: SourceRef[]; current: SourceRef | null; sourcesReady: boolean; /** выбрано «Все источники» (разделы, которые это умеют, показывают данные всех доступных источников) */ all: boolean; reloadSources: () => Promise<void>; /** раздел «Иерархия. Предприятие» доступен роли */ hier: boolean; /** сохранить личную панель «Быстрый доступ» в профиле (null — исходный набор) */ onQuick: (q: QuickPrefs | null) => void; /** переключить источник или «Все источники» (id = "all") */ setScope: (id: string) => void }
 
 /** Разделы, работающие со всеми источниками сразу; остальные показывают выбранный источник. */
 export const ALL_PAGES = ["/eol", "/devices", "/reports", "/zones"];
@@ -243,6 +243,7 @@ export default function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [version, setVersion] = useState("");
   const [sources, setSources] = useState<SourceRef[]>([]);
+  const [sourcesLoadedFor, setSourcesLoadedFor] = useState<string | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [all, setAll] = useState<boolean>(() => { try { return localStorage.getItem("kc:scope-all") === "1"; } catch { return false; } });
   useLayoutEffect(() => { setAllSources(all && sources.length > 1); }, [all, sources.length]);      // до эффектов страниц: их первый запрос уже должен идти с заголовком «все источники»
@@ -261,7 +262,12 @@ export default function App() {
     api.me().then((m) => { setCsrf(m.csrf_token); setMe(m); }).catch(() => setMe(null));
     api.version().then((v) => setVersion(versionLabel(v.version, v.commit))).catch(() => undefined);
   }, []);
-  useEffect(() => { if (me) void reloadSources(); }, [me, reloadSources]);
+  useEffect(() => {
+    let active = true;
+    if (me) void reloadSources().then(() => { if (active) setSourcesLoadedFor(me.user.id); });
+    else setSourcesLoadedFor(null);
+    return () => { active = false; };
+  }, [me, reloadSources]);
   useEffect(() => { setUnauthorizedHandler(() => { setCsrf(""); setMe(null); }); return () => setUnauthorizedHandler(null); }, []);
   useEffect(() => {
     const titles: [string, string][] = [["/overview", "Обзор"], ["/software", "Программное обеспечение"], ["/hosts", "Компьютеры"], ["/devices", "Устройства и пользователи"], ["/eol", "EOL"], ["/vulnerabilities", "Уязвимости"], ["/protection", "Состояние защиты"], ["/employee-protection", "Антивирусная защита сотрудников"], ["/events", "События безопасности"], ["/zones", "Зоны ответственности"], ["/pentest", "Pentest"], ["/hunt", "CVE Hunt"], ["/reports", "Отчёты"], ["/admin", "Администрирование"], ["/security", "Безопасность входа"]];
@@ -283,7 +289,8 @@ export default function App() {
   const current = sources.find((s) => s.id === currentId) ?? null;
   const allOn = all && sources.length > 1;
   const setScope = (id: string) => { if (id === "all") onAll(true); else { onAll(false); void pick(id); } };
-  const ctx: Ctx = { me, sources, current, all: allOn, reloadSources, setScope, hier: !!hierOk, onQuick: (q) => setMe((m) => (m ? { ...m, quick: q } : m)) };
+  const ctx: Ctx = { me, sources, current, sourcesReady: sourcesLoadedFor === me.user.id, all: allOn, reloadSources, setScope, hier: !!hierOk,
+    onQuick: (q) => setMe((m) => (m ? { ...m, quick: q } : m)) };
   return (
     <Shell me={me} hierOk={hierOk} version={version} onLogout={logout} onTheme={onTheme} sources={sources} current={current} onPick={pick} all={allOn} onAll={onAll}>
       <Suspense fallback={<div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>}>

@@ -7,19 +7,34 @@ import { inv, type Asset } from "../pages/inventory/invApi";
 import { fmt } from "../util";
 import { Icon } from "./Icons";
 
-export function InvHostBlock({ sid, hid, hostName }: { sid: string; hid: number; hostName: string }) {
-  const [d, setD] = useState<Awaited<ReturnType<typeof inv.byHost>> | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+export function useInvHost(sid: string | undefined, hid: number) {
+  const [result, setResult] = useState<{ key: string; data?: Awaited<ReturnType<typeof inv.byHost>>; error?: string } | null>(null);
+  const key = `${sid ?? ""}:${hid}`;
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    if (sid && hid) inv.byHost(sid, hid).then((data) => { if (active) setResult({ key, data }); })
+      .catch((e) => { if (active) setResult({ key, error: (e as ApiError).status === 403 ? "" : (e as ApiError).message }); });
+    return () => { active = false; };
+  }, [sid, hid, key, revision]);
+  const state = result?.key === key ? result : null;
+  return { d: state?.data ?? null, err: state?.error ?? "", reload: () => setRevision((n) => n + 1) };
+}
+
+export function InvHostBlock({ sid, hid, hostName, binding }: { sid: string; hid: number; hostName: string; binding: ReturnType<typeof useInvHost> }) {
+  const { d, err, reload } = binding;
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const nav = useNavigate();
-  const load = () => inv.byHost(sid, hid).then((x) => { setD(x); setErr(""); }).catch((e) => setErr((e as ApiError).status === 403 ? "" : (e as ApiError).message));
-  useEffect(() => { void load(); }, [sid, hid]); // eslint-disable-line react-hooks/exhaustive-deps
   if (err) return <p className="muted small">Инвентаризация: {err}</p>;
   if (!d || d.hidden) return null;
-  const link = async (a: Asset) => { setBusy(true); try { await inv.link(a.id, sid, hid, "сопоставлено из карточки компьютера"); await load(); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } };
-  const create = async () => { setBusy(true); try { const r = await inv.kscImport([{ source_id: sid, host_id: hid }]); if (r.ids[0]) nav(`/inventory/assets/${r.ids[0]}`); else await load(); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); } };
+  const link = async (a: Asset) => { setBusy(true); setError(""); try { await inv.link(a.id, sid, hid, "сопоставлено из карточки компьютера"); reload(); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); } };
+  const create = async () => { setBusy(true); setError(""); try { const r = await inv.kscImport([{ source_id: sid, host_id: hid }]); if (r.ids[0]) nav(`/inventory/assets/${r.ids[0]}`); else reload(); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); } };
   const a = d.asset;
   return (
     <div className="inv-hostblock">
       <div className="inv-hostblock-head"><Icon name="package" size={16} /><b>Инвентаризация</b>{a && <Link className="btn mini" to={`/inventory/assets/${a.id}`}>Учётная карточка<Icon name="chevronR" size={14} /></Link>}</div>
+      {error && <p className="field-err" role="alert">{error}</p>}
       {a ? <>
         <dl className="kv pairs compact">
           <div><dt>Инвентарный номер</dt><dd className="mono">{a.inv_no}{a.acc_no && <span className="sub">бух. {a.acc_no}</span>}</dd></div>

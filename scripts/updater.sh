@@ -14,7 +14,7 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 CMD="${1:-run}"; [ $# -gt 0 ] && shift
 UPDATER_API=3
-YES=0; INTERVAL=3; CHECK_EVERY="${UPDATER_CHECK_EVERY:-3600}"
+YES=0; INTERVAL=3; CHECK_EVERY="${UPDATER_CHECK_EVERY:-1800}"
 while [ $# -gt 0 ]; do case "$1" in --env) ENV_FILE="$2"; shift 2 ;; --yes|-y) YES=1; shift ;; --interval) INTERVAL="$2"; shift 2 ;; *) die "Неизвестный аргумент: $1" ;; esac; done
 load_env; validate_project_name; require_vars DATA_ROOT
 [ "$CMD" = selftest ] && { ST_TMP="$(mktemp -d)"; DATA_ROOT="$ST_TMP"; }     # самопроверка работает во временном каталоге: живые файлы обмена и отчёты не затрагиваются
@@ -59,7 +59,7 @@ do_check() { # последний тег vX.Y.Z и описание релиза
   if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "$cur" | sort -V | tail -1)" != "$cur" ]; then behind=true; fi
   if [ "$RELEASE_SOURCE" = origin ] && [ -n "${GITHUB_REPO:-}" ] && [ "$GITHUB_REPO" != "CHANGE_ME_owner/kavcheck" ] && [ -n "$latest" ]; then
     local json; json="$(curl -fsS --max-time 15 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${latest}" 2>/dev/null || true)"
-    [ -n "$json" ] && notes="$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("body") or "")' 2>/dev/null | head -c 20000)" && published="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("published_at") or "")' 2>/dev/null)"
+    [ -n "$json" ] && notes="$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("body") or "")' 2>/dev/null | head -c 20000)" && published="$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("published_at") or "") if d.get("draft") is False and d.get("prerelease") is False else "")' 2>/dev/null)"
   fi
   [ -z "$notes" ] && [ -n "$latest" ] && notes="$(git -C "$REPO_ROOT" show "$latest:CHANGELOG.md" 2>/dev/null | awk -v v="${latest#v}" '$0 ~ "^## " && found {exit} $0 ~ "^## .*"v {found=1} found' | head -c 20000)"
   printf '{"checked_at":%s,"ok":%s,"error":"%s","current_version":"%s","latest_version":"%s","latest_tag":"%s","behind":%s,"notes":"%s","published_at":"%s","source":"%s","source_host":"%s"}\n' \

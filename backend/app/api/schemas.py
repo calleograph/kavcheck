@@ -443,9 +443,11 @@ class QuickInv(Params):
     zone_id: str = Field(default="", pattern=r"^(|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
     supplier_id: int | None = None
     ksc: str = Field(default="", pattern=r"^(|linked|unlinked|lost|auto)$")
+    ksc_source_id: uuid.UUID | None = None
     warranty: str = Field(default="", pattern=r"^(|soon|expired|none|valid)$")
     transit: bool = False
     no_owner: bool = False
+    owner_missing: bool = False
     no_resp: bool = False
     stale: bool = False
     parent: int | None = None
@@ -467,6 +469,7 @@ class QuickInv(Params):
     geography: GeoFilters | None = None
     geo_rule_preview: RulePreview | None = None
     geo_source_ids: list[str] | None = None  # доступ к KSC проставляет сервер
+    owner_source_ids: list[str] | None = None
 
 
 class QuickAd(Params):

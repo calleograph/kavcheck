@@ -1,8 +1,10 @@
 /** Карточка учётной единицы (вкладки: учётные сведения, расположение и ответственные, техника из KSC, ПО и лицензии, состав, документы, история, вложения) и форма добавления/изменения. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import type { ApiError } from "../../api";
+import { api, type ApiError, type DeviceCard } from "../../api";
 import type { Ctx } from "../../App";
+import HostOwnerActions from "../../components/HostOwnerActions";
+import { UserChip } from "../../components/HostPeople";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { BackLink, Empty, SkelRows, Tabs, TagInput } from "../../components/ui";
@@ -14,6 +16,7 @@ import { FieldError, inv, type Asset, type AssetCard, type AssetInfra, type Hist
 
 type Tab = "main" | "place" | "tech" | "infra" | "soft" | "parts" | "docs" | "history" | "files";
 const PEOPLE: [keyof Asset & string, string][] = [["user_id", "Пользователь"], ["owner_id", "Владелец"], ["resp_id", "Ответственный"], ["mol_id", "Материально ответственное лицо"], ["it_id", "Ответственный ИТ-специалист"]];
+const COMPUTER_CLASSES = ["workstation", "laptop", "server", "vm"];
 
 export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   const { id } = useParams(); const aid = Number(id);
@@ -57,7 +60,7 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
         <Tabs<Tab> label="Сведения об оборудовании" value={tab} onChange={go} items={[{ id: "main", label: "Учётные сведения" }, { id: "place", label: "Расположение и ответственные" },
           { id: "tech", label: "Техника (KSC)" }, ...(["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
           { id: "docs", label: "Документы", count: a.docs.length || undefined }, { id: "history", label: "История" }, { id: "files", label: "Вложения", count: a.files.length || undefined }]} />
-        {tab === "main" && <MainTab a={a} />}
+        {tab === "main" && <MainTab a={a} reload={load} />}
         {tab === "place" && <PlaceTab a={a} reload={load} />}
         {tab === "tech" && <TechTab a={a} tech={tech} err={techErr} reload={() => { loadTech(); void load(); }} ctx={ctx} show={show} />}
         {tab === "infra" && <InfraTab a={a} />}
@@ -73,14 +76,19 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function MainTab({ a }: { a: AssetCard }) {
+function MainTab({ a, reload }: { a: AssetCard; reload: () => void }) {
   const { meta } = useInv();
   const props = meta.props.filter((p) => p.code in a.props_text);
+  const isComputer = COMPUTER_CLASSES.includes(a.cls);
   return (
     <div className="split even">
       <div className="card"><h2>Учётные сведения</h2>
         <Kv rows={[["Инвентарный номер", <span className="mono">{a.inv_no}</span>], ["Бухгалтерский номер", a.acc_no], ["Тип собственности", a.ownership_ru], ["Наименование", a.name], ["Назначение", a.purpose], ["Сервис", a.service], ["Тип", a.type], ["Производитель", a.manufacturer], ["Модель", a.model],
           ["Серийный номер", a.serial && <span className="mono">{a.serial}</span>], ["Имя компьютера", a.hostname && <span className="mono">{a.hostname}</span>], ["Статус", a.status],
+          ...(isComputer ? [
+            ["Владелец", a.owner_id ? <Link to={`/inventory/people/${a.owner_id}`}>{a.owner}</Link> : <span className="muted">не указан</span>],
+            ["Сейчас в системе", <AssetOwnerSession a={a} onAssigned={reload} />],
+          ] as [string, ReactNode][] : []),
           ["Теги", (a.tags ?? []).join(", ")],
           ["Создана", `${fmt(a.created_at)}, ${a.created_by}`], ["Изменена", `${fmt(a.updated_at)}, ${a.updated_by}`]]} />
       </div>
@@ -98,6 +106,36 @@ function MainTab({ a }: { a: AssetCard }) {
   );
 }
 
+function AssetOwnerSession({ a, onAssigned }: { a: AssetCard; onAssigned: () => void }) {
+  const linked = a.ksc_link === "confirmed" && a.ksc_source_ok;
+  const sid = linked ? a.ksc_source_id ?? undefined : undefined;
+  const hid = linked ? a.ksc_host_id ?? undefined : undefined;
+  const [session, setSession] = useState<{ card?: DeviceCard; error?: string; key: string } | null>(null);
+  const key = `${a.id}:${sid ?? ""}:${hid ?? ""}`;
+  useEffect(() => {
+    if (!sid || !hid) return;
+    let active = true;
+    api.devices.card(sid, hid).then((card) => { if (active) setSession({ card, key }); })
+      .catch((e: ApiError) => { if (active) setSession({ error: e.message, key }); });
+    return () => { active = false; };
+  }, [sid, hid, key]);
+  const observed = session?.key === key ? session : null;
+  const current = observed?.card?.current;
+  let note = "Загружаем сведения KSC…";
+  if (!sid || !hid) {
+    note = a.ksc_link === "auto" && a.ksc_source_ok ? "Подтвердите связь в «Техника (KSC)», чтобы увидеть текущий сеанс." : "Нет данных о сеансе KSC.";
+  } else if (observed?.error) {
+    note = `Сведения KSC недоступны. ${observed.error}`;
+  } else if (current && !current.length) {
+    note = observed?.card?.polled_at ? "По последнему опросу никто не вошёл." : "Опросов пока не было.";
+  }
+  return <>
+    {current?.length ? current.map((u, i) => <span className="block" key={i}><UserChip u={u} /></span>) : <span className="muted">{note}</span>}
+    {a.can.people && (!a.ksc_source_id || a.ksc_source_ok) && <HostOwnerActions sid={sid} hid={hid} assetId={a.id}
+      current={current} canAssign owner={a.owner} version={a.version} onAssigned={onAssigned} />}
+  </>;
+}
+
 function PlaceTab({ a, reload }: { a: AssetCard; reload: () => void }) {
   const { can, workplacesAccess } = useInv(); const nav = useNavigate();
   return (
@@ -110,7 +148,8 @@ function PlaceTab({ a, reload }: { a: AssetCard; reload: () => void }) {
       </div><InvGeoCard id={a.id} onApplied={reload} /></div>
       <div className="card"><div className="card-head"><h2>Ответственные лица</h2><div className="spacer" />
         {workplacesAccess && a.ksc_host_id && <Link className="btn mini" to={`/inventory/workplaces?asset_id=${a.id}`}><Icon name="users" size={14} />Связи с сотрудниками</Link>}</div>
-        <Kv rows={PEOPLE.map(([f, lb]) => [lb, (a as unknown as Record<string, number | null>)[f] ? <Link to={`/inventory/people/${(a as unknown as Record<string, number>)[f]}`}>{(a as unknown as Record<string, string>)[f.replace("_id", "")]}</Link> : <span className="muted">не указан</span>] as [string, ReactNode])} />
+        <Kv rows={[...PEOPLE.map(([f, lb]) => [lb, (a as unknown as Record<string, number | null>)[f] ? <Link to={`/inventory/people/${(a as unknown as Record<string, number>)[f]}`}>{(a as unknown as Record<string, string>)[f.replace("_id", "")]}</Link> : <span className="muted">не указан</span>] as [string, ReactNode]),
+          ...(COMPUTER_CLASSES.includes(a.cls) ? [["Сейчас в системе", <AssetOwnerSession a={a} onAssigned={reload} />]] as [string, ReactNode][] : [])]} />
         {can("docs") && <div className="row wrap">{a.user_id ? <button className="btn mini" onClick={() => nav(`/inventory/docs/new?kind=return&ids=${a.id}&from=${a.user_id}`)}>Оформить возврат</button>
           : <button className="btn mini primary" onClick={() => nav(`/inventory/docs/new?kind=issue&ids=${a.id}`)}>Выдать сотруднику</button>}</div>}
         <p className="muted small">Роли могут совпадать. Прежние владельцы и ответственные — во вкладке «История» и в просмотре на дату.</p>
@@ -126,7 +165,7 @@ function TechTab({ a, tech, err, reload, ctx, show }: { a: AssetCard; tech: Tech
   const [hosts, setHosts] = useState<{ host_id: number; name: string; os: string; ip: string; asset_id: number | null }[]>([]);
   useEffect(() => { if (!linking || !src) return; const t = window.setTimeout(() => inv.kscHosts({ source: src, q, unlinked: false, limit: 30 }).then((r) => setHosts(r.items)).catch(() => setHosts([])), 250); return () => window.clearTimeout(t); }, [linking, src, q]);
   const link = async (sid: string | null, hid: number | null) => { try { await inv.link(a.id, sid, hid); show(sid ? "Связь с компьютером KSC сохранена" : "Связь снята"); setLinking(false); reload(); } catch (e) { show((e as ApiError).message, "error"); } };
-  const isComp = ["workstation", "laptop", "server", "vm"].includes(a.cls);
+  const isComp = COMPUTER_CLASSES.includes(a.cls);
   const linkUi = linking && <div className="card inv-link">
     <h3 className="vdb-h">Связать с компьютером KSC</h3>
     <div className="row wrap"><label className="field">Источник<select value={src} onChange={(e) => setSrc(e.target.value)}>{ctx.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>

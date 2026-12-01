@@ -5,6 +5,7 @@ import type { ApiError } from "../../api";
 import type { Ctx } from "../../App";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
 import { FilterBar, ReportButton } from "../../components/FilterBar";
+import HostOwnerActions from "../../components/HostOwnerActions";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../../components/Infinite";
 import { CheckAll } from "../../components/QuickReport";
@@ -12,7 +13,7 @@ import { useToast } from "../../components/Toast";
 import { Dock, Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmtDate, num, plural } from "../../util";
 import { InvZoneSelect, KscBadge, LocCell, LocationPicker, PersonPicker, RefSelect, StBadge, refsOf, shortLabel, useInv } from "./InvBits";
-import { InvBulkEdit, filtersForBulk, toggleAssetMarks } from "./InvBulkEdit";
+import { InvBulkEdit, filtersForBulk, toggleAssetMarks, type BulkMode } from "./InvBulkEdit";
 import { useInvReport } from "./InvReport";
 import { FILTER_KEYS, inv, type Asset, type BulkSelection, type Group, type KscHost, type View } from "./invApi";
 
@@ -36,10 +37,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const params = useMemo(() => Object.fromEntries(Object.entries(f).filter(([, v]) => v)), [f]);
   const list = useInfinite<Asset>("inv-assets", [params, sort, desc], (offset, limit) => inv.assets({ ...params, sort, desc, offset, limit }) as unknown as Promise<Chunk<Asset>>, PAGE_SIZE);
   const filterKey = JSON.stringify(params);
-  const [selection, setSelection] = useState<{ filterKey?: string; marks: ReadonlySet<number> }>({ marks: EMPTY_MARKS });
-  useEffect(() => setSelection((s) => s.filterKey !== undefined && s.filterKey !== filterKey ? { marks: EMPTY_MARKS } : s), [filterKey]);
+  const ownerQueue = ["1", "true", "yes"].includes(f.owner_missing.toLowerCase());
+  const [selection, setSelection] = useState<{ filterKey?: string; ownerKey?: string; marks: ReadonlySet<number> }>({ marks: EMPTY_MARKS });
+  useEffect(() => setSelection((s) => (s.filterKey ?? s.ownerKey) !== undefined && (s.filterKey ?? s.ownerKey) !== filterKey ? { marks: EMPTY_MARKS } : s), [filterKey]);
   const whole = selection.filterKey === filterKey;
-  const marks = selection.filterKey !== undefined && !whole ? EMPTY_MARKS : selection.marks;
+  const selectedKey = selection.filterKey ?? selection.ownerKey;
+  const marks = selectedKey !== undefined && selectedKey !== filterKey ? EMPTY_MARKS : selection.marks;
   const count = whole ? Math.max(0, list.total - marks.size) : marks.size;
   const [page, setPage] = useState(0);
   const onVisibleStart = useCallback((index: number) => setPage(Math.floor(index / PAGE_SIZE)), []);
@@ -49,9 +52,9 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const selectable = !list.initial && !list.refreshing && !list.error && q === f.q;
   const toggle = (ids: number[]) => setSelection((s) => {
     if (!selectable) return s;
-    const active = s.filterKey === undefined || s.filterKey === filterKey;
+    const active = (s.filterKey ?? s.ownerKey) === undefined || (s.filterKey ?? s.ownerKey) === filterKey;
     const fromFilters = s.filterKey === filterKey;
-    return { filterKey: fromFilters ? filterKey : undefined, marks: toggleAssetMarks(active ? s.marks : EMPTY_MARKS, ids, fromFilters) };
+    return { filterKey: fromFilters ? filterKey : undefined, ownerKey: ownerQueue ? filterKey : undefined, marks: toggleAssetMarks(active ? s.marks : EMPTY_MARKS, ids, fromFilters) };
   });
   const selectAll = () => setSelection({ filterKey, marks: EMPTY_MARKS });
   const clear = () => setSelection({ marks: EMPTY_MARKS });
@@ -64,7 +67,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const [views, setViews] = useState<View[]>([]);
   const loadViews = () => inv.views("assets").then((r) => setViews(r.items)).catch(() => setViews([]));
   useEffect(() => { void loadViews(); }, []);
-  const [bulk, setBulk] = useState<{ selection: BulkSelection; count: number } | null>(null);
+  const [bulk, setBulk] = useState<{ selection: BulkSelection; count: number; mode?: BulkMode } | null>(null);
   const closeBulk = useCallback(() => setBulk(null), []);
   const [kscOpen, setKscOpen] = useState(sp.get("ksc_import") === "1");
   const rep = useInvReport();
@@ -84,7 +87,8 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
     ...(f.person ? [{ id: "person", label: `Сотрудник${f.role ? ` (${meta.roles[f.role]})` : ""}`, onRemove: () => set({ person: null, role: null }) }] : []),
     ...(f.ksc ? [{ id: "ksc", label: { linked: "Связаны с KSC", unlinked: "Без связи с KSC", lost: "Пропали из KSC", auto: "Связь предполагается" }[f.ksc] ?? f.ksc, onRemove: () => set({ ksc: null }) }] : []),
     ...(f.warranty ? [{ id: "w", label: { soon: "Гарантия истекает", expired: "Гарантия истекла", none: "Гарантия не указана", valid: "На гарантии" }[f.warranty] ?? f.warranty, onRemove: () => set({ warranty: null }) }] : []),
-    ...(["no_location", "no_owner", "no_resp", "transit", "stale"] as const).filter((k) => f[k]).map((k) => ({ id: k, label: { no_location: "Без местоположения", no_owner: "Без пользователя и владельца", no_resp: "Без ответственного", transit: "В пути", stale: "Давно не обновлялись" }[k], onRemove: () => set({ [k]: null }) })),
+    ...(f.ksc_source_id ? [{ id: "ksc_source_id", label: `Источник: ${ctx.sources.find((s) => s.id === f.ksc_source_id)?.name ?? f.ksc_source_id}`, onRemove: () => set({ ksc_source_id: null }) }] : []),
+    ...(["no_location", "no_owner", "owner_missing", "no_resp", "transit", "stale"] as const).filter((k) => f[k]).map((k) => ({ id: k, label: { no_location: "Без местоположения", no_owner: "Без пользователя и владельца", owner_missing: "Владелец не назначен", no_resp: "Без ответственного", transit: "В пути", stale: "Давно не обновлялись" }[k], onRemove: () => set({ [k]: null }) })),
     ...(f.parent ? [{ id: "parent", label: "Состав единицы", onRemove: () => set({ parent: null }) }] : []),
     ...Object.keys(f).filter((k) => k.startsWith("p.")).map((k) => ({ id: k, label: `${meta.props.find((p) => `p.${p.code}` === k)?.name ?? k}: ${f[k]}`, onRemove: () => set({ [k]: null }) })),
   ];
@@ -95,14 +99,19 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   };
   const ids = whole ? [] : [...marks];
   const hasSelection = whole || ids.length > 0;
-  const reportParams = ids.length ? { ids } : { ...filtersForBulk(params), ...(whole ? { exclude_ids: [...marks] } : {}) };
+  const bulkFilters = filtersForBulk(params);
+  const reportParams = ids.length ? { ...(ownerQueue ? bulkFilters : {}), ids } : { ...bulkFilters, ...(whole ? { exclude_ids: [...marks] } : {}) };
+  const ownerBulk = (mode: BulkMode, all = false) => setBulk({ mode, count: all ? list.total : count,
+    selection: { filters: { ...bulkFilters, ...(!all && !whole ? { ids } : {}) }, exclude_ids: !all && whole ? [...marks] : [] } });
+  const ownerRow = (id: number) => setBulk({ mode: "owner_from_user", count: 1, selection: { filters: { ...bulkFilters, ids: [id] }, exclude_ids: [] } });
+  const assigned = (n: number) => { closeBulk(); clear(); list.reload(); loadGroups(); show(`Изменено карточек: ${num(n)}`); };
   const reportDisabled = !selectable || (hasSelection && !count);
   const openReport = () => rep.open(["registry", "computers", "by_person", "by_resp", "by_location", "cost", "warranty", "hardware", "software", "owner_history", "moves", "duplicates", "components"],
     reportParams, hasSelection ? `Выбрано: ${num(count)}` : "Все единицы, подходящие под фильтры");
   return (
     <div className="inv-page">
       <div className="inv-head">
-        <h1>Оборудование</h1>
+        <h1>{ownerQueue ? "Оборудование без владельца" : "Оборудование"}</h1>
         <div className="row wrap">
           {views.length > 0 && <label className="field inline"><span className="sr-only">Сохранённые фильтры</span><select value="" onChange={(e) => { const v = views.find((x) => String(x.id) === e.target.value); if (v) setSp(new URLSearchParams(v.params), { replace: true }); }}>
             <option value="">Сохранённые фильтры…</option>{views.map((v) => <option key={v.id} value={v.id}>{v.name}{v.shared ? " (общий)" : ""}</option>)}</select></label>}
@@ -127,9 +136,15 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <PersonPicker label="Сотрудник" value={f.person ? Number(f.person) : null} name={sp.get("person_name") ?? ""} onChange={(id, nm) => set({ person: id ? String(id) : null, person_name: nm || null })} />
           <label className="field">Роль сотрудника<select value={f.role} onChange={(e) => set({ role: e.target.value })}><option value="">Любая</option>{Object.entries(meta.roles).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <label className="field">Связь с KSC<select value={f.ksc} onChange={(e) => set({ ksc: e.target.value })}><option value="">Любая</option><option value="linked">Связаны</option><option value="unlinked">Без связи (компьютеры)</option><option value="auto">Предполагается</option><option value="lost">Пропали из KSC</option></select></label>
+          {(ownerQueue || f.ksc_source_id) && ctx.sources.length > 0 && <label className="field">Источник KSC
+            <select value={f.ksc_source_id} onChange={(e) => set({ ksc_source_id: e.target.value })}>
+              <option value="">Все доступные, включая карточки без связи</option>
+              {ctx.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>}
           <label className="field">Гарантия<select value={f.warranty} onChange={(e) => set({ warranty: e.target.value })}><option value="">Любая</option><option value="soon">Истекает (≤ {meta.settings.warranty_days} дн.)</option><option value="expired">Истекла</option><option value="valid">Действует</option><option value="none">Не указана</option></select></label>
           <fieldset className="field"><legend>Требует внимания</legend><div className="row wrap tight">
-            {([["no_location", "без местоположения"], ["no_owner", "без пользователя и владельца"], ["no_resp", "без ответственного"], ["transit", "в пути"], ["stale", "давно не обновлялись"]] as const).map(([k, lb]) =>
+            {([["no_location", "без местоположения"], ["no_owner", "без пользователя и владельца"], ["owner_missing", "без назначенного владельца"], ["no_resp", "без ответственного"], ["transit", "в пути"], ["stale", "давно не обновлялись"]] as const).map(([k, lb]) =>
               <label key={k} className="chip-check"><input type="checkbox" checked={!!f[k]} onChange={(e) => set({ [k]: e.target.checked ? "1" : null })} />{lb}</label>)}</div></fieldset>
           {meta.props.filter((p) => p.active).slice(0, 6).map((p) => <label key={p.code} className="field">{p.name}{p.type === "select" ? <select value={f[`p.${p.code}`] ?? ""} onChange={(e) => set({ [`p.${p.code}`]: e.target.value })}><option value="">Любое</option>{p.options.map((o) => <option key={o}>{o}</option>)}</select>
             : p.type === "bool" ? <select value={f[`p.${p.code}`] ?? ""} onChange={(e) => set({ [`p.${p.code}`]: e.target.value })}><option value="">Любое</option><option value="true">да</option><option value="false">нет</option></select>
@@ -139,7 +154,11 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         </div>}
         moreActive={chips.length - (f.q ? 1 : 0) - (f.cls ? 1 : 0) - (f.st ? 1 : 0)} chips={chips} onReset={reset}
         count={{ n: list.initial ? null : list.total, noun: ["единица", "единицы", "единиц"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        extra={<label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>}
+        extra={<>
+          <label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>
+          {ownerQueue && can("people") && <button type="button" className="btn mini" disabled={!selectable || !list.total}
+            onClick={() => ownerBulk("owner_from_user", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
+        </>}
         report={{ onClick: openReport, disabled: reportDisabled, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
       {groupBy && <div className="inv-groups card">
         {groups === null ? <SkelRows rows={2} cols={4} /> : groups.length === 0 ? <p className="muted small">Нет данных для группировки.</p> :
@@ -154,9 +173,10 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
               <SortTh k="inv_no" label="Инв. номер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="name" label="Наименование" sort={sort} desc={desc} onSort={onSort} />
               <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Местоположение</th><th className="hide-sm">Пользователь · ответственный</th>
               <SortTh k="serial" label="Серийный номер" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="warranty" label="Гарантия" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
-              {listProps.map((p) => <th key={p.code} className="hide-md">{p.name}</th>)}</tr></thead>
+              {listProps.map((p) => <th key={p.code} className="hide-md">{p.name}</th>)}
+              {ownerQueue && can("people") && <th>Назначение владельца</th>}</tr></thead>
             <tbody>
-              <VirtualRows list={list} colSpan={8 + listProps.length} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
+              <VirtualRows list={list} colSpan={8 + listProps.length + Number(ownerQueue && can("people"))} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
                 <tr className={isSelected(a.id) ? "sel" : ""}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${a.inv_no}`} checked={isSelected(a.id)} disabled={!selectable} onChange={() => toggle([a.id])} /></td>
                   <td className="nowrap"><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link>{a.acc_no && <span className="sub">бух. {a.acc_no}</span>}</td>
@@ -167,8 +187,13 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
                   <td className="hide-md mono small">{a.serial || "—"}</td>
                   <td className={`hide-md nowrap small ${a.warranty_until && a.warranty_until < new Date().toISOString().slice(0, 10) ? "muted" : ""}`}>{a.warranty_until ? fmtDate(a.warranty_until) : "—"}</td>
                   {listProps.map((p) => <td key={p.code} className="hide-md small">{a.props_text[p.code] ?? ""}</td>)}
+                  {ownerQueue && can("people") && <td><div className="row wrap tight">
+                    <HostOwnerActions sid={a.ksc_source_id ?? undefined} hid={a.ksc_host_id ?? undefined}
+                      assetId={a.id} owner={a.owner} version={a.version} canAssign onAssigned={() => assigned(1)} />
+                    {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
+                  </div></td>}
                 </tr>)} />
-              {!list.items.length && !list.loading && <tr><td colSpan={8 + listProps.length}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
+              {!list.items.length && !list.loading && <tr><td colSpan={8 + listProps.length + Number(ownerQueue && can("people"))}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
                 action={chips.length ? <button className="btn" onClick={reset}>Сбросить фильтры</button> : can("create") ? <Link className="btn primary" to="/inventory/assets/new">Добавить оборудование</Link> : undefined}>
                 {chips.length ? "Измените условия отбора." : "Создайте карточки из KSC, загрузите таблицу Excel или добавьте вручную."}</Empty></td></tr>}
             </tbody>
@@ -179,14 +204,18 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <span aria-live="polite"><b>{num(count)}</b> <span className="muted">{plural(count, "единица выбрана", "единицы выбрано", "единиц выбрано")}{whole ? " по фильтрам" : ""}</span></span>
         {canBulk && !whole && <button className="btn mini" disabled={!selectable || !list.total} onClick={selectAll}>Вся выборка ({num(list.total)})</button>}
         <button className="btn mini" disabled={!selectable || !pageIds.length} onClick={() => toggle(pageIds)}>{pageIds.every(isSelected) ? "Снять отметки страницы" : "Отметить страницу"}</button>
-        {canBulk && <button className="btn mini" disabled={!selectable || !count} onClick={() => setBulk({ count, selection: whole ? { filters: filtersForBulk(params), exclude_ids: [...marks] } : { ids } })}><Icon name="edit" size={15} />Изменить</button>}
+        {canBulk && !ownerQueue && <button className="btn mini" disabled={!selectable || !count} onClick={() => setBulk({ count, selection: whole ? { filters: bulkFilters, exclude_ids: [...marks] } : { ids } })}><Icon name="edit" size={15} />Изменить</button>}
+        {ownerQueue && can("people") && <>
+          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner")}><Icon name="users" size={15} />Назначить владельца</button>
+          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner_from_user")}>Подтвердить учётных пользователей</button>
+        </>}
         {!whole && can("docs") && <select className="mini" value="" aria-label="Оформить документ" onChange={(e) => e.target.value && nav(`/inventory/docs/new?kind=${e.target.value}&ids=${ids.join(",")}`)}>
           <option value="">Оформить документ…</option>{["issue", "return", "move", "accept", "handover", "defect", ...(can("repair") ? ["repair"] : []), ...(can("writeoff") ? ["writeoff"] : []), "work"].map((k) => <option key={k} value={k}>{meta.doc_short[k]}</option>)}</select>}
         {!whole && <a className="btn mini" href={inv.labelsUrl(ids)} target="_blank" rel="noopener"><Icon name="file" size={15} />Этикетки</a>}
         <ReportButton onClick={openReport} disabled={reportDisabled} />
         <button className="btn mini icon" onClick={clear} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
       </Dock>}
-      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={(n) => { closeBulk(); clear(); list.reload(); loadGroups(); show(`Изменено карточек: ${num(n)}`); }} />}
+      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} />}
       {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); show(`Создано карточек: ${n}`); }} />}
       {rep.node}
       {toast}

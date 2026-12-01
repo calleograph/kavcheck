@@ -68,15 +68,19 @@ async def test_matching_levels_never_merge_on_name_alone(app, tmp_path):
         blk = await R.host_block(db, k1, 1, pd=False)
         assert blk["devices"][0]["owner"]["person"]["name"] == "Иванов Иван Иванович" and blk["devices"][0]["owner"]["person"]["email"] == ""     # почта скрыта без прав
         assert (await R.owners_for(db, k1, [1, 2, 4], pd=True)).keys() == {1, 2}     # WS-002 — по входу владельца
-        # без BI-владельца — владелец карточки учёта, связанной с этим компьютером KSC; блок BI в самой карточке учёта (inv=False) его не подставляет
+        # В общих списках учётный владелец важнее BI. Специализированный блок BI показывает содержимое выгрузки.
         pers = InvPerson(name="Сидоров Олег", email="o.sidorov@example.local", dept="Склад")
         db.add(pers)
         await db.flush()
-        db.add(InvAsset(uid=uuid.uuid4(), inv_no="T-OWN-4", created_by="t", updated_by="t", version=1, name="WS-004", owner_id=pers.id, ksc_source_id=k1, ksc_host_id=4, ksc_link="confirmed"))
+        for hid in (1, 4):
+            db.add(InvAsset(uid=uuid.uuid4(), inv_no=f"T-OWN-{hid}", created_by="t", updated_by="t", version=1, name=f"WS-{hid:03d}",
+                            owner_id=pers.id, ksc_source_id=k1, ksc_host_id=hid, ksc_link="confirmed"))
         await db.flush()
         own = await R.owners_for(db, k1, [1, 4], pd=False)
-        assert own[4]["level"] == "inv" and own[4]["name"] == "Сидоров Олег" and own[4]["email"] == "" and own[1]["level"] != "inv"     # текущий по BI важнее учёта
-        assert 4 not in await R.owners_for(db, k1, [4], pd=True, inv=False)
+        assert own[1] == own[4]
+        assert own[4]["level"] == "inv" and own[4]["name"] == "Сидоров Олег" and own[4]["email"] == ""
+        bi = await R.owners_for(db, k1, [1, 4], pd=True, inv=False)
+        assert 4 not in bi and bi[1]["name"] == "Иванов Иван Иванович"
         await db.rollback()
     _ = k2
 

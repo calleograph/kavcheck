@@ -18,13 +18,13 @@ T_NET="${UPD_TIMEOUT_NET:-60}"; T_PULL="${UPD_TIMEOUT_PULL:-1800}"; S_PULL="${UP
 T_MIG="${UPD_TIMEOUT_MIGRATE:-600}"; T_BACKUP="${UPD_TIMEOUT_BACKUP:-900}"; T_UP="${UPD_TIMEOUT_UP:-300}"
 STEP=0; STEPS=11; CUR="init"; STAGE_CODE=generic
 step() { STEP=$((STEP + 1)); CUR="$1"; log; log "[$STEP/$STEPS] $1"; }
-OLD_VER="$(installed_version)"; PREV_HEAD="$(installed_head "$OLD_VER")"; START_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)"; OLD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short=12 "$PREV_HEAD" 2>/dev/null || echo unknown)"; OLD_TAG="${IMAGE_TAG:-}"; OLD_REPO="${IMAGE_REPO:-kavcheck}"
 NEW_VER="?"; MARKED=0; UPD_MODE_USED=""
 if [ "$DRY_RUN" != 1 ]; then
   # прерванное прежнее обновление (перезагрузка, Ctrl-C) обрабатывается до нового: сначала возвращается работоспособное состояние
   [ -e "$(marker_file)" ] && { warn "Найдено прерванное обновление — сначала проверяю и восстанавливаю состояние"; "$SCRIPTS_DIR/recover.sh" --env "$ENV_FILE" || die "Восстановление не завершено: устраните причину и повторите (scripts/recover.sh)"; }
-  take_lock; action_reset
+  take_lock; load_env; action_reset
 fi
+OLD_VER="$(installed_version)"; PREV_HEAD="$(installed_head "$OLD_VER")"; START_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)"; OLD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short=12 "$PREV_HEAD" 2>/dev/null || echo unknown)"; OLD_TAG="${IMAGE_TAG:-}"; OLD_REPO="${IMAGE_REPO:-kavcheck}"
 
 # stop_update КОД СООБЩЕНИЕ — завершить с ошибкой: вернуть прежнюю версию по этапу из метки, записать отчёт с причиной и советом
 stop_update() {
@@ -55,6 +55,11 @@ step "Целевой релиз"
 [ -n "$TARGET_TAG" ] || stop_update generic "Не указан целевой релиз"
 git -C "$REPO_ROOT" rev-parse -q --verify "refs/tags/$TARGET_TAG" >/dev/null || stop_update generic "Тег $TARGET_TAG не найден"
 NEW_VER="${TARGET_TAG#v}"
+if [ "${UPDATE_BY:-}" = auto-update ] && { ! release_tag "v$OLD_VER" || [ "$(printf '%s\n%s\n' "$NEW_VER" "$OLD_VER" | sort -V | tail -1)" = "$OLD_VER" ]; }; then
+  warn "Автообновление до $NEW_VER пропущено. Установленная версия: ${OLD_VER:-не определена}."
+  [ "$DRY_RUN" = 1 ] || history_append update skipped "$OLD_VER" "$NEW_VER" "сверка версии"
+  exit 0
+fi
 log "Целевой релиз: $TARGET_TAG"
 step "Проверки перед обновлением"
 if [ "$SKIP_PF" -eq 1 ]; then warn "Проверки пропущены (--skip-preflight)"; else

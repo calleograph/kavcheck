@@ -448,5 +448,41 @@ if scn "38. Локально изменённый файл помощника т
   t "локально изменённый файл сохранился" grep -qx '# Локальное изменение' "$W/scripts/lib/releases.sh"
   common_fail; fin; fi
 
+if scn "39. Автообновление сверяет версию под блокировкой"; then mk
+  for current in 0.2.0 0.3.0; do
+    echo "$current" > "$S/localver"
+    updx UPDATE_BY=auto-update -- --to v0.2.0; rc=$?
+    t "автообновление пропущено при установленной $current" [ "$rc" -eq 0 ]
+  done
+  t "контейнеры и схема не изменились" healthy_old
+  t "блокировка снята" unlocked
+  t "пропуск отражён в истории" grep -q '"result":"skipped"' "$D/updater/history.ndjson"
+  fin; fi
+
+if scn "40. Помощник проверяет релизы каждые 30 минут"; then mk
+  cat > "$SB/bin/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then
+  cat "${FAKE_STATE:?}/clock"
+else
+  exec /bin/date "$@"
+fi
+EOF
+  chmod +x "$SB/bin/date"
+  start="$(date +%s)"
+  clock_at() { printf '%s\n' "$1" > "$S/clock.tmp" && mv "$S/clock.tmp" "$S/clock"; }
+  checked_at() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checked_at"])' "$D/updater/remote.json"; }
+  clock_at "$start"
+  ( cd "$W" && PATH="$SB/bin:$PATH" FAKE_STATE="$S" exec setsid env -u UPDATER_CHECK_EVERY "$W/scripts/updater.sh" run --env "$W/.env" >"$SB/updater.log" 2>&1 ) & upid=$!
+  t "первая проверка выполняется при запуске" waitfor 15 '[ "$(checked_at)" = "$start" ]'
+  clock_at "$((start + 1799))"
+  sleep 4
+  t "до истечения 30 минут повторной проверки нет" [ "$(checked_at)" = "$start" ]
+  clock_at "$((start + 1800))"
+  t "по истечении 30 минут выполнена новая проверка" waitfor 15 '[ "$(checked_at)" = "$((start + 1800))" ]'
+  t "проверка релиза не меняет контейнеры и схему" healthy_old
+  kill -TERM -- "-$upid" 2>/dev/null; wait "$upid" 2>/dev/null
+  fin; fi
+
 printf '\nИтого: %s проверок пройдено, %s не пройдено\n' "$PASS" "$FAILS"
 [ "$FAILS" -eq 0 ]

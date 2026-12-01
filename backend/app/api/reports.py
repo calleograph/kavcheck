@@ -43,8 +43,9 @@ def job_out(j: ReportJob) -> dict:
 
 
 def _scoped_inventory_report(j: ReportJob) -> bool:
-    view = (j.params or {}).get("view")
-    return j.kind == "quick_inv" and (view == "overview" or view in REPORTS_WITH_DOCUMENT_SCOPE)
+    p = j.params or {}
+    return j.kind == "quick_inv" and (p.get("view") == "overview" or p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE
+                                     or p.get("owner_missing") or p.get("ksc_source_id"))
 
 
 def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory: Access | None = None) -> bool:
@@ -67,8 +68,12 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
                 if not saved or not saved <= set(inventory.scope_ids):
                     return False
                 # До исправления файл мог включать документы и инвентаризации из другой области.
-                if p.get("view") != "overview" and not p.get("_document_scope_checked"):
+                if p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE and not p.get("_document_scope_checked"):
                     return False
+        if (p.get("owner_missing") or p.get("ksc_source_id")) and not (su.is_admin or su.all_sources):
+            ids = p.get("owner_source_ids")
+            if ids is None or not set(ids) <= su.source_ids:
+                return False
         if p.get("view") in ("geography_rules", "geography_preview"):
             return su.is_admin
         if p.get("view") in ("geography", "geography_card") and not (su.is_admin or su.all_sources):
