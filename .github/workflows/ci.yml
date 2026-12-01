@@ -34,6 +34,16 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - name: Журнал заданий Pentest в браузере
+        run: |
+          ui_deps="$RUNNER_TEMP/kavcheck-ui"
+          npm install --prefix "$ui_deps" --no-save playwright@1.65.1
+          "$ui_deps/node_modules/.bin/playwright" install --with-deps chromium
+          (cd frontend && exec ./node_modules/.bin/vite preview --host 127.0.0.1 --port 44920 --strictPort) &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:44920/ >/dev/null
+          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/pentest-jobs.cjs
   scripts:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

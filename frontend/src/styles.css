@@ -1427,6 +1427,12 @@ tr.xrow:hover > td { background: var(--surface-2); }
 .pt-sum b { display: block; font-size: 18px; line-height: 1.25; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .pt-sum span { font-size: var(--fs-xs); color: var(--muted); }
 .pt-sum .bad b { color: var(--danger-text); }
+.pt-sum.pt-overview-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 0; }
+.pt-workbench { align-items: stretch; }
+@media (max-width: 640px) {
+  .pt-sum.pt-overview-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pt-workbench .pt-prog { min-width: 48px; }
+}
 .pt-prog { height: 6px; border-radius: 99px; background: var(--sunken); overflow: hidden; min-width: 90px; }
 .pt-prog i { display: block; height: 100%; background: var(--accent); transition: width var(--t-slow) var(--ease-out); }
 .pt-wiz { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }

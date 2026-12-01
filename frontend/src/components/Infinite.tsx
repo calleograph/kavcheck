@@ -19,7 +19,7 @@ export interface Infinite<T> {
   refreshing: boolean;
   /** первая порция ещё не пришла */
   initial: boolean;
-  loadMore: () => void; reload: () => void;
+  loadMore: () => void; reload: () => void; retry: () => void;
   /** для восстановления положения прокрутки и размеров строк */
   key: string; restoreY: number | null;
 }
@@ -43,6 +43,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   const currentKey = useRef(requestKey);
   currentKey.current = requestKey;
   const dataKey = useRef(hit ? requestKey : null);
+  const retryReset = useRef(false);
   const state = useRef({ items, total, loading });
   state.current = { items, total, loading };
   const fetcher = useRef(fetchPage);
@@ -54,6 +55,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   const load = useCallback((offset: number, reset: boolean): void => {
     if (!reset && inflight.current === offset) return;
     const id = ++req.current;
+    retryReset.current = false;
     inflight.current = reset ? null : offset;
     setLoading(true); setError(""); if (reset) setRefreshing(true);
     fetcher.current(offset, pageSize).then((r) => {
@@ -73,7 +75,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
       setExtra((old) => reset || !retainExtraOnAppend ? rest : { ...old, ...rest });
       dataKey.current = requestKey;
       setInitial(false);
-    }).catch((e) => { if (id === req.current && currentKey.current === requestKey) { setError((e as ApiError).message); setInitial(false); } })
+    }).catch((e) => { if (id === req.current && currentKey.current === requestKey) { retryReset.current = reset; setError((e as ApiError).message); setInitial(false); } })
       .finally(() => { if (id === req.current && currentKey.current === requestKey) { setLoading(false); setRefreshing(false); inflight.current = null; } });
   }, [pageSize, retainExtraOnAppend, snapshotKey, requestKey]);
 
@@ -110,10 +112,14 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
     if (dataKey.current === requestKey && !s.loading && s.items.length < s.total) load(s.items.length, false);
   }, [load, requestKey]);
   const reload = useCallback(() => { restoreY.current = null; load(0, true); }, [load]);
+  const retry = useCallback(() => {
+    if (retryReset.current) reload();
+    else loadMore();
+  }, [reload, loadMore]);
   const switching = loadedFor.current !== requestKey;
   return { items: switching ? [] : items, total: switching ? 0 : total, extra: switching ? null : extra,
     loading: switching || loading, refreshing, error: switching ? "" : error, done: !switching && !initial && items.length >= total,
-    initial: switching || initial, loadMore, reload, key, restoreY: switching ? null : restoreY.current };
+    initial: switching || initial, loadMore, reload, retry, key, restoreY: switching ? null : restoreY.current };
 }
 
 /** Строки таблицы с виртуализацией: в DOM только видимые строки; при подходе к концу — следующая порция.
@@ -232,7 +238,7 @@ export function ListFoot<T>({ list, scrollEl }: { list: Infinite<T>; scrollEl?: 
   return (
     <div className="list-foot" role="status" aria-live="polite">
       <div ref={sentinel} className="list-sentinel" aria-hidden />
-      {list.error ? <><span className="bad-text">Следующая порция не загружена: {list.error}</span><button type="button" className="btn mini" onClick={list.loadMore}>Повторить</button></>
+      {list.error ? <><span className="bad-text">Ошибка загрузки. {list.error}</span><button type="button" className="btn mini" onClick={list.retry}>Повторить</button></>
         : list.loading && list.items.length ? <><span className="dots" aria-hidden><i /><i /><i /></span>Загрузка… {num(list.items.length)} из {num(list.total)}</>
           : list.total ? <>{list.done ? (list.total > 50 ? `Это все записи: ${num(list.total)}` : `Всего: ${num(list.total)}`) : `Показано ${num(list.items.length)} из ${num(list.total)}`}
             {!list.done && <button type="button" className="link-btn" onClick={list.loadMore}>Загрузить ещё</button>}</> : null}
@@ -271,7 +277,7 @@ export function usePanel<T>(name: string): [T | null, (v: T | null) => void] {
 
 /** Уже загруженный массив в том же интерфейсе, что и бесконечный список: для виртуализации строк, пришедших одним ответом. */
 export const staticList = <T,>(key: string, items: T[]): Infinite<T> => ({ items, total: items.length, extra: null, loading: false, refreshing: false, error: "", done: true,
-  initial: false, loadMore: () => undefined, reload: () => undefined, key, restoreY: null });
+  initial: false, loadMore: () => undefined, reload: () => undefined, retry: () => undefined, key, restoreY: null });
 
 export function useStaticList<T>(key: string, items: T[]): Infinite<T> {
   return useMemo(() => staticList(key, items), [key, items]);

@@ -63,9 +63,10 @@ const FORMATS: [string, string][] = [["xlsx", "Excel (XLSX)"], ["csv", "CSV"], [
 const PREVIEW_SHOWN = 60;
 export const LEVELS: [string, string][] = [["critical", "Критические"], ["high", "Высокие"], ["medium", "Средние"], ["low", "Низкие"], ["info", "Информационные"]];
 const SEV_NAMES = LEVELS.map((l) => l[0]);
-/** Уровни по умолчанию: только критические; если отчёт открыт со страницы с фильтром критичности — уровни этого фильтра. */
+/** Начальный выбор из условий страницы. Если уровни не заданы, остаются критические. */
 export const defaultLevels = (base: Record<string, unknown>): string[] => {
-  const fromPage = String(base.severity ?? "").split(",").map((x) => x.trim()).filter((x) => SEV_NAMES.includes(x));
+  const selected = Array.isArray(base.levels) ? base.levels : String(base.severity ?? "").split(",");
+  const fromPage = selected.map((x) => String(x).trim()).filter((x) => SEV_NAMES.includes(x));
   return fromPage.length ? fromPage : ["critical"];
 };
 
