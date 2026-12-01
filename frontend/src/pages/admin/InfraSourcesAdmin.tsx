@@ -31,7 +31,7 @@ export default function InfraSourcesAdmin() {
   const up = async (f: File | undefined) => { if (!f || upFor === null) return; try { const r = await inv.infraUpload(upFor, f); show(`Загружено объектов: ${r.received}, новых карточек: ${r.created}`); void load(); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <div className="stack">
-      <div className="row wrap"><p className="muted small grow">Используйте учётные записи с правами только на чтение. Секреты хранятся в зашифрованном виде.</p>
+      <div className="row source-toolbar"><p className="muted small grow">Используйте учётные записи с правами только на чтение. Секреты хранятся в зашифрованном виде.</p>
         <ReportButton onClick={() => setReport(true)} title="Отчёт по синхронизации источников" />
         <button className="btn primary" disabled={!d} onClick={() => setForm({ kind: "zabbix", name: "", url: "", every_min: 60, verify_tls: true, enabled: true, options: {} })}><Icon name="plus" size={16} />Подключить источник</button></div>
       <input ref={file} type="file" accept=".json" hidden onChange={(e) => { void up(e.target.files?.[0]); e.target.value = ""; }} />

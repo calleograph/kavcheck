@@ -17,8 +17,8 @@ export default function LdapAdmin() {
   const [tab, setTab] = useState<Tab>("connections");
   return (
     <div className="stack">
-      <Tabs label="Разделы LDAPS" value={tab} onChange={setTab} items={[{ id: "connections", label: "Подключения" }, { id: "certs", label: "Сертификаты CA" },
-        { id: "check", label: "Проверка входа" }]} />
+      <div className="source-kind-tabs"><Tabs label="Разделы LDAPS" value={tab} onChange={setTab} items={[{ id: "connections", label: "Подключения" }, { id: "certs", label: "Сертификаты CA" },
+        { id: "check", label: "Проверка входа" }]} /></div>
       {tab === "connections" && <Connections onCheckLogin={() => setTab("check")} />}
       {tab === "certs" && <Certs />}
       {tab === "check" && <CheckLogin />}
@@ -37,13 +37,15 @@ function Connections({ onCheckLogin }: { onCheckLogin: () => void }) {
   const [test, setTest] = useState<LdapConn | null>(null);
   const [del, setDel] = useState<LdapConn | null>(null); const [delSecret, setDelSecret] = useState<LdapConn | null>(null);
   const [toast, show] = useToast();
-  const load = useCallback(() => api.admin.ldap.connections().then((r) => setItems(r.items)).catch(() => setItems([])), []);
+  const [loadError, setLoadError] = useState("");
+  const load = useCallback(() => api.admin.ldap.connections().then((r) => { setItems(r.items); setLoadError(""); }).catch((e) => setLoadError((e as ApiError).message)), []);
   useEffect(() => { void load(); }, [load]);
   return (
     <>
-      <div className="row"><p className="muted small grow">Каждое подключение — домен Active Directory по LDAPS. Пользователи входят по имени учётной записи без домена (например, ivan.petrov): оно ищется во всех включённых доменах; если имя есть в нескольких, на странице входа выбирается домен. Шифрование и проверка сертификата сервера обязательны.</p>
-        <button className="btn primary" onClick={() => setEdit({ ...EMPTY, is_primary: !items?.length })}><Icon name="plus" />Добавить подключение</button></div>
-      {!items ? <div className="card"><SkelRows rows={2} cols={4} /></div> : !items.length ? (
+      <div className="row source-toolbar"><p className="muted small grow">Добавьте подключение для каждого домена Active Directory. При совпадении логина в нескольких доменах пользователь выбирает домен при входе.</p>
+        <button className="btn primary" disabled={!items} onClick={() => setEdit({ ...EMPTY, is_primary: !items?.length })}><Icon name="plus" />Добавить подключение</button></div>
+      {loadError && <div className="alert error" role="alert"><div className="alert-body">Не удалось загрузить подключения. {loadError}</div><button className="btn mini" onClick={() => void load()}>Повторить</button></div>}
+      {!items ? !loadError && <div className="card"><SkelRows rows={2} cols={4} /></div> : !items.length ? (
         <div className="card"><Empty icon="key" title="Подключений нет" action={<button className="btn primary" onClick={() => setEdit({ ...EMPTY, is_primary: true })}><Icon name="plus" />Добавить подключение</button>}>
           Пока каталог не подключён, вход возможен только локальными учётными записями KAV Checker.</Empty></div>
       ) : items.map((c) => (
@@ -158,7 +160,7 @@ function Certs() {
   useEffect(() => { void load(); }, [load]);
   return (
     <>
-      <div className="row"><p className="muted small grow">Корневые (Root CA) и промежуточные (Intermediate CA) сертификаты, которыми выдан сертификат контроллера домена. Если сертификатов нет, используется системное хранилище. Закрытые ключи загружать нельзя.</p>
+      <div className="row source-toolbar"><p className="muted small grow">Корневые (Root CA) и промежуточные (Intermediate CA) сертификаты, которыми выдан сертификат контроллера домена. Если сертификатов нет, используется системное хранилище. Закрытые ключи загружать нельзя.</p>
         <button className="btn primary" onClick={() => setAdd(true)}><Icon name="upload" />Добавить сертификат</button></div>
       <div className="table-scroll">
         {!items ? <SkelRows rows={2} cols={4} /> : (
