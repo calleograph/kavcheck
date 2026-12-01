@@ -189,7 +189,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
                   {listProps.map((p) => <td key={p.code} className="hide-md small">{a.props_text[p.code] ?? ""}</td>)}
                   {ownerQueue && can("people") && <td><div className="row wrap tight">
                     <HostOwnerActions sid={a.ksc_source_id ?? undefined} hid={a.ksc_host_id ?? undefined}
-                      assetId={a.id} owner={a.owner} version={a.version} canAssign onAssigned={() => assigned(1)} />
+                      assetId={a.id} owner={a.owner} version={a.version} suggested={a.owner_candidate} canAssign onAssigned={() => assigned(1)} />
                     {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
                   </div></td>}
                 </tr>)} />

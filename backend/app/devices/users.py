@@ -14,7 +14,7 @@ import re
 import time
 from datetime import timedelta, timezone
 
-from sqlalchemy import delete, func, insert, select, tuple_, update
+from sqlalchemy import and_, delete, func, insert, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..ksc import queries as q
@@ -24,6 +24,7 @@ from ..search import matcher
 log = logging.getLogger("app.devices")
 PAGE = 10000
 VERIFIED_DAYS = 30
+VERIFIED_RETENTION_DAYS = 35  # Запас на сдвиг времени опросов и выходные при оценке полного 30-дневного периода.
 SYSTEM_RE = re.compile(r"^(system|local ?service|network ?service|localsystem|anonymous logon|defaultaccount|wdagutilityaccount|guest|dwm-\d+|umfd-\d+|font driver host.*|window manager.*|"
                        r"nt authority.*|nt service.*|root|daemon|bin|sys|nobody|gdm|sddm|lightdm|www-data|systemd-.*|messagebus|polkitd|sshd|avahi|colord|rtkit)$", re.I)
 
@@ -167,20 +168,26 @@ async def poll_source(sm: async_sessionmaker[AsyncSession], client, src: KscSour
 
 
 async def record_verified_observations(db: AsyncSession, source_id, now, res) -> None:
-    """Записывает один подтверждённый опрос в сутки вместе с публикацией состояния источника."""
+    """Записывает подтверждённые и неоднозначные наблюдения вместе с публикацией состояния источника."""
     day = now.date().isoformat()
     stamp = now.isoformat()
-    cutoff = (now - timedelta(days=VERIFIED_DAYS)).isoformat()
+    cutoff = (now - timedelta(days=VERIFIED_RETENTION_DAYS)).isoformat()
     U = DeviceUser
-    query = select(U.host_id, U.user_key, U.verified_observations).where(
-        U.source_id == source_id, U.last_session_at == now, U.kind == "user", U.identity_verified.is_(True),
-        func.coalesce(U.verified_observations["day"].as_string(), "") != day)
+    verified = and_(U.identity_verified.is_(True), func.coalesce(U.verified_observations["day"].as_string(), "") != day)
+    ambiguous = and_(U.identity_verified.is_(False), U.resolved.is_(True), U.domain != "локальная",
+                     func.coalesce(U.verified_observations["uncertain_at"].as_string(), "") < day)
+    query = select(U.host_id, U.user_key, U.verified_observations, U.identity_verified).where(
+        U.source_id == source_id, U.last_session_at == now, U.kind == "user", or_(verified, ambiguous))
     async for rows in (await db.stream(query.execution_options(yield_per=1000))).partitions(1000):
         updates = []
-        for host_id, user_key, data in rows:
-            stamps = [value for value in (data or {}).get("stamps", []) if cutoff <= value < stamp]
-            updates.append({"source_id": source_id, "host_id": host_id, "user_key": user_key,
-                            "verified_observations": {**(data or {}), "day": day, "stamps": [*stamps, stamp]}})
+        for host_id, user_key, data, exact in rows:
+            data = dict(data or {})
+            if exact:
+                stamps = [value for value in data.get("stamps", []) if cutoff <= value < stamp]
+                data.update(day=day, stamps=[*stamps, stamp])
+            else:
+                data["uncertain_at"] = stamp
+            updates.append({"source_id": source_id, "host_id": host_id, "user_key": user_key, "verified_observations": data})
         await db.execute(update(U), updates)
         if res is not None:
             await res.breathe("подтверждённые наблюдения пользователей")

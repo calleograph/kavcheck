@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import SessionUser, get_db, require_user
 from ..employee_protection import service as employee_protection
 from ..inventory import core as C
-from ..inventory import autofill
+from ..inventory import autofill, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
 from ..inventory.query import Filters, document_where, where_of
@@ -156,7 +156,12 @@ async def page(db: AsyncSession, ix: Ix, f: Filters, sort: str, desc: bool, offs
     col = SORT.get(sort, InvAsset.inv_no)
     rows = (await db.execute(select(InvAsset).where(*w).order_by(col.desc().nulls_last() if desc else col.asc().nulls_last(), InvAsset.id).offset(offset).limit(limit))).scalars().all()
     n = await C.names_for(db, list(rows))
-    return {"items": [C.asset_row(a, n) for a in rows], "total": total, "offset": offset, "limit": limit}
+    hints = await owner_hints(db, ix, rows)
+    return {"items": [{**C.asset_row(a, n), "owner_candidate": hints.get(a.id)} for a in rows], "total": total, "offset": offset, "limit": limit}
+
+
+async def owner_hints(db, ix, rows):
+    return await owners.public_candidates(db, rows, ix.su.can_use_source) if ix.acc.can("people") else {}
 
 
 @router.get("/assets")
@@ -256,11 +261,38 @@ async def card(aid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(g
     lics = (await db.execute(select(InvLicense, InvLicAssign).join(InvLicAssign, InvLicAssign.license_id == InvLicense.id).where(InvLicAssign.asset_id == a.id))).all()
     files = (await db.execute(select(InvFile.id, InvFile.name, InvFile.size, InvFile.at, InvFile.by).where(InvFile.owner == "asset", InvFile.owner_id == a.id).order_by(InvFile.at.desc()))).all()
     src = await db.get(KscSource, a.ksc_source_id) if a.ksc_source_id else None
-    return {**C.asset_row(a, n), "children": [C.asset_row(k, kn) for k in kids],
+    hints = await owner_hints(db, ix, [a])
+    return {**C.asset_row(a, n), "owner_candidate": hints.get(a.id), "children": [C.asset_row(k, kn) for k in kids],
             "docs": [doc_brief(d) for d in docs], "licenses": [{"id": lc.id, "name": lc.name, "assign_id": asg.id, "at": C._iso(asg.at), "by": asg.by} for lc, asg in lics],
             "files": [{"id": i, "name": nm, "size": sz, "at": C._iso(at), "by": by} for i, nm, sz, at, by in files],
             "ksc_source": src.name if src else "", "ksc_source_ok": bool(src and ix.su.can_use_source(src.id)),
             "can": {p: ix.acc.can(p) for p in ("edit", "location", "people", "docs", "repair", "writeoff", "create")}}
+
+
+class OwnerCandidateBody(BaseModel, extra="forbid"):
+    version: int = Field(ge=1)
+    login: str = Field(min_length=1, max_length=400)
+
+
+@router.post("/assets/{aid}/owner-candidate")
+async def set_owner_candidate(aid: int, body: OwnerCandidateBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    ix.acc.need("people")
+    asset = await get_asset(db, ix, aid, lock=True)
+    if asset.ksc_source_id and not ix.su.can_use_source(asset.ksc_source_id):
+        raise HTTPException(403, "Нет доступа к источнику KSC")
+    row = (await owners.candidate_rows(db, [asset])).get(aid)
+    if body.version != asset.version or not row or body.login != row.data["login"]:
+        raise HTTPException(409, "Предложение изменилось. Обновите карточку.")
+    try:
+        person = await owners.apply(db, asset, row.data, ix.acc, ix.su.display_name, actor_id=ix.su.user_id, manual=True)
+    except C.Invalid as exc:
+        raise bad(exc) from None
+    if person is None:
+        raise HTTPException(409, "В справочнике учёта есть неоднозначная или отключённая запись сотрудника")
+    await db.delete(row)
+    await employee_protection.request_refresh(db)
+    await db.commit()
+    return {"owner_id": person.id, "owner": person.name, "version": asset.version}
 
 
 def doc_brief(d: InvDoc) -> dict:
@@ -498,7 +530,9 @@ async def by_host(source: uuid.UUID, host: int, ix: Ix = Depends(inv_ctx), db: A
         if (af := ix.acc.asset_filter()) is not None and not (await db.execute(select(InvAsset.id).where(InvAsset.id == a.id, af))).first():
             return {"asset": None, "hidden": True, "candidates": [], "can_link": False, "can_create": False}
         n = await C.names_for(db, [a])
-        return {"asset": C.asset_row(a, n), "candidates": [], "can_link": can_link, "can_create": False, "can_people": ix.acc.can("people")}
+        hints = await owner_hints(db, ix, [a])
+        return {"asset": {**C.asset_row(a, n), "owner_candidate": hints.get(a.id)}, "candidates": [], "can_link": can_link,
+                "can_create": False, "can_people": ix.acc.can("people")}
     h = await zc_host(db, source, host)
     cands = []
     if h is not None and h.name:

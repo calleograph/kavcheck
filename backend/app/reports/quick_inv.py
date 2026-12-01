@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from ..inventory import core as C
 from ..inventory import geography as G
 from ..inventory import model as M
+from ..inventory.owners import public_candidates
 from ..inventory.overview import read_overview
 from ..inventory.query import Filters, document_where, license_assignments, license_state, license_where, where_of
 from ..ksc.driver import KscError
@@ -180,6 +181,16 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             else:
                 cols = [*BASE_COLS, col("owner", "Владелец"), col("mol", "МОЛ"), col("dept", "Подразделение"), col("acc_no", "Бух. номер"), col("purchase_date", "Приобретено", "date"),
                         col("warranty_until", "Гарантия до", "date"), col("cost", "Стоимость, ₽", MONEY), *pcols, col("note", "Примечание")]
+            if p.get("owner_missing") and p.get("_owner_candidates") and view in ("registry", "computers"):
+                cols += [col("candidate", "Кандидат в владельцы"), col("owner_basis", "Основание"),
+                         col("owner_days", "Дней наблюдений", "num"), col("owner_span", "Период наблюдений, дн.", "num")]
+                for start in range(0, len(rows), 500):
+                    hints = await public_candidates(db, rows[start:start + 500],
+                                                    lambda sid: ksc_source_ids is None or str(sid) in ksc_source_ids)
+                    for asset, row in zip(rows[start:start + 500], data[start:start + 500]):
+                        if hint := hints.get(asset.id):
+                            row.update(candidate=hint["name"], owner_basis=hint["basis"],
+                                       owner_days=hint["days"], owner_span=hint["span_days"])
             tables.append({"id": "rows", "title": TITLE[view], "columns": cols, "rows": data, "note": "Одна строка — учётная единица."})
             by_type = Counter(r["type"] for r in data)
             by_loc = Counter(r["location"].split(" · ")[0] or "Не указано" for r in data)

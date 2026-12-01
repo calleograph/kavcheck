@@ -21,6 +21,7 @@ from ..devices.users import qualified_address
 from ..employee_protection import service as protection
 from ..inventory import core as C
 from ..inventory import model as M
+from ..inventory import owners
 from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
 from ..search import column_like
 from .ad import _run as read_ad, ad_user
@@ -339,10 +340,6 @@ def person_out(p: InvPerson, counts: dict | None = None) -> dict:
             "counts": counts or {}}
 
 
-def person_search(p: InvPerson) -> str:
-    return " ".join(x for x in (p.name, p.login, p.email, p.dept, p.title) if x).casefold()[:1300]
-
-
 class OwnerSession(BaseModel, extra="forbid"):
     login: str = Field(min_length=1, max_length=256)
     domain: str = Field(min_length=1, max_length=256)
@@ -442,21 +439,15 @@ async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depend
 
     await xact_lock(db, "inventory:ad-owner")
     email = qualified_address(account["mail"])
-    terms = [InvPerson.ext_key == key]
-    if account["login"]:
-        terms.append(func.lower(InvPerson.login) == account["login"])
-    if email:
-        terms.append(func.lower(InvPerson.email) == email)
-    people = (await db.execute(select(InvPerson).where(or_(*terms)).limit(2))).scalars().all()
-    person = people[0] if len(people) == 1 else None
-    if len(people) > 1 or (person and (not person.active or (person.source == "ad" and person.ext_key != key))):
+    person, conflict = await owners.find_person(db, key, account["login"], email)
+    if conflict:
         raise HTTPException(status_code=409, detail="В учёте есть неоднозначная или отключённая запись сотрудника")
     if asset.owner_id and (person is None or person.id != asset.owner_id) and (not body.replace or body.version is None):
         raise HTTPException(status_code=409, detail="Владелец уже назначен. Подтвердите его замену в актуальной карточке.")
     if person is None:
         person = InvPerson(name=(account["name"] or account["login"] or account["cn"])[:300], login=account["login"][:256],
                            email=email[:320], dept=account["department"][:300], title=account["title"][:300], source="ad", ext_key=key)
-        person.search = person_search(person)
+        person.search = C.person_search(person)
         db.add(person)
         await db.flush()
     try:
@@ -534,7 +525,7 @@ async def add_person(body: PersonBody, ix: Ix = Depends(inv_ctx), db: AsyncSessi
             raise HTTPException(status_code=409, detail="Сотрудник с такой почтой уже есть")
         p = InvPerson(name=body.name.strip(), login=body.login.strip(), email=body.email.strip(), dept=body.dept.strip(), title=body.title.strip(), phone=body.phone.strip(), note=body.note,
                       active=body.active, source="manual")
-    p.search = person_search(p)
+    p.search = C.person_search(p)
     db.add(p)
     await db.flush()
     audit(db, ix, "person.add", p.name[:120], {"id": p.id, "source": p.source})
@@ -552,7 +543,7 @@ async def edit_person(pid: int, body: PersonBody, ix: Ix = Depends(inv_ctx), db:
         raise HTTPException(status_code=422, detail="Укажите ФИО")
     p.name, p.login, p.email, p.dept, p.title, p.phone, p.note, p.active = (body.name.strip(), body.login.strip(), body.email.strip(), body.dept.strip(), body.title.strip(),
                                                                             body.phone.strip(), body.note, body.active)
-    p.search = person_search(p)
+    p.search = C.person_search(p)
     audit(db, ix, "person.edit", p.name[:120], {"id": pid, "active": p.active})
     await db.commit()
     return person_out(p)
@@ -613,7 +604,7 @@ async def import_hier(request: Request, ix: Ix = Depends(inv_ctx), db: AsyncSess
         elif p.source in ("hier", "bi") and (p.title != (title or "")[:300] or p.dept != (dept or "")[:300]):
             p.title, p.dept = (title or "")[:300], (dept or "")[:300]
             updated += 1
-        p.search = person_search(p)
+        p.search = C.person_search(p)
     audit(db, ix, "person.import_hier", "адресная книга", {"added": added, "updated": updated})
     await db.commit()
     return {"added": added, "updated": updated}

@@ -321,6 +321,10 @@ button.sp-seg { cursor: pointer; }
 .btn.ghost.danger { --b-fg: var(--danger-text); color: var(--danger-text); }
 .btn.ghost.danger:hover:not(:disabled) { --b-bg: var(--danger-bg); }
 .btn.mini { min-height: 26px; padding: 2px 8px; font-size: var(--fs-sm); border-radius: var(--radius-sm); gap: 5px; }
+.owner-actions { display: grid; justify-items: start; gap: 6px; min-width: 0; max-width: 100%; }
+.kv dd .owner-actions { margin-top: 10px; }
+.owner-suggestion { max-inline-size: min(100%, 36ch); }
+.owner-candidate.btn { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .btn.icon { padding: 0; width: 32px; } .btn.mini.icon { width: 26px; }
 .btn.lg { min-height: 42px; padding: 9px 18px; font-size: 15px; }
 .btn[aria-busy="true"] { color: transparent !important; pointer-events: none; }

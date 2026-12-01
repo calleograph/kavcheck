@@ -588,6 +588,10 @@ def kind_of(changes: list[dict]) -> str:
     return "update"
 
 
+def person_search(p: InvPerson) -> str:
+    return " ".join(x for x in (p.name, p.login, p.email, p.dept, p.title) if x).casefold()[:1300]
+
+
 async def record(db: AsyncSession, a: InvAsset, kind: str, changes: list[dict], by: str, *, comment: str = "", basis: str = "", doc_id: int | None = None, title: str = "",
                  at: datetime | None = None, names: Names | None = None) -> InvHistory:
     """Событие истории с состоянием после него; обновляет строку поиска и отметку изменения карточки. `names` — общий кэш имён на пакет карточек."""

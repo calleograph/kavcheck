@@ -34,6 +34,7 @@ from .adaudit.service import AdAuditService
 from .inventory.geo_service import loop as geo_loop
 from .inventory.geo_updater import loop as geoip_loop
 from .inventory.autofill import loop as inventory_autofill_loop
+from .inventory.owners import loop as inventory_owners_loop
 from .employee_protection.service import loop as employee_protection_loop
 from .inventory.service import InvService
 from .services.ldap_store import LdapStore
@@ -110,6 +111,7 @@ async def main() -> None:
              asyncio.create_task(detections_loop(sm, sources, journal), name="detections"),
              asyncio.create_task(employee_protection_loop(sm, svc, journal), name="employee-protection"),
              asyncio.create_task(inventory_autofill_loop(sm, svc, journal), name="inventory-autofill"),
+             asyncio.create_task(inventory_owners_loop(sm, journal), name="inventory-owners"),
              asyncio.create_task(jh.flush_loop(sm), name="journal-flush"), asyncio.create_task(JOBS.beat_loop(), name="job-leases"), asyncio.create_task(heartbeat_loop(sm, "worker", pulse), name="heartbeat")]
     log.info("Воркер отчётов и каталога запущен", extra={"version": settings.app_version})
     await stop.wait()

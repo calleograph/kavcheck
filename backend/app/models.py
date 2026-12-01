@@ -1962,6 +1962,15 @@ class InvGeoRule(Base):
     data: Mapped[dict] = mapped_column(JSONType, nullable=False)
 
 
+class InvOwnerCandidate(Base):
+    """Подготовленное предложение для конкретной версии карточки без владельца."""
+    __tablename__ = "inv_owner_candidates"
+    asset_id: Mapped[int] = mapped_column(ForeignKey("inv_assets.id", ondelete="CASCADE"), primary_key=True)
+    asset_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    data: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+
 class InvHistory(Base):
     """Событие жизненного цикла учётной единицы: что изменилось (changes: поле, было, стало), состояние после события (state — для просмотра «на дату»), основание, документ."""
     __tablename__ = "inv_history"

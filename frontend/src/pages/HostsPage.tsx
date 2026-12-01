@@ -177,7 +177,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
       : <span className="muted">{peopleErr ? "нет данных" : "…"}</span>}
       {asset && <HostOwnerActions key={asset.id} assetId={asset.id} sid={ctx.current.id} hid={h.host_id}
         current={asset.ksc_link === "confirmed" && people?.source_id === ctx.current.id && people.host_id === h.host_id ? people.current : undefined} owner={asset.owner} version={asset.version}
-        canAssign={Boolean(inventory.d?.can_people)} onAssigned={inventory.reload} />}</>],
+        suggested={asset.owner_candidate} canAssign={Boolean(inventory.d?.can_people)} onAssigned={inventory.reload} />}</>],
     ["Группа администрирования", h.group || "—"], ["Подключение к KSC", fmt(h.last_connected)], ["Последняя видимость", fmt(h.last_visible)], ["Обновление антивирусных баз", fmt(h.last_av_update)],
     ["Полная проверка", fmt(h.last_full_scan)], ["Постоянная защита", h.rtp_state_label || "—"], ["Идентификатор в KSC", <span className="mono">{h.host_id}</span>]];
   const st = h.ksc_status;

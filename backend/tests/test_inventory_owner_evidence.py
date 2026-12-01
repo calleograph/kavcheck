@@ -1,0 +1,166 @@
+"""Подтверждённый пользователь за 30 дней и решения администратора из рабочих мест."""
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from app.devices.users import record_verified_observations
+from app.inventory.owner_evidence import session_candidates, workplace_candidates
+from app.models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, EmployeeWorkplaceDecision, InvAsset,
+                        KscSource, LdapConnection, ZcHost, ZcSource)
+
+NOW = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+POLL = NOW - timedelta(hours=2)
+DOMAIN = "example.local"
+DN = "DC=example,DC=local"
+FULL_MONTH = [0, 3, 5, 11, 16, 20, 27, 30]
+
+
+async def directory(db):
+    run = AdAuditRun(started_at=NOW - timedelta(days=2), finished_at=NOW - timedelta(days=1), status="ok")
+    db.add_all([run, LdapConnection(name="Example directory", host=DOMAIN, base_dn=DN, domain_dns=DOMAIN, netbios="EXAMPLE")])
+    await db.flush()
+    accounts = [
+        AdAuditAccount(run_id=run.id, guid=str(uuid4()), name="Alpha Example", login="alpha", upn=f"alpha@{DOMAIN}",
+                       mail=f"staff-alpha@{DOMAIN}", department="Engineering", dn=f"CN=Alpha,{DN}"),
+        AdAuditAccount(run_id=run.id, guid=str(uuid4()), name="Bravo Example", login="bravo", dn=f"CN=Bravo,{DN}"),
+        AdAuditAccount(run_id=run.id, guid=str(uuid4()), name="Example Admin", login="example-admin", dn=f"CN=Admin,{DN}",
+                       privileged=["Domain Admins"]),
+    ]
+    db.add_all(accounts)
+    await db.flush()
+    return run, accounts
+
+
+async def source(db, number=1, *, hostname="pc-example", cls="workstation"):
+    sid = uuid4()
+    db.add(KscSource(id=sid, name=f"Example source {number}", host=DOMAIN, database="example", username="exampleReader"))
+    await db.flush()
+    asset = InvAsset(inv_no=f"EXAMPLE-{number}", name=hostname, hostname=hostname, cls=cls, st_cls="use",
+                     ksc_source_id=sid, ksc_host_id=21, ksc_link="confirmed")
+    state = DevicesState(source_id=sid, first_poll_at=POLL - timedelta(days=50), polled_at=POLL)
+    db.add_all([asset, state, ZcSource(source_id=sid, gen=2, built_at=POLL),
+                ZcHost(source_id=sid, host_id=21, gen=2, name=hostname, os="Windows 11", active=True)])
+    await db.flush()
+    return sid, asset, state
+
+
+def observation(sid, login, days, *, domain="EXAMPLE", kind="user", verified=True, resolved=True):
+    stamps = [POLL - timedelta(days=n) for n in days]
+    return DeviceUser(source_id=sid, host_id=21, user_key=login, login=login, domain=domain, kind=kind, resolved=resolved,
+                      last_seen_at=max(stamps), last_session_at=max(stamps), identity_verified=verified,
+                      verified_observations={"stamps": [t.isoformat() for t in stamps]} if verified else None)
+
+
+async def test_exclusive_month_excludes_transitive_admin_local_service_and_other_ksc_source(app):
+    async with app.state.session_maker() as db:
+        _, (alpha, *_others) = await directory(db)
+        sid, asset, _ = await source(db)
+        another, _asset, _ = await source(db, 2)
+        db.add_all([observation(sid, "alpha", FULL_MONTH), observation(sid, "example-admin", [0, 10]),
+                    observation(sid, "local-example", [0], domain="локальная", verified=False),
+                    observation(sid, "svc-example", [0], kind="service"), observation(another, "bravo", FULL_MONTH)])
+        await db.flush()
+        found = (await session_candidates(db, sid, [asset], NOW))[asset.id]
+        assert found.guid == alpha.guid
+        assert found.full_name == "Alpha Example" and found.login == f"alpha@{DOMAIN}"
+        assert found.department == "Engineering" and found.email == f"staff-alpha@{DOMAIN}"
+        assert found.automatic and found.observed_days == 8 and found.span_days == 30
+
+
+async def test_dominant_candidate_needs_a_full_exclusive_and_current_history(app):
+    async with app.state.session_maker() as db:
+        run, (alpha, *_others) = await directory(db)
+        sid, asset, state = await source(db)
+        best = observation(sid, "alpha", FULL_MONTH)
+        second = observation(sid, "bravo", [14])
+        db.add_all([best, second])
+        await db.flush()
+
+        async def candidate():
+            return (await session_candidates(db, sid, [asset], NOW))[asset.id]
+
+        for conflict in (second, observation(sid, "unknown", [4], verified=False, resolved=False),
+                         observation(sid, "bravo", [4], domain="", verified=False)):
+            db.add(conflict)
+            await db.flush()
+            result = await candidate()
+            assert result.guid == alpha.guid and result.span_days == 30 and not result.automatic
+            await db.delete(conflict)
+            await db.flush()
+
+        best.verified_observations = observation(sid, "alpha", [0, 5, 10, 15, 20]).verified_observations
+        await db.flush()
+        assert (await candidate()).span_days == 20 and not (await candidate()).automatic
+        best.verified_observations = observation(sid, "alpha", [0, 2, 20, 30]).verified_observations
+        await db.flush()
+        assert not (await candidate()).automatic
+        best.verified_observations = observation(sid, "alpha", FULL_MONTH).verified_observations
+        state.error = "Temporary example error"
+        await db.flush()
+        assert not (await candidate()).automatic
+        state.error = None
+        run.notes = ["Группа «Administrators» не прочитана: ошибка примера"]
+        await db.flush()
+        assert not (await candidate()).automatic
+        run.notes = []
+        run.domain = f"Example directory (OU=Staff,{DN})"
+        await db.flush()
+        assert not (await candidate()).automatic
+
+
+async def test_unqualified_inactive_and_conflicting_aliases_are_never_suggestions(app):
+    async with app.state.session_maker() as db:
+        run, (alpha, bravo, _administrator) = await directory(db)
+        sid, asset, _ = await source(db)
+        active = observation(sid, "alpha", FULL_MONTH, domain="", verified=False)
+        inactive = observation(sid, "bravo", FULL_MONTH)
+        bravo.enabled = False
+        db.add_all([active, inactive])
+        await db.flush()
+        assert await session_candidates(db, sid, [asset], NOW) == {}
+        active.domain = "EXAMPLE"
+        active.identity_verified = True
+        active.verified_observations = {"upn": alpha.upn}
+        db.add(AdAuditAccount(run_id=run.id, guid=str(uuid4()), name="Other Example", login="alpha", dn=f"CN=Other,{DN}"))
+        await db.flush()
+        assert await session_candidates(db, sid, [asset], NOW) == {}
+
+
+async def test_completed_ambiguous_poll_blocks_assignment_after_identity_recovers(app):
+    async with app.state.session_maker() as db:
+        await directory(db)
+        sid, asset, _ = await source(db)
+        account = observation(sid, "alpha", FULL_MONTH)
+        db.add(account)
+        uncertain = POLL - timedelta(days=1)
+        account.last_session_at = account.last_seen_at = uncertain
+        account.identity_verified = False
+        await db.flush()
+        await record_verified_observations(db, sid, uncertain, None)
+        await db.refresh(account)
+        assert account.verified_observations["uncertain_at"] == uncertain.isoformat()
+        account.last_session_at = account.last_seen_at = POLL
+        account.identity_verified = True
+        await db.flush()
+        result = (await session_candidates(db, sid, [asset], NOW))[asset.id]
+        assert result.span_days == 30 and not result.automatic
+
+
+async def test_workplace_decisions_resolve_current_account_and_report_conflicts(app):
+    async with app.state.session_maker() as db:
+        _, (alpha, bravo, _admin) = await directory(db)
+        sid, asset, _ = await source(db)
+        before = EmployeeWorkplaceDecision(person_id=alpha.guid, device_id=f"inv:{asset.id}", decision="rejected", decided_at=POLL)
+        after = EmployeeWorkplaceDecision(person_id=alpha.guid, device_id=f"ksc:{sid}:21", decision="confirmed", decided_at=NOW)
+        other = EmployeeWorkplaceDecision(person_id=bravo.guid, device_id=f"ksc:{sid}:21", decision="confirmed", decided_at=NOW)
+        db.add_all([before, after, other])
+        await db.flush()
+        assert await workplace_candidates(db, sid, [asset], NOW) == ({}, {asset.id}, {})
+        other.decision = "rejected"
+        await db.flush()
+        found, conflicts, rejected = await workplace_candidates(db, sid, [asset], NOW)
+        assert found[asset.id].guid == alpha.guid and not found[asset.id].automatic
+        assert not conflicts and rejected == {asset.id: {bravo.guid}}
+        after.decision = "assigned"
+        await db.flush()
+        found, _, _ = await workplace_candidates(db, sid, [asset], NOW)
+        assert found[asset.id].automatic

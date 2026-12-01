@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, type AdUserRow, type ApiError, type DevUser } from "../api";
-import { inv } from "../pages/inventory/invApi";
+import { inv, type OwnerCandidate } from "../pages/inventory/invApi";
+import { plural } from "../util";
 import { Modal } from "./Dialogs";
 import { who } from "./HostPeople";
 import { Icon } from "./Icons";
@@ -14,18 +15,21 @@ type Props = {
   hid?: number;
   current?: DevUser[];
   owner?: string;
-  version?: number;
+  version: number;
+  suggested?: OwnerCandidate | null;
   canAssign: boolean;
   onAssigned?: () => void;
 };
 
-export default function HostOwnerActions({ sid, hid, assetId, current, owner, version, canAssign, onAssigned }: Props) {
+export default function HostOwnerActions({ sid, hid, assetId, current, owner, version, suggested, canAssign, onAssigned }: Props) {
   const [dialog, setDialog] = useState<"ad" | "session" | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [toast, show] = useToast();
+  const reasonId = useId();
   if (!canAssign) return null;
+  const proposal = owner ? null : suggested;
   const sessions = sid && hid != null ? (current ?? []).filter((u) => u.now && u.kind === "user" && u.resolved && u.identity_verified && u.domain && u.login) : [];
   const sessionChoice = (u: DevUser): Choice => ({ candidate: { session: { login: u.login, domain: u.domain } }, label: who(u) });
   const open = (value: "ad" | "session", selected: Choice | null = null) => {
@@ -33,11 +37,11 @@ export default function HostOwnerActions({ sid, hid, assetId, current, owner, ve
     setError("");
     setDialog(value);
   };
-  const save = async (item: Choice) => {
+  const save = async (request: () => ReturnType<typeof inv.setOwner>) => {
     setBusy(true);
     setError("");
     try {
-      const result = await inv.setOwner(assetId, { ...item.candidate, version, replace: Boolean(owner) });
+      const result = await request();
       setDialog(null);
       show(`Владелец назначен · ${result.owner}`);
       onAssigned?.();
@@ -47,23 +51,36 @@ export default function HostOwnerActions({ sid, hid, assetId, current, owner, ve
       setBusy(false);
     }
   };
+  const saveChoice = (item: Choice) => save(() => inv.setOwner(assetId, { ...item.candidate, version, replace: Boolean(owner) }));
   const fromSession = () => {
     const only = sessions.length === 1 ? sessionChoice(sessions[0]) : null;
-    if (only && !owner) void save(only);
+    if (only && !owner && !proposal) void saveChoice(only);
     else open("session", only);
   };
   return <>
-    <div className="row mt-sm">
-      {!!sessions.length && <button className="btn mini" type="button" disabled={busy} onClick={fromSession}>
-        <Icon name="check" size={14} />{sessions.length > 1 ? "Выбрать из сеансов" : owner ? "Заменить владельца" : "Назначить владельцем"}
-      </button>}
-      <button className="btn mini" type="button" disabled={busy} onClick={() => open("ad")}><Icon name="search" size={14} />Найти в AD</button>
+    <div className="owner-actions">
+      {proposal && <div className="owner-suggestion">
+        <button className="btn mini primary owner-candidate" type="button" disabled={busy} aria-describedby={reasonId}
+          onClick={() => void save(() => inv.setOwnerCandidate(assetId, { login: proposal.login, version }))}>
+          <Icon name="check" size={14} /><span>Назначить: {proposal.name || proposal.login}</span>
+        </button>
+        <span className="sub" id={reasonId}>{proposal.basis}{proposal.days > 0 && <>
+          {" · "}{proposal.days} {plural(proposal.days, "день", "дня", "дней")} наблюдений
+          {proposal.span_days > 0 && ` за ${proposal.span_days} ${plural(proposal.span_days, "день", "дня", "дней")}`}
+        </>}</span>
+      </div>}
+      <div className="row">
+        {!!sessions.length && <button className="btn mini" type="button" disabled={busy} onClick={fromSession}>
+          <Icon name="check" size={14} />{owner ? "Заменить владельца" : sessions.length > 1 || proposal ? "Выбрать из сеансов" : "Назначить владельцем"}
+        </button>}
+        <button className="btn mini" type="button" disabled={busy} onClick={() => open("ad")}><Icon name="search" size={14} />Найти в AD</button>
+      </div>
     </div>
     {!dialog && error && <p className="field-err" role="alert">{error}</p>}
     {dialog && <Modal title={dialog === "ad" ? "Найти владельца в AD" : "Назначить владельца из сеанса"}
       onClose={() => { if (!busy) { setDialog(null); setError(""); } }}
       footer={<button className="btn primary" type="button" disabled={!choice || busy} aria-busy={busy}
-        onClick={() => { if (choice) void save(choice); }}>{owner ? "Заменить владельца" : "Назначить владельца"}</button>}>
+        onClick={() => { if (choice) void saveChoice(choice); }}>{owner ? "Заменить владельца" : "Назначить владельца"}</button>}>
       {owner && <p className="muted small">Текущий владелец · {owner}</p>}
       {dialog === "ad" ? <DirectoryPicker selected={choice} onSelect={setChoice} disabled={busy} /> : (
         <fieldset className="qr-fields" aria-label="Доменный сеанс">

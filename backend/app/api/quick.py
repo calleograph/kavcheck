@@ -459,6 +459,8 @@ async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: d
     params["scope_ids"] = list(acc.scope_ids)
     if (params["owner_missing"] or params["ksc_source_id"]) and acc.ksc_source_ids is not None:
         params["owner_source_ids"] = sorted(acc.ksc_source_ids)
+    if params["owner_missing"] and acc.can("people"):
+        params["_owner_candidates"] = True
     if params["view"] in REPORTS_WITH_DOCUMENT_SCOPE:
         params["_document_scope_checked"] = True
     if acc.scopes and (params["view"] == "overview" or params["view"] in REPORTS_WITH_DOCUMENT_SCOPE):

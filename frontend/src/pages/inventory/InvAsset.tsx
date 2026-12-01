@@ -132,7 +132,7 @@ function AssetOwnerSession({ a, onAssigned }: { a: AssetCard; onAssigned: () => 
   return <>
     {current?.length ? current.map((u, i) => <span className="block" key={i}><UserChip u={u} /></span>) : <span className="muted">{note}</span>}
     {a.can.people && (!a.ksc_source_id || a.ksc_source_ok) && <HostOwnerActions sid={sid} hid={hid} assetId={a.id}
-      current={current} canAssign owner={a.owner} version={a.version} onAssigned={onAssigned} />}
+      current={current} canAssign owner={a.owner} version={a.version} suggested={a.owner_candidate} onAssigned={onAssigned} />}
   </>;
 }
 

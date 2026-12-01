@@ -63,6 +63,8 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         if not su.is_admin and _scoped_inventory_report(j):
             if inventory is None or not inventory.can("view"):
                 return False
+            if p.get("_owner_candidates") and not inventory.can("people"):
+                return False
             if inventory.scopes:
                 saved = set(p.get("scope_ids") or [])
                 if not saved or not saved <= set(inventory.scope_ids):

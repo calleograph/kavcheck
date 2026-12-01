@@ -12,12 +12,13 @@ export interface Meta {
   settings: { inv_prefix: string; inv_digits: number; warranty_days: number; license_days: number; transit_days: number; repair_days: number; stale_days: number; label_code: string; label_sheet: string };
 }
 export type Role = "user" | "owner" | "resp" | "mol" | "it";
+export interface OwnerCandidate { name: string; login: string; basis: string; days: number; span_days: number; automatic: boolean }
 export interface Asset {
   id: number; uid: string; inv_no: string; acc_no: string; serial: string; name: string; hostname: string; label: string; type_id: number | null; type: string; cls: string; cls_ru: string;
   ownership: "corporate" | "personal" | null; ownership_ru: string;
   model_id: number | null; model: string; manufacturer_id: number | null; manufacturer: string; status_id: number | null; status: string; st_cls: string; st_ru: string;
   location_id: number | null; location: string; loc_detail: string; user_id: number | null; owner_id: number | null; resp_id: number | null; mol_id: number | null; it_id: number | null;
-  user: string; owner: string; resp: string; mol: string; it: string; dept_id: number | null; dept: string; branch_id: number | null; branch: string; zone_id: string | null; zone: string; tags: string[];
+  user: string; owner: string; owner_candidate?: OwnerCandidate | null; resp: string; mol: string; it: string; dept_id: number | null; dept: string; branch_id: number | null; branch: string; zone_id: string | null; zone: string; tags: string[];
   purchase_date: string | null; received_date: string | null; commissioned_date: string | null; warranty_until: string | null; cost: number | null; cost_text: string; supplier_id: number | null; supplier: string;
   purchase_doc: string; parent_id: number | null; parent: string; rel: string; rel_ru: string; props: Record<string, unknown>; props_text: Record<string, string>; note: string;
   ksc_source_id: string | null; ksc_host_id: number | null; ksc_link: "" | "confirmed" | "auto" | "lost"; ksc_name: string; ext_ids: Record<string, unknown>; no_count: boolean; purpose: string; service: string; rack_unit: number | null; rack_units: number | null; in_transit: boolean; transit_doc_id: number | null;
@@ -128,6 +129,8 @@ export const inv = {
   update: (id: number, data: Record<string, unknown>, version: number, comment = "", basis = "") => call<AssetCard>("PUT", `/inv/assets/${id}`, { data, version, comment, basis }),
   setOwner: (id: number, body: { ad_ref?: string; session?: { login: string; domain: string }; version?: number; replace?: boolean }) =>
     call<{ owner_id: number; owner: string; version: number }>("POST", `/inv/assets/${id}/owner`, body),
+  setOwnerCandidate: (id: number, body: { login: string; version: number }) =>
+    call<{ owner_id: number; owner: string; version: number }>("POST", `/inv/assets/${id}/owner-candidate`, body),
   bulk: (selection: number[] | BulkSelection, data: Record<string, unknown>, comment: string, dry_run = false, options?: { only_empty: boolean; preview_token?: string; owner_from_user?: boolean }) =>
     call<BulkResult>("POST", "/inv/assets/bulk", { ...(Array.isArray(selection) ? { ids: selection } : selection), data, comment, dry_run, ...options }),
   history: (id: number) => req<{ items: Hist[] }>("GET", `/inv/assets/${id}/history`),
