@@ -35,10 +35,16 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
   const [applied, setApplied] = useState({ q, group, os });
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, group, os }), 350); return () => window.clearTimeout(t); }, [q, group, os]);
   const threshold = days === "custom" ? (Number(customDays) || undefined) : days ? Number(days) : undefined;
-  const list = useInfinite<Host>(`hosts:${ctx.current?.id}`, [applied, activity, threshold, sort, desc, zone],
-    (offset, limit) => api.hosts.list({ ...applied, activity, days: threshold, sort, desc, zone, offset, limit }) as unknown as Promise<Chunk<Host>>);
-  const extra = list.extra as { hidden?: number; activity_days?: number; fetched_at?: string } | null;
-  const sel = useRowSel<number>(); const [report, setReport] = useState(false);
+  const scope = ctx.all ? "all" : ctx.current?.id;
+  const list = useInfinite<Host>(`hosts:${scope}`, [applied, activity, threshold, sort, desc, zone],
+    (offset, limit) => api.hosts.list({ ...applied, activity, days: threshold, sort, desc, zone, offset, limit }, scope) as unknown as Promise<Chunk<Host>>, 100, { snapshotKey: "snapshot" });
+  const extra = list.extra as { hidden?: number; activity_days?: number; fetched_at?: string; not_ready?: string[]; stale_sources?: string[] } | null;
+  const sel = useRowSel<string>(); const [report, setReport] = useState(false);
+  const keyOf = (h: Host) => `${h.source_id ?? ctx.current?.id}:${h.host_id}`;
+  useEffect(() => { sel.clear(); setReport(false); }, [scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  const refs = sel.ids.map((key) => { const [source_id, hostId] = key.split(":"); return { source_id, host_id: Number(hostId) }; });
+  const reportFilters = { q: applied.q || undefined, group_contains: applied.group || undefined, os_contains: applied.os || undefined, zone: zone || undefined, include_inactive: activity === "all" || undefined,
+    inactive_only: activity === "inactive" || undefined, active_days: threshold };
   const canReport = ctx.me.user.role !== "viewer";
   useEffect(() => { setSp((p) => { if (activity === "active") p.delete("activity"); else p.set("activity", activity); return p; }, { replace: true }); }, [activity, setSp]);
   // переход из поиска в верхней панели на уже открытую страницу: запрос и активность берутся из адреса
@@ -50,9 +56,11 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
   const eff = threshold || extra?.activity_days || 7;
   return (
     <section>
-      <PageHead title="Компьютеры" lede={<>Управляемые устройства источника <b>{ctx.current.name}</b>. «Связь» — давность подключения Агента к KSC, «Онлайн» — видит ли KSC устройство в сети сейчас.</>}>
+      <PageHead title="Компьютеры" lede={<>Управляемые устройства источника <b>{ctx.all ? "всех доступных источников" : ctx.current.name}</b>. «Связь» — давность подключения Агента к KSC, «Онлайн» — видит ли KSC устройство в сети сейчас.</>}>
         {extra?.fetched_at && <Fetched at={extra.fetched_at} />}
       </PageHead>
+      {!!extra?.not_ready?.length && <div className="alert info"><Icon name="info" /><div className="alert-body">Итог неполный. Подготовленные данные ещё не получены для: {extra.not_ready.join(", ")}.</div></div>}
+      {!!extra?.stale_sources?.length && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Показаны данные последнего успешного сбора для: {extra.stale_sources.join(", ")}.</div></div>}
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя компьютера или DNS-имя", label: "Поиск компьютера" }}
         primary={<>
           <Segmented<Activity> label="Связь с KSC" value={activity} onChange={setActivity} options={[["active", "Активные"], ["inactive", "Без связи"], ["all", "Все"]]} />
@@ -78,12 +86,12 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
-            <thead><tr><CheckAll all={sel.allOf(list.items.map((h) => h.host_id))} some={sel.someOf(list.items.map((h) => h.host_id))} onToggle={() => sel.toggleMany(list.items.map((h) => h.host_id))} />
+            <thead><tr><CheckAll all={sel.allOf(list.items.map(keyOf))} some={sel.someOf(list.items.map(keyOf))} onToggle={() => sel.toggleMany(list.items.map(keyOf))} />
               <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP-адрес" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="group" label="Группа" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th>Связь</th><th>Онлайн</th></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={46} row={(h) => (
-                <tr className={sel.has(h.host_id) ? "sel" : ""}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(h.host_id)} onChange={() => sel.toggle(h.host_id)} /></td><td><Link to={`/hosts/${h.host_id}`}>{h.name}</Link>{h.fqdn && h.fqdn !== h.name && <span className="sub">{h.fqdn}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /><UserSub u={h.user} /></td><td className="mono nowrap hide-sm">{h.ip || "—"}</td><td className="hide-sm">{h.os}{h.os_version && <span className="sub">{h.os_version}</span>}</td><td className="small hide-sm">{h.group}</td>
+                <tr className={sel.has(keyOf(h)) ? "sel" : ""}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(keyOf(h))} onChange={() => sel.toggle(keyOf(h))} /></td><td><Link to={`/hosts/${h.host_id}${ctx.all && h.source_id ? `?source_id=${h.source_id}` : ""}`}>{h.name}</Link>{ctx.all && <span className="sub">{h.source}</span>}{h.fqdn && h.fqdn !== h.name && <span className="sub">{h.fqdn}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /><UserSub u={h.user} /></td><td className="mono nowrap hide-sm">{h.ip || "—"}</td><td className="hide-sm">{h.os}{h.os_version && <span className="sub">{h.os_version}</span>}</td><td className="small hide-sm">{h.group}</td>
                   <td className="nowrap hide-sm">{fmt(h.last_connected)}</td><td><ActivityBadge days={h.days_since_connection} activityDays={eff} /></td><td><OnlineBadge online={h.online} seen={h.last_visible} /></td></tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={8}><Empty icon="monitor" title="Компьютеров не найдено">Измените поиск или фильтр связи с KSC.</Empty></td></tr>}
             </tbody>
@@ -92,9 +100,10 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
       <ListFoot list={list} />
       {extra && (activity === "active" || activity === "all") && <HiddenNote hidden={extra.hidden ?? 0} days={eff} all={activity === "all"} onToggle={() => setActivity(activity === "all" ? "active" : "all")} />}
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport(true)} />
-      {report && <QuickReportPanel kind="quick_hosts" title={sel.count ? `Отчёт по компьютерам (${sel.count})` : "Отчёт по компьютерам"} lede={sel.count ? "Состояние, защита, установленное ПО и уязвимости выбранных компьютеров" : "Все компьютеры, подходящие под фильтры страницы"} options={{ sections: true, scope: false }}
-        params={sel.count ? { host_ids: sel.ids } : { q: applied.q || undefined, group_contains: applied.group || undefined, os_contains: applied.os || undefined, zone: zone || undefined, include_inactive: activity === "all" || undefined,
-          inactive_only: activity === "inactive" || undefined, active_days: threshold }} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(false)} />}
+      {report && <QuickReportPanel kind="quick_hosts" title={sel.count ? `Отчёт по компьютерам (${sel.count})` : "Отчёт по компьютерам"}
+        options={{ sections: !ctx.all, scope: false }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
+        params={ctx.all ? { prepared: true, ...(sel.count ? { host_refs: refs, include_inactive: true } : reportFilters) } : sel.count ? { host_ids: refs.map((r) => r.host_id) } : reportFilters}
+        activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(false)} />}
       <p className="muted small mt-sm">Записи кластеров и подчинённых серверов не считаются компьютерами.</p>
     </section>
   );
@@ -104,7 +113,15 @@ type HostTab = "software" | "vulns" | "eol" | "events" | "hardware" | "sessions"
 
 export function HostPage({ ctx }: { ctx: Ctx }) {
   const { hostId } = useParams();
+  const [sp] = useSearchParams();
+  const sourceId = sp.get("source_id");
+  const source = sourceId ? ctx.sources.find((s) => s.id === sourceId) ?? null : ctx.current;
+  return <HostDetail key={`${source?.id}:${hostId}`} ctx={{ ...ctx, current: source, all: false }} hostId={hostId} />;
+}
+
+function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const [sp, setSp] = useSearchParams();
+  const scope = ctx.current?.id;
   const rawTab = sp.get("tab") === "vdb" ? "vulns" : sp.get("tab");                     // прежняя вкладка «Внешние базы» объединена с «Уязвимостями»
   const tab = (["software", "vulns", "eol", "events", "hardware", "sessions"].includes(rawTab ?? "") ? rawTab : "software") as HostTab;
   const [vulns, setVulns] = useState<HostVulnsAll | null>(null);
@@ -117,8 +134,8 @@ export function HostPage({ ctx }: { ctx: Ctx }) {
     let live = true;
     const id = Number(hostId);
     // сначала быстро — данные KSC, затем полный список с внешними базами (сопоставление может занять десятки секунд)
-    api.hosts.vulns(id, false).then((r) => { if (live) setVulns((cur) => cur ?? r); }).catch((e) => { if (live) setVErr((e as ApiError).message); });
-    api.hosts.vulns(id).then((r) => { if (live) { setVulns(r); setVErr(""); } }).catch((e) => { if (live) setVulns((cur) => (cur ? { ...cur, notes: [...cur.notes, `Проверка по внешним базам не выполнена: ${(e as ApiError).message}`], external_checked: true } : cur)); });
+    api.hosts.vulns(id, false, 0, scope).then((r) => { if (live) setVulns((cur) => cur ?? r); }).catch((e) => { if (live) setVErr((e as ApiError).message); });
+    api.hosts.vulns(id, true, 0, scope).then((r) => { if (live) { setVulns(r); setVErr(""); } }).catch((e) => { if (live) setVulns((cur) => (cur ? { ...cur, notes: [...cur.notes, `Проверка по внешним базам не выполнена: ${(e as ApiError).message}`], external_checked: true } : cur)); });
     return () => { live = false; };
   }, [ctx.current, hostId]);
   const [eol, setEol] = useState<EolFinding[] | null>(null);            // EOL по источнику: готовые результаты (расчёт в фоне), KSC не опрашивается
@@ -128,7 +145,7 @@ export function HostPage({ ctx }: { ctx: Ctx }) {
     if (!ctx.current || !hostId) return;
     api.eol.host(ctx.current.id, Number(hostId)).then((r) => setEol(r.items)).catch((e) => setEolErr((e as ApiError).message));
   }, [ctx.current, hostId]);
-  const hwq = useHardware(Number(hostId), !!ctx.current && !!hostId);      // одна выборка из KSC для строки «Сведения», предупреждений и вкладки
+  const hwq = useHardware(Number(hostId), !!ctx.current && !!hostId, scope);      // одна выборка из KSC для строки «Сведения», предупреждений и вкладки
   const [people, setPeople] = useState<DeviceCard | null>(null);         // пользователи и сеансы — по наблюдениям KAV Checker, KSC не опрашивается
   const [peopleErr, setPeopleErr] = useState("");
   useEffect(() => {
@@ -139,7 +156,7 @@ export function HostPage({ ctx }: { ctx: Ctx }) {
   const [d, setD] = useState<Awaited<ReturnType<typeof api.hosts.one>> | null>(null);
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState("");
-  useEffect(() => { if (!ctx.current || !hostId) return; api.hosts.one(Number(hostId)).then((r) => { setD(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)); }, [ctx.current, hostId]);
+  useEffect(() => { if (!ctx.current || !hostId) return; api.hosts.one(Number(hostId), scope).then((r) => { setD(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)); }, [ctx.current, hostId]);
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const back = <BackLink to="/hosts" label="Компьютеры" />;
   if (err) return <section><PageHead title="Компьютер" back={back} />
@@ -167,7 +184,7 @@ export function HostPage({ ctx }: { ctx: Ctx }) {
         {ctx.me.user.role !== "viewer" && <ReportButton onClick={() => setReport(true)} title="Отчёт по этому компьютеру: состояние, защита, установленное ПО, уязвимости" />}
       </PageHead>
       {report && <QuickReportPanel kind="quick_hosts" title={`Отчёт: ${h.name}`} lede="Состояние, защита, установленное ПО и все уязвимости компьютера" options={{ sections: true, scope: false }}
-        params={{ host_ids: [h.host_id] }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+        params={{ host_ids: [h.host_id] }} sourceIds={[ctx.current.id]} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
       <div className="split even">
         <div className="card">
           <h2>Сведения</h2>
@@ -206,7 +223,7 @@ export function HostPage({ ctx }: { ctx: Ctx }) {
       </>}
       {tab === "vulns" && (vErr ? <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{vErr}</div></div>
         : !vulns ? <div className="card"><SkelRows rows={4} cols={5} /></div>
-          : <><HostVulnsTable data={vulns} hostId={h.host_id} onMore={async (off) => (await api.hosts.vulns(h.host_id, vulns.external_checked, off)).groups} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
+          : <><HostVulnsTable data={vulns} hostId={h.host_id} sourceId={scope} onMore={async (off) => (await api.hosts.vulns(h.host_id, vulns.external_checked, off, scope)).groups} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}${scope ? `?source_id=${scope}` : ""}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
       {tab === "eol" && <EolTable items={eol} err={eolErr} />}
       {tab === "hardware" && <HardwareTab d={hwq.d} err={hwq.err} />}
       {tab === "sessions" && (peopleErr ? <p className="muted">Пользователи: {peopleErr}</p> : !people ? <div className="card"><SkelRows rows={4} cols={3} /></div>

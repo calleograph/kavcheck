@@ -128,8 +128,8 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
 export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat }: { ctx: Ctx; days: number; hostId?: number; group: EvFilter; threat: string; onGroup: (g: EvFilter) => void; onThreat: (t: string) => void }) {
   const [q, setQ] = useKept(`events.q:${hostId ?? ""}`, ""); const [applied, setApplied] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<SecEvent>(`events:${hostId ?? "all"}`, [days, hostId, group, threat, applied],
-    (offset, limit) => api.events.list({ days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }) as unknown as Promise<Chunk<SecEvent>>);
+  const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied],
+    (offset, limit) => api.events.list({ days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }, ctx.current?.id) as unknown as Promise<Chunk<SecEvent>>);
   const unsupported = (list.extra as { unsupported?: string[] } | null)?.unsupported;
   const sel = useRowSel<number>(); const [report, setReport] = useState<"all" | "sel" | null>(null); const ex = useExpanded<number>();
   const canReport = ctx.me.user.role !== "viewer";
@@ -177,7 +177,7 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat 
       <ListFoot list={list} />
       <ReportDock label="Выбранные события" count={sel.count} noun={["событие выбрано", "события выбраны", "событий выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
       {report && <QuickReportPanel kind="quick_events" title={report === "sel" ? `События безопасности: выбранные (${sel.count})` : "События безопасности"} lede={report === "all" ? "Условия берутся из текущих фильтров страницы" : undefined}
-        options={{ period: report === "all", scope: false }} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
+        options={{ period: report === "all", scope: false }} sourceIds={ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
         params={report === "sel" ? { days, event_ids: sel.ids } : { days, group, threat, q: applied, host_id: hostId ?? null }} />}
     </>
   );

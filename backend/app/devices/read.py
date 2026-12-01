@@ -48,10 +48,13 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
     cut = now - WEEK
     H, S = ZcHost, EolHostStat
     users_vis = [DeviceUser.kind == "user"] if not show_service else []
-    gens = {sid: int(gen) for sid, gen in (await db.execute(select(ZcSource.source_id, ZcSource.gen).where(ZcSource.source_id.in_(sids), ZcSource.gen > 0))).all()}
-    if not gens:
-        return {"total": 0, "items": []}
-    sc = search_condition(q, sids)
+    ready = {s.source_id: s for s in (await db.scalars(select(ZcSource).where(ZcSource.source_id.in_(sids), ZcSource.gen > 0))).all()}
+    scope = {"not_ready": [src_names.get(sid, str(sid)) for sid in sids if sid not in ready],
+             "stale_sources": [src_names.get(sid, str(sid)) for sid, source in ready.items() if source.status == "failed"],
+             "snapshot": "|".join(f"{sid}:{ready[sid].gen}" for sid in sorted(ready))}
+    if not ready:
+        return {"total": 0, "items": [], **scope}
+    sc = search_condition(q, list(ready))
     order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(H.os), "last_connected": H.last_connected, "eol": func.coalesce(S.n, 0)}.get(sort, func.lower(H.name))
     use_eol = bool(eol) or sort == "eol"
 
@@ -66,8 +69,9 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
             w.append(H.active.is_(True))
         if sc is not None:
             w.append(sc)
-        if os_q:
-            w.append(any_of(os_q, H.os))
+        os_cond = any_of(os_q, H.os)
+        if os_cond is not None:
+            w.append(os_cond)
         if user_q:
             w.append(exists(select(1).where(DeviceUser.source_id == H.source_id, DeviceUser.host_id == H.host_id, column_like(DeviceUser.login, user_q), *users_vis)))
         if eol == "any":
@@ -79,25 +83,29 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
         return j, w
 
     # итог — по всем источникам; страница — объединение «первые offset+limit строк каждого источника» (по индексам имени и адреса, без сортировки всего источника) с общей сортировкой
-    total = 0
-    members = []
-    cols = (H.source_id, H.host_id, H.name, H.os, H.ip_num, H.last_connected, H.active, H.online, H.data)
-    for sid, gen in gens.items():
-        j, w = conds(sid, gen)
-        total += int((await db.execute(select(func.count()).select_from(j).where(*w))).scalar_one())
+    members, counts = [], []
+    cols = (H.source_id, H.host_id, H.gen)
+    for sid, source in ready.items():
+        j, w = conds(sid, source.gen)
+        counts.append(select(func.count().label("n")).select_from(j).where(*w))
         sq = (select(*cols, order.label("k")).select_from(j).where(*w).order_by((order.desc() if desc else order.asc()).nulls_last(), H.host_id).limit(offset + limit).subquery())
         members.append(select(sq))
+    c = (counts[0] if len(counts) == 1 else union_all(*counts)).subquery()
+    total = int((await db.execute(select(func.sum(c.c.n)))).scalar_one())
     u = (members[0] if len(members) == 1 else union_all(*members)).subquery()
-    page = select(u).order_by((u.c.k.desc() if desc else u.c.k.asc()).nulls_last(), u.c.host_id).offset(offset).limit(limit)
-    rows = (await db.execute(page)).all()
+    sort_cols = lambda k, hid, sid: ((k.desc() if desc else k.asc()).nulls_last(), hid, sid)
+    page = select(u).order_by(*sort_cols(u.c.k, u.c.host_id, u.c.source_id)).offset(offset).limit(limit).subquery()
+    rows = (await db.scalars(select(H).join(page, and_(H.source_id == page.c.source_id, H.host_id == page.c.host_id, H.gen == page.c.gen))
+                            .order_by(*sort_cols(page.c.k, page.c.host_id, page.c.source_id)))).all()
     users: dict[tuple, list[DeviceUser]] = {}
     stat: dict[tuple, tuple[int, int, int]] = {}
-    for sid in {r.source_id for r in rows}:
-        ids = [r.host_id for r in rows if r.source_id == sid]
-        for u in (await db.execute(select(DeviceUser).where(DeviceUser.source_id == sid, DeviceUser.host_id.in_(ids), *users_vis).order_by(DeviceUser.last_session_at.desc().nulls_last(), DeviceUser.login))).scalars():
-            users.setdefault((sid, u.host_id), []).append(u)
-        for r in (await db.execute(select(S.host_id, S.n, S.n_crit, S.w).where(S.source_id == sid, S.host_id.in_(ids)))).all():
-            stat[(sid, r.host_id)] = (int(r.n), int(r.n_crit), int(r.w))
+    if rows:
+        keys = [(r.source_id, r.host_id) for r in rows]
+        for u in (await db.execute(select(DeviceUser).where(tuple_(DeviceUser.source_id, DeviceUser.host_id).in_(keys), *users_vis)
+                                   .order_by(DeviceUser.last_session_at.desc().nulls_last(), DeviceUser.login))).scalars():
+            users.setdefault((u.source_id, u.host_id), []).append(u)
+        for r in (await db.execute(select(S.source_id, S.host_id, S.n, S.n_crit, S.w).where(tuple_(S.source_id, S.host_id).in_(keys)))).all():
+            stat[(r.source_id, r.host_id)] = (int(r.n), int(r.n_crit), int(r.w))
     items = []
     zn = await zone_names(db) if rows else {}
     for r in rows:
@@ -111,7 +119,7 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
                       "zones": [zn.get(str(z), str(z)) for z in d.get("zones") or []], "last_connected": r.last_connected, "active": r.active, "online": r.online, "eol": n, "eol_crit": nc, "eol_level": {3: "eol", 2: "extended", 1: "upcoming"}.get(w, ""),
                       "current": [user_out(u) for u in cur], "last_user": user_out(last) if last else None, "week": [user_out(u) for u in week], "week_n": len(week),
                       "history": [user_out(u) for u in us if u not in cur][:history_limit]})
-    return {"total": total, "items": items}
+    return {"total": total, "items": items, **scope}
 
 
 def seen_week_py(u: DeviceUser, cut: datetime) -> bool:

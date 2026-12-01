@@ -11,7 +11,7 @@ from ..ksc import queries as q
 from ..ksc import versions
 from ..ksc.driver import KscError, Session
 from ..ksc.grouping import Rule
-from ..search import matcher
+from ..search import matcher, mssql_like
 
 Progress = Callable[[str], None]
 CancelCheck = Callable[[], bool]
@@ -44,7 +44,7 @@ def _products(s: Session, params: dict, rule: Rule | None, progress: Progress, c
         for k in range(0, len(ids), 500):
             out += s.query(q.PRODUCTS_BY_IDS.format(ids=q.ids_list(ids[k:k + 500])), max_rows=1000)
     else:
-        like = rule.name_like if rule else (params.get("name_like") or "")
+        like = rule.name_like if rule else (params.get("name_like") or mssql_like(params.get("registry_q") or "", "contains") or "")
         if not like:
             raise KscError("params", "Не задан ни список программ, ни правило, ни шаблон названия")
         extra = " AND EXISTS (SELECT 1 FROM dbo.hst_inventory_hstprds i WHERE i.nProduct = p.nId AND i.bDeleted = 0)"
@@ -52,6 +52,11 @@ def _products(s: Session, params: dict, rule: Rule | None, progress: Progress, c
         if pm:
             extra += " AND (p.nPlatformTypeMask & %(pm)s) <> 0"
             p["pm"] = pm
+        for key, column, param, mode in (("publisher_contains", "p.wstrPublisher", "publisher", "contains"),
+                                         ("version_prefix", "p.wstrDisplayVersion", "version", "prefix")):
+            if value := mssql_like(params.get(key) or "", mode):
+                extra += f" AND {column} LIKE %({param})s"
+                p[param] = value
         offset = 0
         while True:
             _check(cancelled)
@@ -157,6 +162,38 @@ def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: 
                "excluded_inactive_hosts": len(excluded_inactive), "excluded_not_computers": excluded_missing, "branches": branches,
                "active_days": active_days, "include_inactive": include_inactive, "fetched_at": now.isoformat(timespec="seconds")}
     progress(f"готово: строк {len(rows)}, компьютеров {summary['hosts']}")
+    return rows, summary
+
+
+def software_params(params, sources):
+    listed = params.get("product_sources") or {}
+    allowed = {str(s.id) for s in sources}
+    if set(listed) - allowed or (len(sources) > 1 and params.get("product_ids")):
+        raise KscError("params", "Укажите источник для каждой записи реестра")
+    return [(s, {**params, "product_ids": listed[str(s.id)]} if listed else params)
+            for s in sources if not listed or str(s.id) in listed]
+
+
+def merge_software(results, max_rows):
+    rows, branches, summary = [], {}, None
+    for src, part, sums in results:
+        if len(rows) + len(part) > max_rows:
+            raise KscError("too_many_rows", f"Установок больше предела отчёта ({max_rows}): сузьте выбор")
+        rows.extend({**r, "source_id": str(src.id), "source": src.name} for r in part)
+        if summary is None:
+            summary = {k: v for k, v in sums.items() if k != "branches"}
+        else:
+            for k in ("products", "installs_total", "rows", "hosts", "excluded_inactive_hosts", "excluded_not_computers"):
+                summary[k] += sums[k]
+            summary["fetched_at"] = min(summary["fetched_at"], sums["fetched_at"])
+        for branch in sums["branches"]:
+            entry = branches.setdefault(branch["branch"], {"branch": branch["branch"], "installs": 0, "hosts": 0, "packages": set()})
+            entry["installs"] += branch["installs"]
+            entry["hosts"] += branch["hosts"]
+            entry["packages"].update(branch["packages"])
+    rows.sort(key=lambda r: (r["name"].lower(), r["source_id"], r["app_name"].lower(), versions.sort_key(r["app_version"])))
+    summary["branches"] = [{**item, "packages": sorted(item["packages"])} for item in branches.values()]
+    summary["multi_source"] = True
     return rows, summary
 
 

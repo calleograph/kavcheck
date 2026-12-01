@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ApiError, type DetectionLetter, type OutboxRow, type Schedule, type SourceRef, type ZoneBrief } from "../../api";
 import { SecretInput, secretToSend } from "../../components/Common";
@@ -16,25 +17,25 @@ const WEEKDAYS = ["Понедельник", "Вторник", "Среда", "Ч�
 const STATUS: Record<OutboxRow["status"], [string, string]> = { queued: ["в очереди", "accent"], sending: ["отправляется", "accent"], accepted: ["принято сервером", "ok"], failed: ["не отправлено", "err"], skipped: ["пропущено", "outline"] };
 
 export default function MailAdmin({ sources }: { sources: SourceRef[] }) {
-  const [tab, setTab] = useState<"schedules" | "history" | "smtp">("schedules");
+  const [tab, setTab] = useState<"schedules" | "history">("schedules");
   const [sum, setSum] = useState<Awaited<ReturnType<typeof api.admin.mail.summary>> | null>(null);
   useEffect(() => { api.admin.mail.summary().then(setSum).catch(() => setSum(null)); }, [tab]);
   const failed = sum?.counts_30d.failed ?? 0;
   return (
     <div className="stack">
-      {sum && !sum.smtp_ready && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Отправка почты не настроена: расписания создаются, но письма не уйдут, пока на вкладке «Подключение SMTP» не указан сервер и отправка не включена. <button className="link-btn" onClick={() => setTab("smtp")}>Настроить</button></div></div>}
+      <div className="row"><Link className="btn" to="/admin?tab=sources&kind=smtp"><Icon name="mail" />Подключение SMTP</Link></div>
+      {sum && !sum.smtp_ready && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Отправка почты не настроена: расписания создаются, но письма не уйдут, пока не указан сервер и не включена отправка.</div></div>}
       {failed > 0 && <div className="alert error"><Icon name="alert" /><div className="alert-body">Не отправлено отчётов за 30 суток: <b>{failed}</b>. <button className="link-btn" onClick={() => setTab("history")}>Открыть историю</button></div></div>}
-      <Tabs label="Рассылки" value={tab} onChange={setTab} items={[{ id: "schedules", label: "Расписания" }, { id: "history", label: "История отправок", count: sum ? Object.values(sum.counts_30d).reduce((a, b) => a + b, 0) : undefined }, { id: "smtp", label: "Подключение SMTP" }]} />
+      <Tabs label="Рассылки" value={tab} onChange={setTab} items={[{ id: "schedules", label: "Расписания" }, { id: "history", label: "История отправок", count: sum ? Object.values(sum.counts_30d).reduce((a, b) => a + b, 0) : undefined }]} />
       {tab === "schedules" && <Schedules sources={sources} next={sum?.next_run_at ?? null} />}
       {tab === "history" && <History />}
-      {tab === "smtp" && <Smtp />}
     </div>
   );
 }
 
 // ------------------------------------------------------------------------------------------------ SMTP
 const TXT = ["host", "port", "security", "username", "from_addr", "from_name", "timeout_s", "max_attach_mb", "retry_max", "retry_minutes", "alert_email", "base_url", "verify_cert", "enabled"] as const;
-function Smtp() {
+export function Smtp() {
   const [v, setV] = useState<Record<string, string | number | boolean> | null>(null); const [base, setBase] = useState("");
   const [pw, setPw] = useState(""); const [pwSet, setPwSet] = useState(false);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);

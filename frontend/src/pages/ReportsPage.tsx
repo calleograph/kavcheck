@@ -103,8 +103,8 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
         {(editing || initial) && <button className="btn ghost" onClick={newCheck}><Icon name="plus" />Новая проверка</button>}
       </PageHead>
       {legacy && (
-        <div className="alert info"><Icon name="info" /><div className="alert-body">Выбрано записей реестра KSC: <b>{legacy.product_ids?.length ?? 0}</b>. Сформировать отчёт «Компьютеры с программами» по ним?</div>
-          <button className="btn mini primary" disabled={!canEdit} onClick={async () => { try { const j = await api.reports.create("software_hosts", sp.get("title") ?? "", legacy); navigate(`/reports/${j.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); } catch (e) { show((e as ApiError).message, "error"); } }}>Сформировать</button>
+        <div className="alert info"><Icon name="info" /><div className="alert-body">Выбрано записей реестра KSC: <b>{legacy.product_ids?.length ?? Object.values(legacy.product_sources ?? {}).reduce((n, ids) => n + ids.length, 0)}</b>. Сформировать отчёт «Компьютеры с программами» по ним?</div>
+          <button className="btn mini primary" disabled={!canEdit} onClick={async () => { try { const j = await api.reports.create("software_hosts", sp.get("title") ?? "", legacy, (sp.get("sources") ?? "").split(",").filter(Boolean)); navigate(`/reports/${j.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); } catch (e) { show((e as ApiError).message, "error"); } }}>Сформировать</button>
           <button className="btn mini ghost" onClick={() => setSp(new URLSearchParams())}>Отмена</button></div>)}
       <div className="split">
         <AuditBuilder key={builderKey} ctx={ctx} initial={initial} editing={editing} onSaved={(c) => { loadChecks(); setEditing(c); }} onResult={setPreview} />
@@ -218,7 +218,7 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
   const dateKeys = new Set(qcols.filter((c) => c.type === "date").map((c) => c.key));
   const multi = (j.source_ids?.length ?? 1) > 1;
   const fam = (j.params.items ?? []).some((it) => (it.product_keys?.length ?? 0) > 1);   // пункт из нескольких продуктов — нужен столбец «Продукт»
-  const cols = (quickJob ? qcols.map((c): [string, string, string?] => [c.key, c.title, c.type === "mono" ? "mono nowrap" : c.type === "num" ? "num" : undefined]) : audit ? AUDIT_COLS.filter(([k]) => (multi || k !== "source") && (fam || k !== "product")) : j.kind === "software_hosts" ? SOFT_COLS : HOST_COLS);
+  const cols = (quickJob ? qcols.map((c): [string, string, string?] => [c.key, c.title, c.type === "mono" ? "mono nowrap" : c.type === "num" ? "num" : undefined]) : audit ? AUDIT_COLS.filter(([k]) => (multi || k !== "source") && (fam || k !== "product")) : j.kind === "software_hosts" ? (multi ? [["source", "Источник"], ...SOFT_COLS] as [string, string, string?][] : SOFT_COLS) : HOST_COLS);
   const s = j.summary;
   const notes = s?.notes?.filter((note) => !geoCreditProvider(note));
   const credits = s?.notes?.map(geoCreditProvider).filter(Boolean) ?? [];
@@ -288,7 +288,7 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
             <table className="table compact virt">
               <thead><tr>{cols.map(([k, t]) => <SortTh key={k} k={k} label={t} sort={sort} desc={desc} onSort={onSort} />)}</tr></thead>
               <tbody><VirtualRows list={rows} colSpan={cols.length} estimate={36} row={(r) => <tr>{cols.map(([k, , cls]) => <td key={k} className={`${cls ?? ""} ${k === "last_connected" || k === "ip" ? "nowrap" : ""}`}>
-                {j.kind === "quick_detections" && k === "device" && typeof r.host_id === "number" && typeof r.source_id === "string" ? <DeviceLink sourceId={r.source_id} hostId={r.host_id} name={String(r.device)} /> : k === "name" && !multi && r.host_id ? <Link to={`/hosts/${String(r.host_id)}`}>{String(r[k] ?? "")}</Link> : k === "last_connected" || dateKeys.has(k) ? fmt(r[k] as string) : k === "program" ? <>{String(r[k] ?? "")}{r.app_name !== r.program && <span className="sub">{String(r.app_name ?? "")}</span>}</> : String(r[k] ?? "")}</td>)}</tr>} />
+                {j.kind === "quick_detections" && k === "device" && typeof r.host_id === "number" && typeof r.source_id === "string" ? <DeviceLink sourceId={r.source_id} hostId={r.host_id} name={String(r.device)} /> : k === "name" && r.host_id && (!multi || r.source_id) ? <Link to={`/hosts/${String(r.host_id)}${r.source_id || j.source_id ? `?source_id=${String(r.source_id ?? j.source_id)}` : ""}`}>{String(r[k] ?? "")}</Link> : k === "last_connected" || dateKeys.has(k) ? fmt(r[k] as string) : k === "program" ? <>{String(r[k] ?? "")}{r.app_name !== r.program && <span className="sub">{String(r.app_name ?? "")}</span>}</> : String(r[k] ?? "")}</td>)}</tr>} />
                 {!rows.items.length && !rows.loading && <tr><td colSpan={cols.length}><Empty icon={filtered ? "search" : "checkCircle"} title={filtered ? "Ничего не найдено" : audit ? "Устаревших версий не найдено" : "В отчёте нет строк"}>
                   {filtered ? "Измените фильтр." : audit ? "На учтённых компьютерах версий, подходящих под условие, нет." : "По заданным условиям данных не нашлось."}</Empty></td></tr>}
               </tbody>

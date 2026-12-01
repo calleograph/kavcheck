@@ -10,18 +10,20 @@ export interface Stage { stage: string; ok: boolean | null; message: string; ms:
 export interface DiagResult { ok: boolean; stages: Stage[]; server?: { version: string; edition: string; database: string }; features?: Record<string, { ok: boolean; title: string; missing: string[] }>; warnings?: string[]; ksc_version?: string | null; hosts?: number; test_user?: { display_name: string; username: string; role: string | null; groups: string[] } }
 export interface SourceFull extends SourceRef { overlaps?: { other: string; other_id: string; level: "exact" | "likely"; reason: string }[]; auth_type: string; username: string; password_set: boolean; tls_mode: string; trust_server_cert: boolean; connect_timeout_s: number; query_timeout_s: number; last_check: DiagResult | null; created_at: string;
   sync?: { status: "empty" | "building" | "ready" | "failed"; built_at: string | null; finished_at: string | null; error: string | null } | null }
-export interface Product { product_id: number; name: string; version: string; publisher: string; platform: string; first_seen: string | null; upstream_version: string; installs: number; hosts: number }
+export interface ScopedSource { source_id?: string; source?: string }
+export interface ScopedSourceError { source_id: string; source: string; error: string }
+export interface Product extends ScopedSource { product_id: number; name: string; version: string; publisher: string; platform: string; first_seen: string | null; upstream_version: string; installs: number; hosts: number }
 export interface Page<T> { items: T[]; total: number; offset: number; limit: number }
 export interface HostUser { login: string; now: boolean; at: string | null }
-export interface Host { zone?: string; owner?: BiOwnerBrief | null; user?: HostUser | null; host_id: number; name: string; fqdn: string; ip: string; os: string; os_version: string; platform: string; group: string; last_connected: string | null; last_visible: string | null; online?: boolean | null; days_since_connection: number | null; activity: string; linux_release: string; rtp_state_label?: string; ksc_status?: { status: string; reasons: string[] } | null; protection?: { problems: ProblemKey[]; bases_days: number; scan_days: number } | null; last_av_update?: string | null; last_full_scan?: string | null; install_date?: string | null; install_id?: number }
+export interface Host { source_id?: string; source?: string; zone?: string; owner?: BiOwnerBrief | null; user?: HostUser | null; host_id: number; name: string; fqdn: string; ip: string; os: string; os_version: string; platform: string; group: string; last_connected: string | null; last_visible: string | null; online?: boolean | null; days_since_connection: number | null; activity: string; linux_release: string; rtp_state_label?: string; ksc_status?: { status: string; reasons: string[] } | null; protection?: { problems: ProblemKey[]; bases_days: number; scan_days: number } | null; last_av_update?: string | null; last_full_scan?: string | null; install_date?: string | null; install_id?: number }
 export interface Branch { branch: string | null; installs: number; hosts: number; packages_count: number; versions: string[]; packages: { product_id: number; name: string; version: string; publisher: string; platform: string; compared_version: string }[] }
 export interface Grouped { rule: { key: string; name: string; name_like: string; name_regex: string; branch_regex: string | null }; branches: Branch[]; products: number; installs: number; hosts: number; fetched_at: string }
-export interface ReportParams { product_ids?: number[]; rule?: string | null; branches?: string[]; name_like?: string | null; name_regex?: string | null; min_version?: string | null; max_version?: string | null; below_version?: string | null; platform?: string | null; group_contains?: string | null; active_days?: number | null; include_inactive?: boolean; inactive_only?: boolean; q?: string | null; os_contains?: string | null }
+export interface ReportParams { product_ids?: number[]; product_sources?: Record<string, number[]>; registry_q?: string | null; publisher_contains?: string | null; version_prefix?: string | null; rule?: string | null; branches?: string[]; name_like?: string | null; name_regex?: string | null; min_version?: string | null; max_version?: string | null; below_version?: string | null; platform?: string | null; group_contains?: string | null; active_days?: number | null; include_inactive?: boolean; inactive_only?: boolean; q?: string | null; os_contains?: string | null }
 export interface SoftwareRow { name: string; fqdn: string; ip: string; os: string; linux_release: string; platform: string; app_name: string; app_version: string; compared_version: string; branch: string; publisher: string; install_date: string | null; last_connected: string | null; days_since_connection: number | null; activity: string; group: string; host_id: number; product_id: number; install_id: number }
 export interface Summary { products: number; installs_total: number; rows: number; hosts: number; excluded_inactive_hosts: number; excluded_not_computers: number; branches?: { branch: string; installs: number; hosts: number; packages: string[] }[]; active_days: number | null; include_inactive: boolean; fetched_at: string }
 export interface CatalogState { status: "empty" | "building" | "ready" | "failed"; built_at?: string | null; started_at?: string | null; requested_at?: string | null; activity_days?: number | null; progress?: string | null; error?: string | null; stats?: { hosts: number; hosts_active: number; records: number; installs: number; products: number } | null; duration_ms?: number | null }
 export interface CatalogBranch { branch: string; hosts: number }
-export interface CatalogItem { key: string; name: string; publisher: string; publisher_key: string; origin: "builtin" | "auto" | "manual"; component: boolean; family_key: string; family_size: number; family_name?: string; platforms: string[]; hosts: number; hosts_all: number; hosts_active: number; hidden_hosts: number; installs: number; versions_count: number; latest_version: string; oldest_version: string; branches: CatalogBranch[]; first_seen: string | null; built_at: string; scheme: string }
+export interface CatalogItem extends ScopedSource { key: string; name: string; publisher: string; publisher_key: string; origin: "builtin" | "auto" | "manual"; component: boolean; family_key: string; family_size: number; family_name?: string; platforms: string[]; hosts: number; hosts_all: number; hosts_active: number; hidden_hosts: number; installs: number; versions_count: number; latest_version: string; oldest_version: string; branches: CatalogBranch[]; first_seen: string | null; built_at: string; scheme: string }
 export interface CatalogVersion { version: string; branch: string; scheme: string; raw: string[]; names: string[]; platform: string[]; hosts: number; hosts_all: number; installs: number; records: number }
 export interface CatalogOverride { id: string; kind: "merge" | "split" | "rename"; from_key: string | null; match_name: string | null; to_key: string; to_name: string | null; to_publisher: string | null; note: string | null; created_by: string | null; created_at: string }
 export interface CatalogProductFull extends Omit<CatalogItem, "branches"> { note: string | null; names: [string, number][]; transform: string | null; versions: CatalogVersion[]; branches: { branch: string; hosts: number; hosts_active: number; hosts_shown: number; installs: number; versions: string[] }[]; builtin: boolean; overrides: CatalogOverride[]; state: CatalogState }
@@ -34,9 +36,9 @@ export interface AuditSourceSummary { source: string; rows: number; hosts: numbe
 export interface AuditFound { name: string; version: string; compared_version: string; publisher: string; matched: boolean; product: string }
 export interface AuditSummary { rows: number; hosts: number; sources: AuditSourceSummary[]; programs: { program: string; condition: string; target_version: string; hosts: number; installs: number; by_source: { source: string; hosts: number }[]; found?: AuditFound[]; explain?: string }[]; hidden_inactive_hosts: number; hidden_offline_hosts?: number; online_only?: boolean; online_unavailable?: boolean; active_days: number | null; include_inactive: boolean; fetched_at: string; notes?: string[]; errors?: { source: string; message: string }[] }
 export interface SavedCheck { id: string; kind: "version_audit" | "legacy"; name: string; description: string | null; params: AuditParams | null; selection: ReportParams | null; source_ids: string[]; source_names: string[]; shared: boolean; owner_id: string | null; created_by: string | null; created_at: string; updated_at: string | null; last_run_at: string | null; last_job_id: string | null; cve: string | null; severity: string }
-export interface VulnHost { zone?: string; owner?: BiOwnerBrief | null; host_id: number; name: string; fqdn: string; ip: string; os: string; os_version: string; group: string; last_connected: string | null; days_since_connection: number | null; activity: string; critical: number; high: number; warning: number; total: number; patchable: number; products: number; last_detected: string | null }
+export interface VulnHost extends ScopedSource { zone?: string; owner?: BiOwnerBrief | null; host_id: number; name: string; fqdn: string; ip: string; os: string; os_version: string; group: string; last_connected: string | null; days_since_connection: number | null; activity: string; critical: number; high: number; warning: number; total: number; patchable: number; products: number; last_detected: string | null }
 export interface VulnSummary { hosts: number; hidden_hosts: number; total: number; critical_hosts: number; high_hosts: number; warning_hosts: number; critical: number; high: number; warning: number; patchable: number; activity_days: number; fetched_at: string }
-export interface VulnProduct { product_id: number | null; name: string; hosts: number; vulns: number; critical: number; high: number; warning: number; total: number; patchable: number; last_detected: string | null }
+export interface VulnProduct extends ScopedSource { product_id: number | null; name: string; hosts: number; vulns: number; critical: number; high: number; warning: number; total: number; patchable: number; last_detected: string | null }
 export interface HostVulnRow { id: string; keys: string[]; kla_id: string; title: string; severity: "critical" | "high" | "warning"; severity_ru: string; product: string; version: string; detected_by: ("ksc" | "external")[];
   verdict: "confirmed_ksc" | "confirmed_ext" | "potential"; verdict_ru: string; basis: string; exploited: boolean; sources: string[];
   ksc: { url: string; patches_available: boolean; kb: string[]; detected: string | null } | null; external: { key: string; status: string; status_ru: string; basis: string; databases: string[] } | null }
@@ -102,7 +104,13 @@ export interface Overview {
   security: { vulns: number | null; hosts_crit: number | null; ext_crit_hosts: number | null; snapshot_missing?: number; eol: { excluded?: boolean; os_items?: number; os_devices?: number; app_items?: number; app_devices?: number; not_ready?: number } | null };
   trend: { points: { day: string; active: number; total: number }[]; since: string | null }; trend_key: string; pentest: { jobs: number; findings: number; confirmed: number; last_at: string | null } | null;
   stale_days: number; bases_days: number; generated_at: string; labels: Record<string, string> }
-export interface OvHostsPage { items: { host_id: number; name: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; online: boolean | null; source_id: string; source: string }[]; total: number; title: string }
+export interface OverviewAttention {
+  totals: Pick<NonNullable<Overview["totals"]>, "rtp_off" | "no_av" | "bases_old"> | null;
+  security: Pick<Overview["security"], "hosts_crit" | "snapshot_missing">;
+  scope: Overview["scope"];
+  sources: OvSource[];
+}
+export interface OvHostsPage { items: { host_id: number; name: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; online: boolean | null; source_id: string; source: string }[]; total: number; title: string; errors?: Pick<OvSource, "id" | "name" | "error">[] }
 
 // ------------------------------------------------------------------------------------------------ Pentest
 export type PtStatus = "queued" | "running" | "done" | "partial" | "failed" | "cancelled";
@@ -179,7 +187,7 @@ export interface QuickMetric { key: string; label: string; value: number | strin
 export interface QuickDoc { detection_categories?: DetectionSummary["categories"]; kind?: string; title: string; subtitle: string; conditions: { label: string; text: string }[]; metrics: QuickMetric[]; notes: string[]; generated_at?: string; source?: string; dbip_attribution?: boolean;
   severity: { title: string; levels: { key: string; label: string; value: number; hint: string }[] } | null; columns_all?: { key: string; title: string }[]; tables: { id: string; title: string; columns: QuickCol[]; n: number; note: string }[] }
 export interface QuickPreview { doc: QuickDoc | null; items: Record<string, string | number | null>[]; total: number; columns: QuickCol[]; fetched_at?: string; preview_rows?: number; html_row_limit?: number; unsupported?: string[] }
-export interface VulnDescr { descr_id: number; kla_id: string; severity: "critical" | "high" | "warning"; severity_label?: string; cve: string[]; kb: string[]; products: string[]; hosts: number; total: number; patchable: number; last_detected: string | null; url?: string }
+export interface VulnDescr extends ScopedSource { descr_id: number; kla_id: string; severity: "critical" | "high" | "warning"; severity_label?: string; cve: string[]; kb: string[]; products: string[]; hosts: number; total: number; patchable: number; last_detected: string | null; url?: string }
 export interface VulnListSummary { vulns: number; critical: number; high: number; warning: number; patchable: number; activity_days: number; fetched_at: string }
 export type VdbStatus = "confirmed" | "potential" | "clarify" | "fixed" | "insufficient";
 export interface VdbFinding { status: VdbStatus; status_ru: string; installs: number; hosts_max: number; new: boolean; first_seen_at: string | null; products: { key: string; name: string; versions: string[]; installs: number; hosts: number }[] }
@@ -559,8 +567,9 @@ export const api = {
     link: (ip: string, source_id: string, host_id: number) => req<void>("PUT", "/pentest/links", { ip, source_id, host_id }),
     unlink: (ip: string, source_id: string) => req<void>("DELETE", `/pentest/links/${encodeURIComponent(ip)}/${source_id}`),
   },
-  overview: (days: number, refresh = false) => req<Overview>("GET", `/overview${qs({ days, refresh })}`),
-  overviewHosts: (metric: string, days: number, offset: number, limit: number, q: string, sort: string, desc: boolean) => req<OvHostsPage>("GET", `/overview/hosts${qs({ metric, days, offset, limit, q, sort, desc })}`),
+  overview: (days: number, refresh = false, sourceId?: string) => req<Overview>("GET", `/overview${qs({ days, refresh })}`, undefined, { sourceId }),
+  overviewAttention: (days: number, sourceId: string) => req<OverviewAttention>("GET", `/overview/attention${qs({ days })}`, undefined, { sourceId }),
+  overviewHosts: (metric: string, days: number, offset: number, limit: number, q: string, sort: string, desc: boolean, sourceId?: string) => req<OvHostsPage>("GET", `/overview/hosts${qs({ metric, days, offset, limit, q, sort, desc })}`, undefined, { sourceId }),
   licenses: {
     list: () => req<OvLicenses>("GET", "/licenses"),
     all: () => req<OvLicenses>("GET", "/licenses/all"),
@@ -571,20 +580,20 @@ export const api = {
     setPool: (source_id: string, lic_key: string, pool: string) => req<void>("PUT", "/licenses/pool", { source_id, lic_key, pool }),
   },
   software: {
-    registry: (p: Record<string, string | number | boolean | undefined>) => req<Page<Product>>("GET", `/software${qs(p)}`),
+    registry: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<Product> & { source_errors?: ScopedSourceError[] }>("GET", `/software${qs(p)}`, undefined, { sourceId: scope }),
     rules: () => req<{ items: { key: string; name: string; description: string | null; builtin: boolean }[] }>("GET", "/software/rules"),
     grouped: (key: string, platform = "") => req<Grouped>("GET", `/software/grouped/${encodeURIComponent(key)}${qs({ platform })}`),
-    hosts: (params: ReportParams, offset = 0, limit = 100) => req<Page<SoftwareRow> & { summary: Summary; branches: Summary["branches"]; fetched_at: string }>("POST", `/software/hosts${qs({ offset, limit })}`, params),
-    productHosts: (id: number) => req<{ items: Host[]; total: number; active: number; inactive: number; activity_days: number; fetched_at: string }>("GET", `/software/${id}/hosts`),
+    hosts: (params: ReportParams, offset = 0, limit = 100, scope?: string) => req<Page<SoftwareRow> & { summary: Summary; branches: Summary["branches"]; fetched_at: string }>("POST", `/software/hosts${qs({ offset, limit })}`, params, { sourceId: scope }),
+    productHosts: (id: number, scope?: string) => req<{ items: Host[]; total: number; active: number; inactive: number; activity_days: number; fetched_at: string }>("GET", `/software/${id}/hosts`, undefined, { sourceId: scope }),
   },
   catalog: {
-    list: (p: Record<string, string | number | boolean | undefined>) => req<Page<CatalogItem> & { state: CatalogState }>("GET", `/catalog${qs(p)}`),
-    publishers: (p: Record<string, string | number | boolean | undefined>) => req<Page<{ publisher_key: string; publisher: string; products: number; max_hosts: number; top: string[] }>>("GET", `/catalog/publishers${qs(p)}`),
+    list: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<CatalogItem> & { state: CatalogState; states?: (CatalogState & ScopedSource)[] }>("GET", `/catalog${qs(p)}`, undefined, { sourceId: scope }),
+    publishers: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<ScopedSource & { publisher_key: string; publisher: string; products: number; max_hosts: number; top: string[] }>>("GET", `/catalog/publishers${qs(p)}`, undefined, { sourceId: scope }),
     state: () => req<CatalogState>("GET", "/catalog/state"),
-    rebuild: () => req<CatalogState>("POST", "/catalog/rebuild"),
+    rebuild: (scope?: string) => req<CatalogState>("POST", "/catalog/rebuild", undefined, { sourceId: scope }),
     search: (q: string, sourceIds: string[]) => req<{ items: { key: string; name: string; publisher: string; hosts: number; hosts_all: number; latest_version: string; component: boolean }[] }>("GET", `/catalog/search${qs({ q, source_ids: sourceIds.join(",") })}`),
-    product: (key: string, allHosts = false) => req<CatalogProductFull>("GET", `/catalog/products/${encodeURIComponent(key)}${qs({ all_hosts: allHosts })}`),
-    productHosts: (key: string, p: { version?: string; branch?: string | null; all_hosts?: boolean; offset?: number; limit?: number }) => req<Page<ProductHost> & { hidden_hosts: number; fetched_at: string }>("GET", `/catalog/products/${encodeURIComponent(key)}/hosts${qs(p)}`),
+    product: (key: string, allHosts = false, scope?: string) => req<CatalogProductFull>("GET", `/catalog/products/${encodeURIComponent(key)}${qs({ all_hosts: allHosts })}`, undefined, { sourceId: scope }),
+    productHosts: (key: string, p: { version?: string; branch?: string | null; all_hosts?: boolean; offset?: number; limit?: number }, scope?: string) => req<Page<ProductHost> & { hidden_hosts: number; fetched_at: string }>("GET", `/catalog/products/${encodeURIComponent(key)}/hosts${qs(p)}`, undefined, { sourceId: scope }),
     overrides: () => req<{ items: CatalogOverride[] }>("GET", "/catalog/overrides"),
     addOverride: (body: { kind: CatalogOverride["kind"]; from_key?: string | null; match_names?: string[]; to_key?: string | null; to_name?: string | null; to_publisher?: string | null; note?: string | null }) => req<{ items: CatalogOverride[] }>("POST", "/catalog/overrides", body),
     deleteOverride: (id: string) => req<void>("DELETE", `/catalog/overrides/${id}`),
@@ -600,10 +609,10 @@ export const api = {
     run: (id: string) => req<Job>("POST", `/checks/${id}/run`),
   },
   vulns: {
-    hosts: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VulnHost> & { summary: VulnSummary | null; unsupported?: string[] }>("GET", `/vulnerabilities/hosts${qs(p)}`),
-    products: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VulnProduct> & { fetched_at?: string; activity_days?: number; unsupported?: string[] }>("GET", `/vulnerabilities/products${qs(p)}`),
-    list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VulnDescr> & { summary?: VulnListSummary; unsupported?: string[] }>("GET", `/vulnerabilities/list${qs(p)}`),
-    host: (id: number) => req<{ host: Host; items: HostVuln[]; counts: Record<"critical" | "high" | "warning", number>; total: number; fetched_at: string; unsupported?: string[] }>("GET", `/vulnerabilities/hosts/${id}`),
+    hosts: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnHost> & { summary: VulnSummary | null; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/hosts${qs(p)}`, undefined, { sourceId: scope }),
+    products: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnProduct> & { fetched_at?: string; activity_days?: number; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/products${qs(p)}`, undefined, { sourceId: scope }),
+    list: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnDescr> & { summary?: VulnListSummary; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/list${qs(p)}`, undefined, { sourceId: scope }),
+    host: (id: number, scope?: string) => req<{ host: Host; items: HostVuln[]; counts: Record<"critical" | "high" | "warning", number>; total: number; fetched_at: string; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/hosts/${id}`, undefined, { sourceId: scope }),
   },
   protection: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<ProtHost> & { summary: ProtSummary | null; unsupported?: string[] }>("GET", `/protection${qs(p)}`),
   events: {
@@ -612,14 +621,14 @@ export const api = {
       host_id?: string; top_only?: boolean; offset: number; limit: number }, scope: string) =>
       req<Page<DetectionEvent>>("POST", "/events/detections/details", p, { sourceId: scope }),
     summary: (days: number, refresh?: boolean) => req<EvSummary>("GET", `/events/summary${qs({ days, refresh })}`),
-    list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<SecEvent> & { days?: number; unsupported?: string[] }>("GET", `/events${qs(p)}`),
+    list: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<SecEvent> & { days?: number; unsupported?: string[] }>("GET", `/events${qs(p)}`, undefined, { sourceId: scope }),
   },
   hosts: {
-    hardware: (id: number) => req<HostHardware>("GET", `/hosts/${id}/hardware`),
-    vulns: (id: number, external = true, offset = 0) => req<HostVulnsAll>("GET", `/hosts/${id}/vulnerabilities?group=product&limit=100&offset=${offset}${external ? "" : "&external=false"}`),
-    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean) => req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external })}`),
-    list: (p: Record<string, string | number | boolean | undefined>) => req<Page<Host> & { hidden: number; activity_days: number; fetched_at: string }>("GET", `/hosts${qs(p)}`),
-    one: (id: number) => req<{ host: Host; activity_days: number; fetched_at: string; software: { install_id: number; product_id: number; name: string; version: string; publisher: string; install_date: string | null }[]; kaspersky: { product_code: string; product: string; build: string; state: string; av_bases_date: string | null; is_av: boolean; has_rtp: boolean }[] }>("GET", `/hosts/${id}`),
+    hardware: (id: number, scope?: string) => req<HostHardware>("GET", `/hosts/${id}/hardware`, undefined, { sourceId: scope }),
+    vulns: (id: number, external = true, offset = 0, scope?: string) => req<HostVulnsAll>("GET", `/hosts/${id}/vulnerabilities?group=product&limit=100&offset=${offset}${external ? "" : "&external=false"}`, undefined, { sourceId: scope }),
+    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean, scope?: string) => req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external })}`, undefined, { sourceId: scope }),
+    list: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<Host> & { hidden: number; activity_days: number; fetched_at: string | null; snapshot?: string; not_ready?: string[]; stale_sources?: string[] }>("GET", `/hosts${qs(p)}`, undefined, { sourceId: scope }),
+    one: (id: number, scope?: string) => req<{ host: Host; activity_days: number; fetched_at: string; software: { install_id: number; product_id: number; name: string; version: string; publisher: string; install_date: string | null }[]; kaspersky: { product_code: string; product: string; build: string; state: string; av_bases_date: string | null; is_av: boolean; has_rtp: boolean }[] }>("GET", `/hosts/${id}`, undefined, { sourceId: scope }),
   },
   eol: {
     summary: (zone = "", sourceId = "") => req<EolSummary>("GET", `/eol/summary${qs({ zone, source_id: sourceId })}`),
@@ -632,7 +641,7 @@ export const api = {
     delMapping: (id: string) => req<void>("DELETE", `/eol/mappings/${id}`),
     unmatched: (q = "") => req<{ items: { catalog_key: string; name: string; publisher: string; hosts: number; source: string }[]; ambiguous: { catalog_key: string; name: string; publisher: string; hosts: number; reason: string; source: string }[] }>("GET", `/eol/unmatched${qs({ q })}`),
     recalc: () => req<{ queued: number }>("POST", "/eol/recalc"),
-    host: (sid: string, hid: number) => req<{ items: EolFinding[] }>("GET", `/eol/hosts/${sid}/${hid}`),
+    host: (sid: string, hid: number) => req<{ items: EolFinding[] }>("GET", `/eol/hosts/${sid}/${hid}`, undefined, { sourceId: sid }),
   },
   hier: {
     access: () => req<{ allowed: boolean; admin: boolean }>("GET", "/hier/access"),
@@ -687,7 +696,7 @@ export const api = {
   },
   devices: {
     list: (p: Record<string, string | number | boolean | undefined | null>) => req<DevicesPage>("GET", `/devices${qs(p)}`),
-    sessions: (p: Record<string, string | number | boolean | undefined | null>) => req<SessionsNow>("GET", `/devices/sessions${qs(p)}`),
+    sessions: (p: Record<string, string | number | boolean | undefined | null>, sourceId?: string) => req<SessionsNow>("GET", `/devices/sessions${qs(p)}`, undefined, { sourceId }),
     status: () => req<DevicesStatus>("GET", "/devices/status"),
     poll: () => req<{ queued: number }>("POST", "/devices/poll"),
     card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
@@ -740,7 +749,7 @@ export const api = {
     setClass: (catalog_key: string, category: VdbCategory | "", note = "") => req<{ catalog_key: string; category: VdbCategory; manual: boolean }>("POST", "/vdb/classes", { catalog_key, category, note }),
     seen: (keys: string[], all = false) => req<VdbCounts>("POST", "/vdb/findings/seen", { keys, all }),
     counts: (keys: string[]) => req<{ items: Record<string, { total: number; kev: number; critical: number; confirmed: number }> }>("GET", `/vdb/catalog-counts${qs({ keys: keys.join(",") })}`),
-    product: (key: string) => req<{ items: (VdbVulnRow & { versions: string[] })[]; total: number }>("GET", `/vdb/products/${encodeURIComponent(key).replace(/%2F/g, "/")}`),
+    product: (key: string, scope?: string) => req<{ items: (VdbVulnRow & { versions: string[] })[]; total: number }>("GET", `/vdb/products/${encodeURIComponent(key).replace(/%2F/g, "/")}`, undefined, { sourceId: scope }),
     host: (id: number) => req<{ items: { key: string; title: string; severity_ru: string; sev_rank: number; exploited: boolean; product: string; version: string; status: VdbStatus; status_ru: string; basis: string }[]; total?: number; catalog: boolean }>("GET", `/vdb/hosts/${id}`),
     mappings: () => req<{ items: VdbMapping[] }>("GET", "/vdb/mappings"),
     addMapping: (b: { vendor_key?: string; product: string; catalog_key: string; action: "map" | "exclude"; note?: string }) => req<{ id: string }>("POST", "/vdb/mappings", b),

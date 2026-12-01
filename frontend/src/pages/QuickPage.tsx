@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Ctx } from "../App";
-import { api, type Job, type QuickPrefs } from "../api";
+import { api, type Job, type OvMetric, type OverviewAttention, type QuickPrefs } from "../api";
 import { Icon, type IconName } from "../components/Icons";
 import { GlobalSearch } from "../components/GlobalSearch";
+import { OverviewHostsDrawer } from "./DashboardPage";
+import { usePanel } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
 import { PageHead } from "../components/ui";
-import { DEFAULT_ITEMS, DEFAULT_REPORTS, FUNCTIONS, QUICK_ACTIONS, QUICK_REPORTS, roleOk, type QuickReportDef, type Role } from "../navModel";
+import { ADMIN_SOURCE_ALIASES, DEFAULT_ITEMS, DEFAULT_REPORTS, FUNCTIONS, QUICK_ACTIONS, QUICK_REPORTS, roleOk, type QuickReportDef, type Role } from "../navModel";
 import { readRecent } from "../recent";
 import { fmt, num } from "../util";
 
 /** «Быстрый доступ»: стартовая рабочая панель. Частые действия и готовые отчёты настраиваются под себя (избранное, порядок, восстановление исходного набора) и хранятся в профиле;
  *  «Требует внимания» — показатели с переходом к выборке; «Последняя работа» — разделы и карточки, открытые на этом устройстве. Видны только разрешённые роли действия и отчёты. */
 interface Card { id: string; title: string; hint: string; icon: IconName; to?: string; search?: "hosts" | "software" | "users" | "vuln" }
-interface Tile { id: string; label: string; value: number; to?: string; tone: "bad" | "warn" | "info"; hint?: string; icon: IconName }
+interface Tile { id: string; label: string; value: number; to?: string; metric?: OvMetric; tone: "bad" | "warn" | "info"; hint?: string; icon: IconName }
 
 export const SEARCH_EVENT = "kc:search";
 
@@ -21,7 +23,8 @@ function useCards(ctx: Ctx) {
   const role = ctx.me.user.role as Role;
   return useCallback((id: string): Card | null => {
     if (id.startsWith("fn:")) {
-      const f = FUNCTIONS.find((x) => x.to === id.slice(3));
+      const path = id.slice(3);
+      const f = FUNCTIONS.find((x) => x.to === (ADMIN_SOURCE_ALIASES[path] ?? path));
       return f && roleOk(f.roles, role) && (!f.hier || ctx.hier) ? { id, title: f.title, hint: f.group, icon: f.icon, to: f.to } : null;
     }
     const a = QUICK_ACTIONS.find((x) => x.id === id);
@@ -159,53 +162,76 @@ function Picker({ kind, ctx, have, onPick, onClose }: { kind: "items" | "reports
 /** «Требует внимания»: каждая плитка — выборка с переходом; источники данных независимы, сбой одного не прячет остальные. */
 function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; edit: boolean; onHide: (id: string, on: boolean) => void }) {
   const role = ctx.me.user.role as Role;
-  const [tiles, setTiles] = useState<Tile[] | null>(null);
   const days = ctx.me.activity_days;
-  const sid = ctx.current?.id;
+  const scope = ctx.all ? "all" : ctx.current?.id;
+  const scopeKey = ctx.all ? ctx.sources.map((s) => s.id).sort().join(",") : scope;
+  const [coverage, setCoverage] = useState<{ key: string | undefined; result?: OverviewAttention } | null>(null);
+  const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string; scope: string }>("attention-hosts");
+  const [other, setOther] = useState<Tile[] | null>(null);
+  const canReport = role !== "viewer";
+  useEffect(() => {
+    if (!scope) return;
+    let alive = true;
+    api.overviewAttention(days, scope)
+      .then((result) => { if (alive) setCoverage({ key: scopeKey, result }); })
+      .catch(() => { if (alive) setCoverage({ key: scopeKey }); });
+    return () => { alive = false; };
+  }, [scope, scopeKey, days]);
   useEffect(() => {
     let alive = true;
-    const out: Tile[] = [];
-    const bad = ctx.sources.filter((s) => s.last_check_ok === false);
-    if (bad.length) out.push({ id: "src-err", label: "Ошибки источников", value: bad.length, to: ctx.me.user.is_admin ? "/admin?tab=sources" : undefined, tone: "bad", hint: bad.slice(0, 2).map((s) => s.name).join(", "), icon: "database" });
-    const jobs: Promise<void>[] = [
-      sid ? api.overview(days).then((o) => {
-        const t = o.totals;
-        if (t?.rtp_off) out.push({ id: "rtp", label: "Защита не работает", value: t.rtp_off, to: "/protection?problem=rtp_off", tone: "bad", icon: "shieldPulse" });
-        if (t?.no_av) out.push({ id: "noav", label: "Компьютеры без антивируса", value: t.no_av, to: "/protection?problem=no_av", tone: "bad", icon: "alert" });
-        if (t?.bases_old) out.push({ id: "bases", label: "Устаревшие базы", value: t.bases_old, to: "/protection?problem=bases_old", tone: "warn", icon: "clock" });
-        if (o.security?.hosts_crit) out.push({ id: "crit", label: "Устройства с критическими уязвимостями", value: o.security.hosts_crit, to: "/vulnerabilities", tone: "bad", icon: "bug" });
-      }).catch(() => undefined) : Promise.resolve(),
-      api.reports.list(false).then((r) => {
-        const run = r.items.filter((j: Job) => j.status === "queued" || j.status === "running");
-        const fail = r.items.filter((j: Job) => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 86_400_000);
-        if (run.length) out.push({ id: "job-run", label: "Отчёты в работе", value: run.length, to: "/reports", tone: "info", hint: run[0].title, icon: "play" });
-        if (fail.length) out.push({ id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.length, to: "/reports", tone: "warn", hint: fail[0].title, icon: "alert" });
-      }).catch(() => undefined),
-    ];
+    setOther(null);
+    const jobs: Promise<Tile[]>[] = [api.reports.list(false).then((r) => {
+      const tiles: Tile[] = [];
+      const run = r.items.filter((j: Job) => j.status === "queued" || j.status === "running");
+      const fail = r.items.filter((j: Job) => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 86_400_000);
+      if (run.length) tiles.push({ id: "job-run", label: "Отчёты в работе", value: run.length, to: "/reports", tone: "info", hint: run[0].title, icon: "play" });
+      if (fail.length) tiles.push({ id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.length, to: "/reports", tone: "warn", hint: fail[0].title, icon: "alert" });
+      return tiles;
+    })];
     if (role !== "viewer") {
       jobs.push(api.bi.matches({ level: "needs_manual", limit: 1 }).then((r) => {
-        const c = (r as { counts?: Record<string, number> }).counts ?? {};
-        if (c.needs_manual) out.push({ id: "bi-manual", label: "Сопоставление BI требует решения", value: c.needs_manual, to: "/devices?tab=match", tone: "warn", icon: "branch" });
-      }).catch(() => undefined));
-      jobs.push(api.bi.devices({ filter: "unknown_owner", limit: 1 }).then((r) => {
-        if (r.total) out.push({ id: "bi-owner", label: "Устройства без подтверждённого владельца", value: r.total, to: "/devices?tab=bi", tone: "warn", icon: "users" });
-      }).catch(() => undefined));
+        const c = (r as { counts?: Record<string, number> }).counts;
+        return c?.needs_manual ? [{ id: "bi-manual", label: "Сопоставление BI требует решения", value: c.needs_manual, to: "/devices?tab=match", tone: "warn", icon: "branch" }] : [];
+      }), api.bi.devices({ filter: "unknown_owner", limit: 1 }).then((r) =>
+        r.total ? [{ id: "bi-owner", label: "Устройства без подтверждённого владельца", value: r.total, to: "/devices?tab=bi", tone: "warn", icon: "users" }] : []));
     }
-    void Promise.all(jobs).then(() => { if (alive) setTiles(out.sort((a, b) => ({ bad: 0, warn: 1, info: 2 })[a.tone] - ({ bad: 0, warn: 1, info: 2 })[b.tone])); });
+    void Promise.allSettled(jobs).then((results) => {
+      if (alive) setOther(results.flatMap((r) => r.status === "fulfilled" ? r.value : []));
+    });
     return () => { alive = false; };
-  }, [sid, days, role, ctx.sources]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [role]);
+  const answer = coverage?.key === scopeKey ? coverage : null;
+  const result = answer?.result;
+  const pending = !!scope && !answer;
+  const partial = !!scope && !!answer && (!result || result.scope.ok < result.scope.sources || !!result.security.snapshot_missing);
+  const t = result?.totals;
+  const crit = result?.security.hosts_crit;
+  const bad = ctx.sources.filter((s) => s.last_check_ok === false);
+  const tiles = [...(other ?? [])];
+  if (bad.length) tiles.push({ id: "src-err", label: "Ошибки источников", value: bad.length, to: ctx.me.user.is_admin ? "/admin?tab=sources" : undefined, tone: "bad", hint: bad.slice(0, 2).map((s) => s.name).join(", "), icon: "database" });
+  if (t?.rtp_off) tiles.push({ id: "rtp", label: "Защита не работает", value: t.rtp_off, metric: "rtp_off", tone: "bad", icon: "shieldPulse" });
+  if (t?.no_av) tiles.push({ id: "noav", label: "Компьютеры без антивируса", value: t.no_av, metric: "no_av", tone: "bad", icon: "alert" });
+  if (t?.bases_old) tiles.push({ id: "bases", label: "Устаревшие базы", value: t.bases_old, metric: "bases_old", tone: "warn", icon: "clock" });
+  if (crit) tiles.push({ id: "crit", label: "Устройства с критическими уязвимостями", value: crit, metric: "crit_vuln", tone: "bad", icon: "bug" });
+  const severity = { bad: 0, warn: 1, info: 2 };
+  tiles.sort((a, b) => severity[a.tone] - severity[b.tone] || a.id.localeCompare(b.id));
   const shown = (tiles ?? []).filter((t) => edit || !hidden.includes(t.id));
   return (
     <div className="qa-att">
       <div className="qa-head"><h2>Требует внимания</h2>{tiles && <span className="count">{num(shown.length)}</span>}</div>
-      {!tiles ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
-        : !shown.length ? <p className="qa-ok"><Icon name="checkCircle" size={16} />Срочных проблем не видно: защита, источники и задания в порядке.</p>
+      {partial && <p className="muted small" role="status">Данные KSC неполные. Показаны доступные источники.</p>}
+      {!shown.length && (pending || other === null) ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
+        : !shown.length ? (partial ? null : <p className="qa-ok"><Icon name="checkCircle" size={16} />Срочных проблем не видно: защита, источники и задания в порядке.</p>)
         : <ul className="qa-tiles">{shown.map((t) => {
           const body = <><span className="qa-ic sm"><Icon name={t.icon} size={16} /></span><span className="qa-n">{num(t.value)}</span><span className="qa-l">{t.label}{t.hint && <small>{t.hint}</small>}</span></>;
           return <li key={t.id} className={`qa-tile ${t.tone} ${hidden.includes(t.id) ? "off" : ""}`}>
-            {t.to && !edit ? <Link to={t.to}>{body}</Link> : <span className="qa-tile-in">{body}</span>}
+            {t.metric && scope && !edit ? <button type="button" className="qa-open" onClick={() => setPanel({ metric: t.metric!, title: t.label, scope })}>{body}</button>
+              : t.to && !edit ? <Link to={t.to}>{body}</Link> : <span className="qa-tile-in">{body}</span>}
             {edit && <button type="button" className="btn mini ghost" onClick={() => onHide(t.id, !hidden.includes(t.id))}>{hidden.includes(t.id) ? "Показать" : "Скрыть"}</button>}</li>;
         })}</ul>}
+      {pending && shown.length > 0 && <p className="muted small" role="status">Обновляем показатели KSC…</p>}
+      {panel && scope && panel.scope === scope && <OverviewHostsDrawer ctx={ctx} days={days} metric={panel.metric} title={panel.title}
+        canReport={canReport} onClose={() => setPanel(null)} />}
     </div>
   );
 }

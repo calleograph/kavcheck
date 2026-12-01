@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ApiError, type SessionsNow as Data } from "../../api";
 import type { Ctx } from "../../App";
 import { FilterBar } from "../../components/FilterBar";
@@ -16,14 +16,26 @@ export default function SessionsNow({ ctx }: { ctx: Ctx }) {
   const [online, setOnline] = useKept("sn.online", true); const [service, setService] = useKept("sn.service", false);
   const [picked, setPicked] = useState<string[]>([]);
   const [applied, setApplied] = useState({ q, host });
-  const [d, setD] = useState<Data | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false); const [report, setReport] = useState(false);
+  const scope = ctx.all ? "all" : ctx.current?.id;
+  const pickedIds = ctx.all ? picked.filter((id) => ctx.sources.some((s) => s.id === id)).join(",") : "";
+  const key = JSON.stringify([scope, pickedIds, applied, online, service]);
+  const sequence = useRef(0);
+  const [answer, setAnswer] = useState<{ key: string; data: Data } | null>(null);
+  const d = answer?.key === key ? answer.data : null;
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false); const [report, setReport] = useState(false);
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, host }), 450); return () => window.clearTimeout(t); }, [q, host]);
   const load = useCallback(async () => {
+    if (!scope) return;
+    const seq = ++sequence.current;
     setBusy(true); setErr("");
-    try { setD(await api.devices.sessions({ q: applied.q, host: applied.host, online, show_service: service || undefined, source_ids: picked.join(",") || undefined })); }
-    catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); }
-  }, [applied, online, service, picked]);
-  useEffect(() => { void load(); }, [load, ctx.current?.id, ctx.all]);
+    try {
+      const data = await api.devices.sessions({ q: applied.q, host: applied.host, online, show_service: service || undefined, source_ids: pickedIds || undefined }, scope);
+      if (sequence.current === seq) setAnswer({ key, data });
+    } catch (e) {
+      if (sequence.current === seq) setErr((e as ApiError).message);
+    } finally { if (sequence.current === seq) setBusy(false); }
+  }, [applied, online, service, scope, pickedIds, key]);
+  useEffect(() => { void load(); return () => { sequence.current += 1; }; }, [load]);
   const choices = d?.choices ?? [];
   const chips = [...(q ? [{ id: "q", label: `Пользователь: ${q}`, onRemove: () => setQ("") }] : []), ...(host ? [{ id: "h", label: `Компьютер: ${host}`, onRemove: () => setHost("") }] : []),
     ...(!online ? [{ id: "on", label: "Включая не в сети", onRemove: () => setOnline(true) }] : []), ...(service ? [{ id: "sv", label: "Служебные и системные", onRemove: () => setService(false) }] : [])];
@@ -64,6 +76,6 @@ export default function SessionsNow({ ctx }: { ctx: Ctx }) {
     {d && <p className="muted small">Всего: {num(d.total)} {d.total === 1 ? "сеанс" : "сеансов"} · пользователей {num(new Set(d.items.map((r) => r.login.toLowerCase())).size)} · компьютеров {num(new Set(d.items.map((r) => `${r.source_id}:${r.host_id}`)).size)}</p>}
     {report && <QuickReportPanel kind="quick_sessions" title="Отчёт: кто сейчас в системе" lede="Пользователи в текущем списке вошедших KSC по условиям вкладки" options={{ scope: false }}
       params={{ q: applied.q || undefined, host: applied.host || undefined, online_only: online, show_service: service || undefined }}
-      sourceIds={picked.length ? picked : ctx.all ? ctx.sources.map((s) => s.id) : []} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+      sourceIds={pickedIds ? pickedIds.split(",") : ctx.all ? ctx.sources.map((s) => s.id) : scope ? [scope] : []} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
   </>);
 }

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth.deps import SessionUser, current_source, get_db, require_analyst, require_user
+from ..auth.deps import SessionUser, current_source, get_db, is_all, require_analyst, require_user, source_scope
 from ..bi.read import attach_owners
 from ..ksc import catalog as C
 from ..ksc.driver import KscError, Session
@@ -21,6 +21,7 @@ from ..reports import audit
 from ..reports.runner import conn_params
 from ..services import catalog as svc
 from ..services.audit import write_audit
+from ..services.sources import deduplicate_sources
 from .schemas import OverrideIn, PreviewIn
 
 router = APIRouter(tags=["catalog"])
@@ -37,23 +38,43 @@ async def _state(db: AsyncSession, source_id: uuid.UUID) -> dict:
     return svc.state_out(st, await svc.effective_status(st))
 
 
+def _with_sources(out, sources):
+    names = {str(src.id): src.name for src in sources}
+    for item in out["items"]:
+        item["source"] = names[item["source_id"]]
+
+
 @router.get("/catalog")
-async def catalog(q: str = Query("", max_length=200), publisher: str = Query("", max_length=160), platform: str = Query("", pattern=r"^(windows|linux)?$"),
+async def catalog(request: Request, q: str = Query("", max_length=200), publisher: str = Query("", max_length=160), platform: str = Query("", pattern=r"^(windows|linux)?$"),
                   sort: str = Query("hosts", pattern=r"^(hosts|name|publisher|versions|first_seen)$"), desc: bool = True, all_hosts: bool = False, components: bool = False,
                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), roots: bool = False, family: str = Query("", max_length=160),
-                  su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
+                  su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Продукты источника: название, производитель, версии, ветки, компьютеры (только активные — если не запрошен показ всех).
     roots — только основные продукты семейств; family — компоненты одного семейства."""
-    out = await svc.query(db, src.id, q=q, publisher_key=publisher, platform=platform, sort=sort, desc=desc, all_hosts=all_hosts, components=components, offset=offset,
+    sources, _ = deduplicate_sources(sources)
+    scope = [s.id for s in sources] if is_all(request) else sources[0].id
+    out = await svc.query(db, scope, q=q, publisher_key=publisher, platform=platform, sort=sort, desc=desc, all_hosts=all_hosts, components=components, offset=offset,
                           limit=limit, roots=roots, family=family)
-    out["state"] = await _state(db, src.id)
+    if isinstance(scope, list):
+        from ..models import CatalogState
+        data = (await db.execute(select(CatalogState).where(CatalogState.source_id.in_(scope)))).scalars().all()
+        states = {st.source_id: svc.state_out(st, await svc.effective_status(st)) for st in data}
+        out["states"] = [{"source_id": str(src.id), "source": src.name, **states.get(src.id, svc.state_out(None))} for src in sources]
+        _with_sources(out, sources)
+    else:
+        out["state"] = await _state(db, scope)
     return out
 
 
 @router.get("/catalog/publishers")
-async def publishers(q: str = Query("", max_length=200), all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                     su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
-    return await svc.publishers(db, src.id, q=q, all_hosts=all_hosts, offset=offset, limit=limit)
+async def publishers(request: Request, q: str = Query("", max_length=200), all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                     su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+    sources, _ = deduplicate_sources(sources)
+    scope = [s.id for s in sources] if is_all(request) else sources[0].id
+    out = await svc.publishers(db, scope, q=q, all_hosts=all_hosts, offset=offset, limit=limit)
+    if isinstance(scope, list):
+        _with_sources(out, sources)
+    return out
 
 
 @router.get("/catalog/state")

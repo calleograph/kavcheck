@@ -126,6 +126,18 @@ class RuleIn(BaseModel):
 class ReportParams(Params):
     """Параметры отчёта: выбор программ (идентификаторы, правило + ветки, шаблон названия), диапазон версий, активность, платформа, группа."""
     product_ids: list[int] = []
+    product_sources: dict[str, list[int]] = Field(default_factory=dict, max_length=50)
+    publisher_contains: MaskText = None
+    version_prefix: str | None = Field(default=None, max_length=100)
+    registry_q: MaskText = None
+
+    @field_validator("product_sources")
+    @classmethod
+    def _product_sources(cls, values):
+        if sum(map(len, values.values())) > 5000 or any(not v or any(x < 1 or x > 2**63 - 1 for x in v) for v in values.values()):
+            raise ValueError("Некорректный выбор записей реестра")
+        return {str(uuid.UUID(k)): v for k, v in values.items()}
+
     rule: str | None = Field(default=None, max_length=64)
     branches: list[str] = []
     name_like: str | None = Field(default=None, max_length=200)
@@ -231,18 +243,36 @@ class QuickVulns(QuickScope):
     product_names: list[str] = Field(default_factory=list, max_length=50)
     product_like: MaskText = None                          # поиск по названию программы (условие страницы «Компьютеры» раздела «Уязвимости»)
     host_ids: list[int] = Field(default_factory=list, max_length=500)
+    source_refs: list[list[str]] = Field(default_factory=list, max_length=5000)
     severity: Literal["", "critical", "high", "warning"] = ""
     patchable: bool = False
 
     @model_validator(mode="after")
     def _normalise(self):
         # без выбора — отчёт по условиям страницы (все действующие обнаружения с учётом опасности, поиска, группы, зоны); объём ограничен пределом отчёта
+        for ref in self.source_refs:
+            if len(ref) != 3 or ref[1] not in ("descr_ids", "vp_ids", "host_ids", "product_names"):
+                raise ValueError("Некорректная ссылка на запись источника")
+            ref[0] = str(uuid.UUID(ref[0]))
+            value = ref[2]
+            if ref[1] == "product_names":
+                if not value or len(value) > 300:
+                    raise ValueError("Некорректное название программы")
+            elif not value.isascii() or not value.isdigit() or len(value) > 19 or not 1 <= int(value) <= 2**63 - 1:
+                raise ValueError("Некорректный идентификатор записи")
         self.cves = [c.strip().upper() for c in self.cves if c.strip()]
         return self
 
 
+class QuickHostRef(BaseModel):
+    source_id: uuid.UUID
+    host_id: int = Field(ge=1, le=2**63 - 1)
+
+
 class QuickHosts(QuickScope):
     """Отчёт по компьютерам: по выбранным (до 500) либо — без выбора — по условиям страницы «Компьютеры» (поиск, группа, ОС, давность связи, зона)."""
+    prepared: bool = False
+    host_refs: list[QuickHostRef] = Field(default_factory=list, max_length=500)
     host_ids: list[int] = Field(default_factory=list, max_length=500)
     os_contains: MaskText = None
     inactive_only: bool = False
@@ -450,8 +480,9 @@ class QuickAd(Params):
 
 class QuickAdmin(Params):
     """Таблицы администрирования: вид и фильтры страницы (журнал событий — текст, уровень, компонент, период; журнал действий — текст, действие, период; компоненты — статус; импорт BI — источник)."""
-    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox)$")
+    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|access_rules|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox)$")
     q: str = Field(default="", max_length=200)
+    role: Literal["", "admin", "non_admin"] = ""
     level: str = Field(default="", pattern=r"^(|debug|info|warn|error)$")
     category: str = Field(default="", max_length=24)
     range: str = Field(default="", pattern=r"^(|1h|24h|7d|30d)$")

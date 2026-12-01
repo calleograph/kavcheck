@@ -1,13 +1,15 @@
 import { AdminReportButton } from "../../components/QuickReport";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type AdminUser, type ApiError } from "../../api";
 import type { Ctx } from "../../App";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { Empty, Segmented, SkelRows, MaskHint } from "../../components/ui";
+import { Empty, Segmented, SkelRows, MaskHint, Tabs } from "../../components/ui";
 import { fmt } from "../../util";
 import { RoleGuide, RoleSelect } from "../../components/RoleGuide";
+import DirectoryAccessRules from "./DirectoryAccessRules";
 
 const ROLE: Record<string, [string, string]> = { admin: ["Администратор", "accent"], analyst: ["Аналитик", ""], security: ["Специалист по ИБ", "accent"], viewer: ["Просмотр", "outline"], zone: ["Ответственный за зону", "outline"] };
 const RIGHTS: [string, boolean, boolean, boolean][] = [
@@ -35,7 +37,7 @@ function RolesAndPolicy() {
           <thead><tr><th>Что доступно</th><th className="ta-c">Просмотр</th><th className="ta-c">Аналитик</th><th className="ta-c">Администратор</th></tr></thead>
           <tbody>{RIGHTS.map(([t, v, a, ad]) => <tr key={t}><td>{t}</td>{[v, a, ad].map((x, i) => <td key={i} className="ta-c">{x ? <Icon name="check" size={16} className="ok-text" /> : <span className="faint">—</span>}</td>)}</tr>)}</tbody>
         </table></div>
-        <p className="muted small pad">Доменным пользователям роль и источники назначают правила групп (Администрирование → LDAPS → Правила доступа) при каждом входе. Локальные учётные записи — резервный способ входа.</p>
+        <p className="muted small pad">Для доменных учётных записей роль и доступ к KSC назначаются по правилам каталога при входе.</p>
       </div>
       <div className="card">
         <h2>Двухфакторная аутентификация</h2>
@@ -68,49 +70,118 @@ function ResetTotp({ user, onClose, onDone }: { user: AdminUser; onClose: () => 
   );
 }
 
-export default function UsersAdmin({ ctx }: { ctx: Ctx }) {
+function AssignLocalAdmin({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [accounts, setAccounts] = useState<AdminUser[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.admin.users().then(({ items }) => setAccounts(items.filter((u) => u.auth_source === "local" && u.role !== "admin")))
+      .catch((e) => setErr((e as ApiError).message));
+  }, []);
+  const assign = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selected || busy) return;
+    setBusy(true);
+    setErr("");
+    try { await api.admin.patchUser(selected, { role: "admin" }); onDone(); }
+    catch (e) { setErr((e as ApiError).message); setBusy(false); }
+  };
+  return (
+    <Modal title="Назначить локального администратора" onClose={onClose}>
+      <form onSubmit={assign}>
+        {accounts?.length ? <label>Локальная учётная запись<select value={selected} onChange={(e) => setSelected(e.target.value)} required>
+          <option value="">Выберите пользователя</option>
+          {accounts.map((u) => <option key={u.id} value={u.id}>{u.display_name} ({u.username}){u.is_active ? "" : " · отключён"}</option>)}
+        </select></label> : accounts ? <p className="muted small">Нет локальных учётных записей, которым можно назначить эту роль.</p> : !err && <SkelRows rows={1} cols={1} />}
+        {selected && <p className="help">Администратор получает доступ к управлению KAV Checker и всем источникам KSC.</p>}
+        {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
+        <div className="modal-foot"><button type="button" className="btn ghost" onClick={onClose}>Отмена</button>
+          <button type="submit" className="btn primary" aria-busy={busy} disabled={!selected || busy}>Назначить</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+export default function UsersAdmin({ ctx, administrators = false }: { ctx: Ctx; administrators?: boolean }) {
+  const [sp, setSp] = useSearchParams();
+  if (administrators) return (
+    <div className="stack">
+      <section className="card">
+        <div className="card-head"><h2>Учётные записи администраторов</h2></div>
+        <UserAccounts ctx={ctx} administrators />
+      </section>
+      <section className="card">
+        <div className="card-head"><h2>Назначения из каталога</h2></div>
+        <DirectoryAccessRules sources={ctx.sources} administrators />
+      </section>
+    </div>
+  );
+  const view = sp.get("view") === "directory" ? "directory" : "accounts";
+  return (
+    <div className="stack">
+      <Tabs label="Управление пользователями" value={view} items={[{ id: "accounts", label: "Учётные записи" }, { id: "directory", label: "Правила каталога" }]}
+        onChange={(id) => setSp(id === "directory" ? { tab: "users", view: id } : { tab: "users" })} />
+      {view === "directory" ? <DirectoryAccessRules sources={ctx.sources} /> : <>
+        <UserAccounts ctx={ctx} />
+        <RolesAndPolicy />
+      </>}
+    </div>
+  );
+}
+
+function UserAccounts({ ctx, administrators = false }: { ctx: Ctx; administrators?: boolean }) {
   const [items, setItems] = useState<AdminUser[] | null>(null);
   const [q, setQ] = useState(""); const [err, setErr] = useState("");
   const [edit, setEdit] = useState<Partial<AdminUser> & { password?: string; isNew?: boolean } | null>(null);
   const [del, setDel] = useState<AdminUser | null>(null);
   const [reset, setReset] = useState<AdminUser | null>(null);
+  const [assign, setAssign] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, show] = useToast();
   const load = useCallback(() => api.admin.users(q).then((r) => setItems(r.items)).catch((e) => setErr((e as ApiError).message)), [q]);
   useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [load]);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!edit) return; setErr(""); setBusy(true);
-    const body = { display_name: edit.display_name, email: edit.email || null, role: edit.role, is_active: edit.is_active, all_sources: edit.all_sources, source_ids: edit.source_ids ?? [], must_change_password: edit.must_change_password, ...(edit.password ? { password: edit.password } : {}) };
+    const body = {
+      display_name: edit.display_name, email: edit.email || null, is_active: edit.is_active,
+      ...(edit.auth_source === "ldap" ? {} : {
+        role: edit.role, all_sources: edit.all_sources, source_ids: edit.source_ids ?? [], must_change_password: edit.must_change_password,
+        ...(edit.password ? { password: edit.password } : {}),
+      }),
+    };
     try { if (edit.isNew) await api.admin.createUser({ username: edit.username, ...body }); else await api.admin.patchUser(edit.id!, body); show(edit.isNew ? "Пользователь создан" : "Изменения сохранены"); setEdit(null); await load(); } catch (x) { setErr((x as ApiError).message); }
     setBusy(false);
   };
   const toggleSrc = (id: string) => setEdit((u) => { if (!u) return u; const s = new Set(u.source_ids ?? []); if (s.has(id)) s.delete(id); else s.add(id); return { ...u, source_ids: [...s] }; });
+  const rows = items?.filter((u) => (u.role === "admin") === administrators);
   return (
     <>
       <div className="toolbar">
         <div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Имя или логин" aria-label="Поиск пользователя" /><MaskHint /></div>
-        <AdminReportButton view="users" title="пользователи" params={{ q }} />
-        <button className="btn primary" onClick={() => { setErr(""); setEdit({ isNew: true, username: "", display_name: "", role: "viewer", is_active: true, all_sources: true, source_ids: [], must_change_password: true }); }}><Icon name="plus" />Локальный пользователь</button>
-        <p className="note">Доменные пользователи появляются после первого входа; их роль и источники задают правила групп в разделе LDAPS. Права ролей и политика второго фактора — ниже.</p>
+        <AdminReportButton view="users" title={administrators ? "администраторы" : "пользователи"} params={{ q, role: administrators ? "admin" : "non_admin" }} />
+        {administrators && <button className="btn" onClick={() => setAssign(true)}>Назначить локального</button>}
+        <button className="btn primary" onClick={() => { setErr(""); setEdit({ isNew: true, username: "", display_name: "", role: administrators ? "admin" : "viewer", is_active: true, all_sources: true, source_ids: [], must_change_password: true }); }}><Icon name="plus" />{administrators ? "Локальный администратор" : "Локальный пользователь"}</button>
+        {!administrators && <p className="note">Права доменных пользователей задаются в <Link to="/admin?tab=users&view=directory">правилах каталога</Link>. Назначения администраторов доступны в разделе <Link to="/admin?tab=admins">Администраторы</Link>.</p>}
       </div>
       {err && !edit && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="table-scroll">
-        {!items ? <SkelRows cols={6} /> : (
+        {!rows ? <SkelRows cols={6} /> : (
           <table className="table">
             <thead><tr><th>Пользователь</th><th className="hide-sm">Вход</th><th>Роль</th><th className="hide-sm">Источники</th><th className="hide-sm">2FA</th><th className="hide-sm">Последний вход</th><th className="hide-sm">Статус</th><th><span className="sr-only">Действия</span></th></tr></thead>
-            <tbody>{items.map((u) => { const [rl, rc] = ROLE[u.role]; return (
+            <tbody>{rows.map((u) => { const [rl, rc] = ROLE[u.role]; return (
               <tr key={u.id}><td><b>{u.display_name}</b><span className="sub mono">{u.username}{u.email ? `, ${u.email}` : ""}</span>{!u.is_active && <span className="badge warn only-sm">отключён</span>}</td><td className="hide-sm">{u.auth_source === "local" ? "Локальный" : "Домен (LDAPS)"}</td><td><span className={`badge ${rc}`}>{rl}</span></td>
                 <td className="small hide-sm">{u.role === "admin" || u.all_sources ? "Все" : u.source_ids.map((id) => ctx.sources.find((s) => s.id === id)?.name ?? "удалённый").join(", ") || <span className="warn-text">нет доступа</span>}</td>
                 <td className="hide-sm">{u.totp_enabled ? <span className="badge ok">включена</span> : <span className="faint small">нет</span>}</td><td className="nowrap hide-sm">{fmt(u.last_login_at)}</td>
                 <td className="hide-sm">{u.is_active ? <span className="badge ok"><span className="dot" />активен</span> : <span className="badge warn">отключён</span>}{u.must_change_password && <span className="sub">сменит пароль при входе</span>}</td>
                 <td className="actions">{u.totp_enabled && <button className="btn mini ghost hide-sm" onClick={() => setReset(u)} title="Сбросить двухфакторную аутентификацию (потеря телефона)">Сбросить 2FA</button>}
                   <button className="btn mini ghost icon" aria-label={`Изменить ${u.username}`} onClick={() => { setErr(""); setEdit({ ...u }); }}><Icon name="edit" size={15} /></button>{u.id !== ctx.me.user.id && <button className="btn mini ghost danger icon" aria-label={`Удалить ${u.username}`} onClick={() => setDel(u)}><Icon name="trash" size={15} /></button>}</td></tr>); })}
-              {!items.length && <tr><td colSpan={8}><Empty icon="users" title="Никого не найдено">Измените поиск.</Empty></td></tr>}
+              {!rows.length && <tr><td colSpan={8}><Empty icon="users" title={administrators ? "Администраторы не найдены" : "Никого не найдено"}>{q && "Измените поиск."}</Empty></td></tr>}
             </tbody>
           </table>)}
       </div>
       {edit && (
-        <Modal title={edit.isNew ? "Новый локальный пользователь" : edit.display_name || edit.username || "Пользователь"} onClose={() => setEdit(null)}
+        <Modal title={edit.isNew ? (administrators ? "Новый локальный администратор" : "Новый локальный пользователь") : edit.display_name || edit.username || "Пользователь"} onClose={() => setEdit(null)}
           footer={<><button type="button" className="btn ghost" onClick={() => setEdit(null)}>Отмена</button><button type="submit" form="user-form" className="btn primary" aria-busy={busy}><span>{edit.isNew ? "Создать" : "Сохранить"}</span></button></>}>
           <form id="user-form" onSubmit={submit}>
             <div className="cols">
@@ -119,7 +190,7 @@ export default function UsersAdmin({ ctx }: { ctx: Ctx }) {
             </div>
             <div className="cols">
               <label>Электронная почта<input type="email" value={edit.email ?? ""} onChange={(e) => setEdit({ ...edit, email: e.target.value })} /></label>
-              <label>Роль<RoleSelect value={edit.role ?? "viewer"} onChange={(role) => setEdit({ ...edit, role })} disabled={edit.id === ctx.me.user.id} /></label>
+              <label>Роль<RoleSelect value={edit.role ?? "viewer"} allowAdmin={administrators} onChange={(role) => setEdit({ ...edit, role })} disabled={edit.id === ctx.me.user.id || edit.auth_source === "ldap" || Boolean(administrators && edit.isNew)} /></label>
             </div>
             <details><summary>Что открывает каждая роль</summary><RoleGuide /></details>
             {edit.auth_source !== "ldap" && <>
@@ -127,19 +198,21 @@ export default function UsersAdmin({ ctx }: { ctx: Ctx }) {
               <label className="check"><input type="checkbox" className="switch" checked={!!edit.must_change_password} onChange={(e) => setEdit({ ...edit, must_change_password: e.target.checked })} />Потребовать смену пароля при входе</label>
             </>}
             <label className="check"><input type="checkbox" className="switch" checked={!!edit.is_active} onChange={(e) => setEdit({ ...edit, is_active: e.target.checked })} disabled={edit.id === ctx.me.user.id} />Учётная запись активна</label>
-            <fieldset className="group"><legend>Доступ к источникам KSC</legend>
+            {edit.auth_source === "ldap" ? <p className="help">{administrators ? "Роль назначается при входе по правилам в блоке «Назначения из каталога»." : <>
+              Роль и источники назначаются по <Link to="/admin?tab=users&view=directory" onClick={() => setEdit(null)}>правилам каталога</Link> при входе.
+            </>}</p> : <fieldset className="group"><legend>Доступ к источникам KSC</legend>
               {edit.role === "admin" ? <p className="help">Администратор видит все источники.</p> : <>
                 <label className="check"><input type="checkbox" className="switch" checked={!!edit.all_sources} onChange={(e) => setEdit({ ...edit, all_sources: e.target.checked })} />Все источники, включая будущие</label>
                 {!edit.all_sources && (ctx.sources.length ? ctx.sources.map((s) => <label key={s.id} className="check"><input type="checkbox" checked={(edit.source_ids ?? []).includes(s.id)} onChange={() => toggleSrc(s.id)} />{s.name}</label>) : <p className="help">Источники ещё не добавлены.</p>)}
               </>}
-            </fieldset>
+            </fieldset>}
             {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
           </form>
         </Modal>
       )}
       {del && <ConfirmDialog title={`Удалить пользователя ${del.username}?`} confirmLabel="Удалить" body={<p>Пользователь потеряет доступ, его сеансы завершатся. Сформированные им отчёты и сценарии останутся.</p>} onClose={() => setDel(null)} onConfirm={async () => { await api.admin.deleteUser(del.id); await load(); }} />}
       {reset && <ResetTotp user={reset} onClose={() => setReset(null)} onDone={() => { setReset(null); show("Двухфакторная аутентификация сброшена"); void load(); }} />}
-      <RolesAndPolicy />
+      {assign && <AssignLocalAdmin onClose={() => setAssign(false)} onDone={() => { setAssign(false); show("Администратор назначен"); void load(); }} />}
       {toast}
     </>
   );

@@ -25,7 +25,8 @@ KEEP_DAYS = 400
 
 def payload(recs: list[dict], now=None) -> dict:
     """Данные среза: общее число и все счётчики по каждому периоду."""
-    by = {str(d): {k: v for k, v in C.summarize(recs, d, now).items() if k in C.METRICS} for d in C.PERIODS}
+    at = now or utcnow()
+    by = {str(d): C.count_metrics(recs, d, at) for d in C.PERIODS}
     return {"total": by["30"]["total"], "by": by, **{f"a{d}": by[str(d)]["active"] for d in C.PERIODS}}
 
 

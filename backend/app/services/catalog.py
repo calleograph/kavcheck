@@ -13,7 +13,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import Integer, cast, delete, func, or_, select
+from sqlalchemy import Integer, cast, delete, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..config import Settings
@@ -315,11 +315,12 @@ def text_conds(q: str) -> list:
     return [CatalogProduct.search.like(msearch.local_like(w), escape="\\") for w in q.split()[:5]]
 
 
-async def query(db: AsyncSession, source_id: uuid.UUID, *, q: str = "", publisher_key: str = "", platform: str = "", sort: str = "hosts", desc: bool = True,
+async def query(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: str = "", publisher_key: str = "", platform: str = "", sort: str = "hosts", desc: bool = True,
                 all_hosts: bool = False, components: bool = False, offset: int = 0, limit: int = 50, roots: bool = False, family: str = "") -> dict:
     """roots — только основные продукты семейств (компоненты раскрываются запросом family); family — продукты одного семейства без основного."""
+    scoped = CatalogProduct.source_id.in_(source_id) if isinstance(source_id, list) else CatalogProduct.source_id == source_id
     hosts_col = CatalogProduct.hosts_all if all_hosts else CatalogProduct.hosts_active
-    conds = [CatalogProduct.source_id == source_id, hosts_col > 0]
+    conds = [scoped, hosts_col > 0]
     if family:
         conds += [CatalogProduct.family_key == family, CatalogProduct.key != family]
     elif roots:
@@ -332,35 +333,48 @@ async def query(db: AsyncSession, source_id: uuid.UUID, *, q: str = "", publishe
     if not components:
         conds.append(CatalogProduct.component.is_(False))
     col = SORTS.get(sort) or hosts_col
-    order = [col.desc() if desc else col.asc(), CatalogProduct.name]
+    order = [col.desc() if desc else col.asc(), CatalogProduct.name, CatalogProduct.source_id, CatalogProduct.key]
     total = (await db.execute(select(func.count()).select_from(CatalogProduct).where(*conds))).scalar_one()
     rows = (await db.execute(select(CatalogProduct).where(*conds).order_by(*order).offset(offset).limit(limit))).scalars().all()
     items = [product_out(p, all_hosts=all_hosts) for p in rows]
+    if isinstance(source_id, list):
+        for item, product_row in zip(items, rows):
+            item["source_id"] = str(product_row.source_id)
     fam = {i["family_key"] for i in items if i["family_key"] != i["key"]}
     if fam:                                                   # компоненты в результатах поиска — с названием семейства
-        names = dict((await db.execute(select(CatalogProduct.key, CatalogProduct.name).where(CatalogProduct.source_id == source_id, CatalogProduct.key.in_(fam)))).all())
-        for i in items:
+        names = {(sid, key): name for sid, key, name in (await db.execute(select(CatalogProduct.source_id, CatalogProduct.key, CatalogProduct.name).where(scoped, CatalogProduct.key.in_(fam)))).all()}
+        for i, p in zip(items, rows):
             if i["family_key"] != i["key"]:
-                i["family_name"] = names.get(i["family_key"], "")
+                i["family_name"] = names.get((p.source_id, i["family_key"]), "")
     return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
-async def publishers(db: AsyncSession, source_id: uuid.UUID, *, q: str = "", all_hosts: bool = False, offset: int = 0, limit: int = 50) -> dict:
+async def publishers(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: str = "", all_hosts: bool = False, offset: int = 0, limit: int = 50) -> dict:
+    scoped = CatalogProduct.source_id.in_(source_id) if isinstance(source_id, list) else CatalogProduct.source_id == source_id
     hosts_col = CatalogProduct.hosts_all if all_hosts else CatalogProduct.hosts_active
-    conds = [CatalogProduct.source_id == source_id, hosts_col > 0, CatalogProduct.component.is_(False), CatalogProduct.publisher_key != ""]
+    conds = [scoped, hosts_col > 0, CatalogProduct.component.is_(False), CatalogProduct.publisher_key != ""]
     if msearch.is_mask(q):
         conds += text_conds(q)
     elif msearch.clean(q):
         conds.append(or_(msearch.column_like(CatalogProduct.publisher, q), CatalogProduct.search.like(msearch.local_like(q), escape="\\")))
-    grp = (select(CatalogProduct.publisher_key, func.max(CatalogProduct.publisher).label("publisher"), func.count().label("products"),
-                  func.max(hosts_col).label("max_hosts"), func.sum(hosts_col).label("sum_hosts"))
-           .where(*conds).group_by(CatalogProduct.publisher_key))
+    src = CatalogProduct.source_id
+    key = CatalogProduct.publisher_key
+    grp = (select(src, key, func.max(CatalogProduct.publisher).label("publisher"), func.count().label("products"),
+                  func.max(hosts_col).label("max_hosts"))
+           .where(*conds).group_by(src, key))
     total = (await db.execute(select(func.count()).select_from(grp.subquery()))).scalar_one()
-    rows = (await db.execute(grp.order_by(func.max(hosts_col).desc()).offset(offset).limit(limit))).all()
-    out = []
-    for r in rows:
-        top = (await db.execute(select(CatalogProduct.name).where(*conds, CatalogProduct.publisher_key == r.publisher_key).order_by(hosts_col.desc()).limit(4))).scalars().all()
-        out.append({"publisher_key": r.publisher_key, "publisher": r.publisher, "products": r.products, "max_hosts": int(r.max_hosts or 0), "top": list(top)})
+    rows = (await db.execute(grp.order_by(func.max(hosts_col).desc(), src, key).offset(offset).limit(limit))).all()
+    top = {}
+    if rows:
+        top_rank = func.row_number().over(partition_by=[src, key], order_by=[hosts_col.desc(), CatalogProduct.key]).label("position")
+        page_keys = [(r.source_id, r.publisher_key) for r in rows]
+        top_q = (select(src, key, CatalogProduct.name, top_rank)
+                 .where(*conds, tuple_(src, key).in_(page_keys)).subquery())
+        for s_id, p_key, name, _ in (await db.execute(select(top_q).where(top_q.c.position <= 4).order_by(top_q.c.position))).all():
+            top.setdefault((s_id, p_key), []).append(name)
+    out = [{"publisher_key": r.publisher_key, "publisher": r.publisher, "products": r.products, "max_hosts": int(r.max_hosts or 0),
+            "top": top.get((r.source_id, r.publisher_key), []),
+            **({"source_id": str(r.source_id)} if isinstance(source_id, list) else {})} for r in rows]
     return {"items": out, "total": total, "offset": offset, "limit": limit}
 
 

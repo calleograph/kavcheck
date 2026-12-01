@@ -13,73 +13,110 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth.deps import SessionUser, get_db, require_admin, require_analyst, require_user, source_scope
+from ..auth.deps import SessionUser, get_db, is_all, require_admin, require_user, source_scope
 from ..ksc.driver import KscError
-from ..ksc.hosts import ip_str
-from ..licensing import pools as LP
-from ..models import (EolFinding, EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, OverviewDaily, ZcDetection, ZcHost, ZcSource, utcnow)
+from ..models import EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, OverviewDaily, ZcDetection, ZcHost, ZcSource, utcnow
+from ..services.sources import deduplicate_sources
 from ..overview import calc as C
 from ..overview import snapshots as SN
 from ..services.audit import write_audit
-from ..services.sources import find_overlaps
-from ..overview.service import DB_METRICS, _db_hosts, _scope, licenses_block
-from .protection import protection_base
+from ..overview.service import DB_METRICS, _db_hosts, eol_security, generation_filter, licenses_block
+from .protection import protection_base, protection_options
 
 router = APIRouter(prefix="/overview", tags=["overview"])
 lic_router = APIRouter(prefix="/licenses", tags=["licenses"])
 log = logging.getLogger("app.overview")
 KEEP_DAYS = 400
+ATTENTION_METRICS = ("rtp_off", "no_av", "bases_old")
 
 
-async def _records(request: Request, db: AsyncSession, src: KscSource, refresh: bool = False) -> tuple[list[dict] | None, datetime | None, str | None]:
+async def _records(request: Request, db: AsyncSession, src: KscSource, options, refresh: bool = False) -> tuple[list[dict] | None, datetime | None, str | None]:
     feats = (src.last_check or {}).get("features") or {}
     if feats and not feats.get("protection", {}).get("ok", True):
         return None, None, "в этом KSC нет объектов состояния защиты"
     try:
-        recs, at = await protection_base(request, db, src, refresh=refresh)
+        recs, at = await protection_base(request, db, src, refresh=refresh, options=options)
         return recs, datetime.fromtimestamp(at, timezone.utc), None
     except KscError as exc:
         return None, None, exc.message
     except Exception as exc:  # noqa: BLE001 — один недоступный источник не должен ронять главную
         log.warning("Источник недоступен для главной: %s", src.name, exc_info=True)
-        return None, None, f"{type(exc).__name__}: {str(exc)[:200]}"
+        return None, None, "Ошибка получения данных о защите"
 
 
 # ------------------------------------------------------------------------------------------------ безопасность (из подготовленных данных)
+async def _load_records(request: Request, db: AsyncSession, sources: list[KscSource], refresh=False):
+    # Настройки — до параллельного чтения KSC: сессия запроса не поддерживает конкурентное использование.
+    options = await protection_options(request, db)
+    return await asyncio.gather(*(_records(request, db, src, options, refresh) for src in sources))
+
+
+def _source_row(src: KscSource, at=None, err=None, **extra) -> dict:
+    return {"id": str(src.id), "name": src.name, "error": err, "synced_at": at, **extra}
+
+
+async def _summary(request, sid, recs, at, days, *, attention=False) -> dict:
+    async def compute():
+        if attention:
+            return await asyncio.to_thread(C.count_metrics, recs, days, at, ATTENTION_METRICS)
+        return await asyncio.to_thread(C.summarize, recs, days, at)
+
+    key = (str(sid), "overview-attention" if attention else "overview-sum", at.timestamp(), days)
+    return (await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds, compute))[0]
+
+
+async def _critical_hosts(db, gens, days, cache) -> int | None:
+    if not gens:
+        return None
+
+    async def load():
+        cond = generation_filter(ZcHost, gens)
+        query = select(func.count()).select_from(ZcHost).where(cond, ZcHost.days_since <= days, ZcHost.k_crit > 0)
+        return int(await db.scalar(query))
+
+    key = ("overview-crit-hosts", tuple(sorted((str(s), g) for s, g in gens.items())), days)
+    return (await cache.get(key, 6 * 3600, load))[0] if cache is not None else await load()
+
+
+async def _generations(db, sids):
+    return dict((await db.execute(select(ZcSource.source_id, ZcSource.gen).where(ZcSource.source_id.in_(sids), ZcSource.gen > 0))).all())
+
+
 async def _security(db: AsyncSession, sids: list[uuid.UUID], days: int, eol_cfg, cache=None) -> dict:
-    gens = {sid: int(g) for sid, g, st in (await db.execute(select(ZcSource.source_id, ZcSource.gen, ZcSource.status).where(ZcSource.source_id.in_(sids), ZcSource.gen > 0))).all()}
-    out: dict = {"vulns": None, "hosts_crit": None, "ext_crit_hosts": None, "eol": None}
+    gens = await _generations(db, sids)
+    out = {"vulns": None, "hosts_crit": await _critical_hosts(db, gens, days, cache), "ext_crit_hosts": None, "eol": None, "snapshot_missing": len(sids) - len(gens)}
     if gens:
         async def zc() -> dict:
             return await _zc_security(db, gens, days)
         # подготовленные данные поколения не меняются: счётчики (секунды на больших источниках) считаются один раз на поколение и период
         key = ("overview-zc", tuple(sorted((str(s), g) for s, g in gens.items())), days)
         out.update((await cache.get(key, 6 * 3600, zc))[0] if cache is not None else await zc())
-        out["snapshot_missing"] = len(sids) - len(gens)
     if eol_cfg is not None and not eol_cfg.include_in_analytics:
         out["eol"] = {"excluded": True}
     else:
-        ready = (await db.execute(select(func.count()).select_from(EolState).where(EolState.source_id.in_(sids), EolState.computed_at.is_not(None)))).scalar_one()
+        ready = dict((await db.execute(select(EolState.source_id, EolState.computed_at).where(
+            EolState.source_id.in_(gens), EolState.computed_at.is_not(None)))).all())
         if ready:
-            q = select(EolFinding.kind, func.count(), func.coalesce(func.sum(EolFinding.hosts_active), 0)).where(EolFinding.source_id.in_(sids), EolFinding.status == "eol", EolFinding.hosts_active > 0).group_by(EolFinding.kind)
-            got = {k: (int(n), int(h)) for k, n, h in (await db.execute(q)).all()}
-            out["eol"] = {"os_items": got.get("os", (0, 0))[0], "os_devices": got.get("os", (0, 0))[1], "app_items": got.get("app", (0, 0))[0], "app_devices": got.get("app", (0, 0))[1],
-                          "not_ready": len(sids) - int(ready)}
+            async def eol():
+                return await eol_security(db, {sid: gens[sid] for sid in ready}, days)
+
+            key = ("overview-eol", tuple(sorted((str(sid), gens[sid], at) for sid, at in ready.items())), days)
+            counts = (await cache.get(key, 6 * 3600, eol))[0] if cache is not None else await eol()
+            out["eol"] = {**counts, "not_ready": len(sids) - len(ready)}
     return out
 
 
 async def _zc_security(db: AsyncSession, gens: dict, days: int) -> dict:
     out: dict = {}
     if gens:
-        cond = or_(*[and_(ZcHost.source_id == s, ZcHost.gen == g) for s, g in gens.items()])
+        cond = generation_filter(ZcHost, gens)
         act = and_(ZcHost.days_since.is_not(None), ZcHost.days_since <= days)
-        out["hosts_crit"] = int((await db.execute(select(func.count()).select_from(ZcHost).where(cond, act, ZcHost.k_crit > 0))).scalar_one())
         out["ext_crit_hosts"] = int((await db.execute(select(func.count()).select_from(ZcHost).where(cond, act, ZcHost.e_crit > 0))).scalar_one())
-        dc = or_(*[and_(ZcDetection.source_id == s, ZcDetection.gen == g) for s, g in gens.items()])
+        dc = generation_filter(ZcDetection, gens)
         j = ZcDetection.__table__.join(ZcHost.__table__, and_(ZcHost.source_id == ZcDetection.source_id, ZcHost.gen == ZcDetection.gen, ZcHost.host_id == ZcDetection.host_id))
         out["vulns"] = int((await db.execute(select(func.count(func.distinct(ZcDetection.vuln_key))).select_from(j).where(dc, ZcDetection.origin == "ksc", ZcDetection.severity == 3,
                                                                                                                                ZcDetection.bucket == "current", act))).scalar_one())
@@ -89,25 +126,44 @@ async def _zc_security(db: AsyncSession, gens: dict, days: int) -> dict:
 # ------------------------------------------------------------------------------------------------ динамика
 async def _trend(db: AsyncSession, sids: list[uuid.UUID], key: str) -> dict:
     cutoff = date.today() - timedelta(days=KEEP_DAYS)
-    rows = (await db.execute(select(OverviewDaily.source_id, OverviewDaily.day, OverviewDaily.data).where(OverviewDaily.source_id.in_(sids), OverviewDaily.day >= cutoff).order_by(OverviewDaily.day))).all()
+    rows = (await db.execute(select(OverviewDaily.day, OverviewDaily.data[key].as_integer(), OverviewDaily.data["total"].as_integer()).where(OverviewDaily.source_id.in_(sids), OverviewDaily.day >= cutoff).order_by(OverviewDaily.day))).all()
     per: dict[date, dict] = {}
-    for sid, day, data in rows:
+    for day, active, total in rows:
         d = per.setdefault(day, {"n": 0, "active": 0, "total": 0})
         d["n"] += 1
-        d["active"] += int(data.get(key) or 0)
-        d["total"] += int(data.get("total") or 0)
+        d["active"] += int(active or 0)
+        d["total"] += int(total or 0)
     pts = [{"day": d.isoformat(), "active": v["active"], "total": v["total"]} for d, v in sorted(per.items()) if v["n"] == len(sids)]      # неполные дни (не по всем источникам) не рисуются
     return {"points": pts[-120:], "since": pts[0]["day"] if pts else None}
 
 
 # ------------------------------------------------------------------------------------------------ сводка
+@router.get("/attention")
+async def attention(request: Request, days: int = Query(30, ge=1, le=365), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+    """Счётчики «Быстрого доступа» без лицензий, динамики и записи ежедневных срезов."""
+    scope, skipped = deduplicate_sources(srcs)
+    results = await _load_records(request, db, scope)
+    rows, totals, ok = [], dict.fromkeys(ATTENTION_METRICS, 0), 0
+    for src, (recs, at, err) in zip(scope, results):
+        rows.append(_source_row(src, at, err))
+        if recs is not None:
+            ok += 1
+            for key, value in (await _summary(request, src.id, recs, at, days, attention=True)).items():
+                totals[key] += value
+    rows.extend(_source_row(src, duplicate_of=skipped[str(src.id)]) for src in srcs if str(src.id) in skipped)
+    gens = await _generations(db, [s.id for s in scope])
+    critical = await _critical_hosts(db, gens, days, request.app.state.cache)
+    return {"scope": {"all": is_all(request), "sources": len(scope), "ok": ok, "duplicates": skipped},
+            "totals": totals if ok else None, "security": {"hosts_crit": critical, "snapshot_missing": len(scope) - len(gens)}, "sources": rows}
+
+
 @router.get("")
 async def overview(request: Request, days: int = Query(30, ge=1, le=365), refresh: bool = False, su: SessionUser = Depends(require_user),
                    srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Показатели главной: сводка по выбранному источнику или по всем доступным. days — период активности (7, 30, 60, 90; допустим любой)."""
-    scope, skipped = _scope(srcs)
+    scope, skipped = deduplicate_sources(srcs)
     now = datetime.now(timezone.utc)
-    results = await asyncio.gather(*[_records(request, db, s, refresh) for s in scope])
+    results = await _load_records(request, db, scope, refresh)
     rows, totals, ok_ids = [], {k: 0 for k in C.METRICS}, []
     periods = {d: {"days": d, "connected": 0, "visible": 0, "av_installed": 0, "av_running": 0, "servers": 0, "workstations": 0} for d in C.PERIODS}
     extra = {"agent_installed": 0, "av_any": 0}
@@ -115,9 +171,7 @@ async def overview(request: Request, days: int = Query(30, ge=1, le=365), refres
     for s, (recs, at, err) in zip(scope, results):
         row = {"id": str(s.id), "name": s.name, "error": err, "synced_at": at, "ksc_version": (s.last_check or {}).get("ksc_version"), "last_check_ok": s.last_check_ok}
         if recs is not None:
-            async def summary(recs=recs) -> dict:
-                return C.summarize(recs, days, now)
-            sm = (await request.app.state.cache.get((str(s.id), "overview-sum", at.timestamp(), days), request.app.state.settings.cache_ttl_seconds, summary))[0]   # те же записи защиты — та же сводка
+            sm = await _summary(request, s.id, recs, at, days)
             daily.append((s.id, recs, at))
             row.update({k: sm[k] for k in C.METRICS})
             ok_ids.append(s.id)
@@ -139,37 +193,42 @@ async def overview(request: Request, days: int = Query(30, ge=1, le=365), refres
     eol_cfg = await request.app.state.settings_svc.get(db, "eol")
     sec = await _security(db, [s.id for s in scope], days, eol_cfg, request.app.state.cache)
     key = f"a{days}" if days in C.PERIODS else "a30"
-    trend = await _trend(db, [s.id for s in scope if s.id in ok_ids], key) if ok_ids else {"points": [], "since": None}
+    trend = await _trend(db, [s.id for s in scope], key)
     for sid, recs, at in daily:                                # сегодняшний срез — после чтения динамики; по тем же записям защиты повторно не считается
         taken = (await db.execute(select(OverviewDaily.taken_at).where(OverviewDaily.source_id == sid, OverviewDaily.day == date.today()))).scalar_one_or_none()
         if taken is not None and (taken if taken.tzinfo else taken.replace(tzinfo=timezone.utc)) >= at:
             continue
         try:
-            await SN.store(db, sid, SN.payload(recs, now))
+            await SN.store(db, sid, await asyncio.to_thread(SN.payload, recs, at))
         except IntegrityError:
             await db.rollback()                                # параллельный запрос записал срез дня раньше — достаточно
         except Exception:  # noqa: BLE001 — срез не обязателен для ответа
             await db.rollback()
             log.warning("Срез главной не записан", exc_info=True)
-    rows += await _snapshot_rows(db, su, scope, srcs, days)
+    rows += await _snapshot_rows(db, su, srcs, days)
     pentest = await _pentest_block(db) if su.role != "viewer" else None        # результаты сканирования — аналитику и администратору
     ok = bool(ok_ids)
-    return {"days": days, "periods_available": list(C.PERIODS), "scope": {"all": len(srcs) > 1, "sources": len(scope), "ok": len(ok_ids), "duplicates": skipped},
+    return {"days": days, "periods_available": list(C.PERIODS), "scope": {"all": is_all(request), "sources": len(scope), "ok": len(ok_ids), "duplicates": skipped},
             "totals": totals if ok else None, "periods": list(periods.values()) if ok else [], "extra": extra if ok else None, "sources": rows, "licenses": lic, "security": sec,
             "trend": trend, "trend_key": key, "pentest": pentest, "stale_days": C.STALE_DAYS, "bases_days": C.BASES_DAYS, "generated_at": now,
             "labels": {k: v[0] for k, v in C.METRICS.items()} | DB_METRICS}
 
 
-async def _snapshot_rows(db: AsyncSession, su: SessionUser, scope: list[KscSource], srcs: list[KscSource], days: int) -> list[dict]:
+async def _snapshot_rows(db: AsyncSession, su: SessionUser, srcs: list[KscSource], days: int) -> list[dict]:
     """Источники вне выбранной области: сводка по последнему ежедневному срезу (без чтения их KSC); срез помечен временем получения."""
     from ..services.sources import visible_sources  # noqa: PLC0415
 
     inside = {s.id for s in srcs}
+    outside = [s for s in await visible_sources(db, su) if s.id not in inside]
+    if not outside:
+        return []
+    latest = select(OverviewDaily.source_id, func.max(OverviewDaily.day).label("day")).where(
+        OverviewDaily.source_id.in_([s.id for s in outside])).group_by(OverviewDaily.source_id).subquery()
+    snapshots = {r.source_id: r for r in await db.scalars(select(OverviewDaily).join(
+        latest, and_(OverviewDaily.source_id == latest.c.source_id, OverviewDaily.day == latest.c.day)))}
     out = []
-    for s in await visible_sources(db, su):
-        if s.id in inside:
-            continue
-        row = (await db.execute(select(OverviewDaily).where(OverviewDaily.source_id == s.id).order_by(OverviewDaily.day.desc()).limit(1))).scalar_one_or_none()
+    for s in outside:
+        row = snapshots.get(s.id)
         item = {"id": str(s.id), "name": s.name, "error": None, "synced_at": row.taken_at if row else None, "snapshot": True, "ksc_version": (s.last_check or {}).get("ksc_version"), "last_check_ok": s.last_check_ok}
         if row is not None:
             item.update((row.data.get("by") or {}).get(str(days if days in C.PERIODS else 30), {}))
@@ -198,18 +257,19 @@ async def overview_hosts(request: Request, metric: str = Query(..., max_length=2
         return out
     if metric not in C.METRICS:
         raise HTTPException(status_code=422, detail="Неизвестный показатель")
-    scope, _skipped = _scope(srcs)
-    now = datetime.now(timezone.utc)
-    results = await asyncio.gather(*[_records(request, db, s) for s in scope])
-    items = []
-    for s, (recs, _at, _err) in zip(scope, results):
-        for r in C.pick(recs or [], metric, days, now, q=q):
+    scope, _skipped = deduplicate_sources(srcs)
+    results = await _load_records(request, db, scope)
+    items, errors = [], []
+    for s, (recs, at, err) in zip(scope, results):
+        if err:
+            errors.append(_source_row(s, at, err))
+        for r in C.pick(recs or [], metric, days, at, q=q):
             items.append({**r, "source_id": str(s.id), "source": s.name})
     items.sort(key=C.sort_key(sort), reverse=desc)
     page = [{"host_id": r["host_id"], "name": r["name"], "ip": r["ip"], "os": r["os"], "group": r["group"], "last_connected": r["last_connected"], "days_since_connection": r["days_since_connection"],
              "online": r.get("online"), "source_id": r["source_id"], "source": r["source"]} for r in items[offset:offset + limit]]
     await attach_owners(db, page, pd=su.is_analyst)                  # владелец по BI: к кому обращаться (например, по «Защита не работает»)
-    return {"items": page, "total": len(items), "offset": offset, "limit": limit, "title": C.METRICS[metric][0]}
+    return {"items": page, "total": len(items), "offset": offset, "limit": limit, "title": C.METRICS[metric][0], "errors": errors}
 
 
 # ------------------------------------------------------------------------------------------------ лицензии: администрирование
@@ -233,7 +293,7 @@ class PoolIn(BaseModel):
 
 @lic_router.get("")
 async def licenses(su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
-    scope, _ = _scope(srcs)
+    scope, _ = deduplicate_sources(srcs)
     lic = await licenses_block(db, scope)
     if not su.is_admin:                                        # сведения о диагностике чтения — только администратору
         for v in lic["by_source"].values():
@@ -246,7 +306,7 @@ async def licenses_all(su: SessionUser = Depends(require_admin), db: AsyncSessio
     """Все лицензии всех источников (администрирование): записи, пулы, диагностика чтения."""
     from ..services.sources import visible_sources  # noqa: PLC0415
 
-    scope, _ = _scope(await visible_sources(db, su))
+    scope, _ = deduplicate_sources(await visible_sources(db, su))
     return await licenses_block(db, scope)
 
 

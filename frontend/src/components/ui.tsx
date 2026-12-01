@@ -87,9 +87,9 @@ export function Tabs<T extends string>({ value, items, onChange, label }: { valu
     const i = items.findIndex((x) => x.id === value);
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
-      const n = items[(i + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length];
-      onChange(n.id);
-      window.requestAnimationFrame(() => box.current?.querySelector<HTMLElement>("[data-on='true']")?.focus());
+      const next = (i + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length;
+      box.current?.querySelectorAll<HTMLButtonElement>(".tab")[next]?.focus();
+      onChange(items[next].id);
     }
   };
   return (

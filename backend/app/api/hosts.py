@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth.deps import SessionUser, current_source, get_db, require_user
+from ..auth.deps import SessionUser, current_source, get_db, is_all, require_user, source_scope
 from ..ksc import hosts as H
 from ..ksc import protection as P
 from ..ksc import queries as q
@@ -43,13 +43,31 @@ async def people_of(db: AsyncSession, sid, items: list[dict], *, pd: bool) -> No
 @router.get("")
 async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200), group: str = Query("", max_length=200), os: str = Query("", max_length=200),
                 activity: str = Query("active", pattern=r"^(all|active|inactive)$"), days: int | None = Query(None, ge=1, le=3650), sort: str = "name", desc: bool = False, zone: str = Query("", max_length=40),
-                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
+                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Компьютеры источника: имя, IP, ОС, группа, последнее подключение к KSC и статус активности.
     По умолчанию (activity=active) — только подключавшиеся к KSC за порог глобального фильтра; hidden — сколько при этом скрыто."""
-    client = request.app.state.sources.client(src)
     general = await request.app.state.settings_svc.get(db, "general")
     rcfg = await request.app.state.settings_svc.get(db, "reports")
     active_days = days or general.activity_days
+    if is_all(request):
+        from ..ksc.hosts_all import page  # noqa: PLC0415
+        from ..services.sources import deduplicate_sources  # noqa: PLC0415
+
+        srcs, _duplicates = deduplicate_sources(srcs)
+
+        out = await page(db, {src.id: src.name for src in srcs}, days=active_days, activity=activity, q=q_, group=group, os=os, zone=zone,
+                         sort=sort, desc=desc, offset=offset, limit=limit)
+        from collections import defaultdict  # noqa: PLC0415
+
+        by_source = defaultdict(list)
+        for row in out["items"]:
+            by_source[row["source_id"]].append(row)
+        for src in srcs:
+            if items := by_source.get(str(src.id)):
+                await people_of(db, src.id, items, pd=su.is_analyst)
+        return out
+    src = srcs[0]
+    client = request.app.state.sources.client(src)
     users_ok = unsupported(src, "users") is None and "users" in ((src.last_check or {}).get("features") or {})          # логин ищем, только если проверка источника подтвердила таблицы пользователей
     where, params = H.hosts_where(qtext=q_, group_contains=group, os_contains=os, active_days=active_days if activity != "all" else None, inactive_only=activity == "inactive",
                                   exclude_slaves=rcfg.exclude_slave_servers, search_users=users_ok)

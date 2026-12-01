@@ -227,7 +227,7 @@ async def _setup(client, app, monkeypatch, names=("KSC-A",), recs=None):
         ids.append(src["id"])
     await client.post("/api/v1/auth/source", json={"source_id": ids[0]})
 
-    async def base(request, db, src, refresh=False):
+    async def base(request, db, src, refresh=False, options=None):
         return (recs or RECS), NOW.timestamp()
 
     monkeypatch.setattr("app.api.overview.protection_base", base)
@@ -288,7 +288,7 @@ async def test_all_sources_exclude_duplicate_connection(client, app, monkeypatch
     c = await client.post("/api/v1/admin/sources", json={"name": "C", "host": "other.example.local", "database": "KAV", "username": "u", "password": "p"})
     assert c.status_code in (200, 201)
 
-    async def base(request, db, src, refresh=False):
+    async def base(request, db, src, refresh=False, options=None):
         return RECS, NOW.timestamp()
 
     monkeypatch.setattr("app.api.overview.protection_base", base)
@@ -426,3 +426,67 @@ async def test_unreachable_source_does_not_wipe_licenses(app):
         assert st.error and "нет соединения" in st.error
     with pytest.raises(KL.KscError):
         await KL.read(Down(), "s")
+
+
+async def test_attention_matches_all_sources_and_exposes_incomplete_coverage(client, app, monkeypatch):
+    from app.ksc.driver import KscError
+    from app.models import ZcHost, ZcSource
+
+    first, second = await _setup(client, app, monkeypatch, names=("KSC-A", "KSC-B"))
+    good, bad = uuid.UUID(first), uuid.UUID(second)
+
+    async def base(request, db, src, refresh=False, options=None):
+        assert options is not None
+        if src.id == bad:
+            raise KscError("connect", "Учебный источник недоступен")
+        return [host(1, 0, av=False), host(2, 0, bases_h=100)], NOW.timestamp()
+
+    monkeypatch.setattr("app.api.overview.protection_base", base)
+    async with app.state.session_maker() as db:
+        db.add(ZcSource(source_id=good, gen=2, status="ready"))
+        db.add(ZcHost(source_id=good, host_id=1, gen=2, name="fixture-host", days_since=2, k_crit=1))
+        await db.commit()
+    headers = {"X-Source-Id": "all"}
+    got = (await client.get("/api/v1/overview/attention", headers=headers)).json()
+    assert got["scope"] == {"all": True, "sources": 2, "ok": 1, "duplicates": {}}
+    assert got["totals"] == {"rtp_off": 0, "no_av": 1, "bases_old": 1}
+    assert got["security"] == {"hosts_crit": 1, "snapshot_missing": 1}
+    assert next(row for row in got["sources"] if row["id"] == second)["error"] == "Учебный источник недоступен"
+    async with app.state.session_maker() as db:
+        assert not (await db.scalars(select(OverviewDaily))).all()
+
+    full = (await client.get("/api/v1/overview", headers=headers)).json()
+    assert {key: full["totals"][key] for key in got["totals"]} == got["totals"]
+    drawer = (await client.get("/api/v1/overview/hosts", headers=headers, params={"metric": "no_av"})).json()
+    assert drawer["total"] == got["totals"]["no_av"] and drawer["errors"][0]["id"] == second
+    prepared = (await client.get("/api/v1/overview/hosts", headers=headers, params={"metric": "crit_vuln"})).json()
+    assert prepared["total"] == got["security"]["hosts_crit"] and prepared["errors"][0]["id"] == second
+
+
+async def test_all_sources_eol_device_counts_are_distinct_and_use_requested_period(client, app, monkeypatch):
+    from app.models import EolFinding, EolHost, EolState, ZcHost, ZcSource
+
+    ids = await _setup(client, app, monkeypatch, names=("KSC-A", "KSC-B"))
+    async with app.state.session_maker() as db:
+        for sid in map(uuid.UUID, ids):
+            db.add_all([ZcSource(source_id=sid, gen=1, status="ready"), EolState(source_id=sid, computed_at=NOW),
+                        ZcHost(source_id=sid, host_id=1, gen=1, name="fixture-a", days_since=10),
+                        ZcHost(source_id=sid, host_id=2, gen=1, name="fixture-b", days_since=40)])
+            for subject in ("fixture-app-a", "fixture-app-b"):
+                db.add(EolFinding(source_id=sid, kind="app", subject=subject, version="1", status="eol", hosts_active=2))
+                db.add_all([EolHost(source_id=sid, kind="app", subject=subject, version="1", host_id=i) for i in (1, 2)])
+        await db.commit()
+    headers = {"X-Source-Id": "all"}
+    for days, expected in ((30, 2), (60, 4)):
+        summary = (await client.get("/api/v1/overview", params={"days": days}, headers=headers)).json()
+        eol = summary["security"]["eol"]
+        hosts = (await client.get("/api/v1/overview/hosts", params={"days": days, "metric": "eol_apps"}, headers=headers)).json()
+        assert eol["app_devices"] == hosts["total"] == expected
+        assert eol["app_items"] == 4 and len({(h["source_id"], h["host_id"]) for h in hosts["items"]}) == expected
+    req = {"kind": "quick_overview", "params": {"days": 30, "metric": "eol_apps"}}
+    compare = await client.post("/api/v1/quick/preview", json=req, headers=headers)
+    assert compare.status_code == 200 and compare.json()["total"] == 2, compare.text
+    report = await client.post("/api/v1/reports", json=req, headers=headers)
+    assert report.status_code == 201 and set(report.json()["source_ids"]) == set(ids), report.text
+    report_single = await client.post("/api/v1/reports", json=req, headers={"X-Source-Id": ids[0]})
+    assert report_single.status_code == 201 and report_single.json()["source_ids"] == [ids[0]], report_single.text

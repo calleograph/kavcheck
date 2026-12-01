@@ -113,7 +113,7 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
       {!st && !err && <div className="card"><SkelRows rows={4} cols={4} /></div>}
       {st && !latest && (
         <div className="card"><Empty icon="users" title="Проверок домена ещё не было" action={<button className="btn primary" disabled={busy} onClick={() => void start("manual")}>{busy ? "Идёт проверка…" : "Запустить первую проверку"}</button>}>
-          Раздел использует подключение LDAPS из «Администрирование → LDAPS» (только чтение). Сроки паролей, категории учётных записей и расписание — в «Администрирование → Аудит домена».</Empty></div>)}
+          Раздел использует подключение LDAPS из «Администрирование → Источники данных → Каталог LDAPS» (только чтение). Сроки паролей, категории учётных записей и расписание — в «Администрирование → Аудит домена».</Empty></div>)}
       {st && latest && <>
         <Tabs label="Раздел аудита" value={tab} onChange={(t) => go(t, { code: "", bucket: "" })} items={TABS.map((t) => ({ ...t, count: t.id === "findings" ? st.open ?? undefined : undefined }))} />
         {tab === "overview" && <Overview st={st} run={snapshot} include={include} go={go} report={open} />}

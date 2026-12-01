@@ -55,29 +55,40 @@ export const INV_NAV: InvNavItem[] = [
 ];
 
 export const ADMIN_TABS: { id: string; label: string }[] = [
-  { id: "system", label: "Техническое состояние" }, { id: "sources", label: "Источники данных" }, { id: "licenses", label: "Лицензии" }, { id: "users", label: "Пользователи" }, { id: "ldap", label: "LDAPS" }, { id: "hier", label: "Иерархия предприятия" },
+  { id: "system", label: "Техническое состояние" }, { id: "sources", label: "Источники данных" }, { id: "licenses", label: "Лицензии" }, { id: "users", label: "Пользователи и роли" }, { id: "admins", label: "Администраторы" }, { id: "hier", label: "Иерархия предприятия" },
   { id: "general", label: "Общие настройки" }, { id: "zones", label: "Зоны ответственности" }, { id: "zcache", label: "Расчёт данных зон" }, { id: "eolcfg", label: "EOL и пользователи" }, { id: "mail", label: "Рассылки отчётов" }, { id: "org", label: "Организация и отчёты" },
-  { id: "catalog", label: "Каталог программ" }, { id: "vdb", label: "База уязвимостей" }, { id: "pentest", label: "Pentest" }, { id: "ptchecks", label: "Pentest: шаблоны и проверки" }, { id: "updates", label: "Обновления" }, { id: "components", label: "Компоненты" },
+  { id: "catalog", label: "Каталог программ" }, { id: "pentest", label: "Pentest" }, { id: "ptchecks", label: "Pentest: шаблоны и проверки" }, { id: "updates", label: "Обновления" }, { id: "components", label: "Компоненты" },
   { id: "journal", label: "Журнал событий" }, { id: "audit", label: "Журнал действий" }, { id: "logs", label: "Журналы и хранение" }, { id: "adaudit", label: "Аудит домена" },
 ];
+export const ADMIN_SOURCE_TABS = [
+  { id: "ksc", label: "Kaspersky Security Center" }, { id: "bi", label: "BI и Excel" },
+  { id: "ldap", label: "Каталог LDAPS" }, { id: "infra", label: "Инфраструктура" },
+  { id: "vdb", label: "Уязвимости и EOL" }, { id: "geoip", label: "Географические базы" }, { id: "smtp", label: "Почта SMTP" },
+] as const;
+export const ADMIN_SOURCE_ALIASES: Record<string, string> = {
+  "/admin?tab=ldap": "/admin?tab=sources&kind=ldap",
+  "/admin?tab=vdb": "/admin?tab=sources&kind=vdb",
+  "/inventory/infra?tab=sources": "/admin?tab=sources&kind=infra",
+  "/inventory/settings?tab=geoip": "/admin?tab=sources&kind=geoip",
+};
 export const ADMIN_GROUPS: { id: string; label: string; tabs: string[] }[] = [
-  { id: "conn", label: "Подключения и источники", tabs: ["sources", "ldap", "licenses"] },
-  { id: "access", label: "Пользователи и доступ", tabs: ["users"] },
+  { id: "conn", label: "Подключения и источники", tabs: ["sources", "licenses"] },
+  { id: "access", label: "Пользователи и доступ", tabs: ["users", "admins"] },
   { id: "org", label: "Организация", tabs: ["hier", "zones", "zcache", "org"] },
-  { id: "rules", label: "Правила анализа", tabs: ["eolcfg", "catalog", "vdb", "pentest", "ptchecks", "adaudit"] },
+  { id: "rules", label: "Правила анализа", tabs: ["eolcfg", "catalog", "pentest", "ptchecks", "adaudit"] },
   { id: "system", label: "Система и обслуживание", tabs: ["system", "general", "updates", "components"] },
   { id: "logs", label: "Журналы и уведомления", tabs: ["journal", "audit", "logs", "mail"] },
 ];
-export const ADMIN_ICONS: Record<string, IconName> = { system: "gauge", sources: "database", licenses: "key", users: "users", ldap: "key", hier: "sitemap", general: "sliders", zones: "grid", zcache: "clock", eolcfg: "users", mail: "mail", org: "file",
-  catalog: "package", vdb: "vault", pentest: "target", ptchecks: "shieldPulse", updates: "upload", components: "package", journal: "journal", audit: "history", logs: "database", adaudit: "key" };
+export const ADMIN_ICONS: Record<string, IconName> = { system: "gauge", sources: "database", licenses: "key", users: "users", admins: "key", hier: "sitemap", general: "sliders", zones: "grid", zcache: "clock", eolcfg: "users", mail: "mail", org: "file",
+  catalog: "package", pentest: "target", ptchecks: "shieldPulse", updates: "upload", components: "package", journal: "journal", audit: "history", logs: "database", adaudit: "key" };
 
 // ------------------------------------------------------------------------------------------------ указатель функций (поиск по названию и ключевым словам)
 export interface Fn { title: string; to: string; kw: string; icon: IconName; roles?: Role[]; hier?: boolean; group: string }
 const ADMIN_KW: Record<string, string> = {
-  system: "состояние здоровье контейнеры задания очереди postgres диагностика ресурсы память диск ошибки сервер", sources: "подключение ksc sql bi smb excel выгрузка импорт bi источник данных сопоставление структура файла", licenses: "лицензия ключ срок kaspersky",
-  users: "пользователь роль права доступ учётная запись пароль двухфакторная 2fa", ldap: "ldaps active directory ad домен вход сертификат группы доступа", hier: "иерархия адресная книга exchange подразделения руководитель очистка правила роли отчётов порог большая группа",
+  system: "состояние здоровье контейнеры задания очереди postgres диагностика ресурсы память диск ошибки сервер", sources: "подключение ksc sql bi smb excel выгрузка импорт bi источник данных сопоставление структура файла интеграции zabbix мониторинг vmware vsphere hyper-v scvmm proxmox ovirt zvirt netbox ldap ad geoip smtp nvd osv", licenses: "лицензия ключ срок kaspersky",
+  users: "пользователь роль права доступ учётная запись пароль двухфакторная 2fa правила каталога ldap", admins: "администраторы назначить администратора доменная группа active directory правило доступа", hier: "иерархия адресная книга exchange подразделения руководитель очистка правила роли отчётов порог большая группа",
   general: "общие настройки активность период хранение ограничения отчётов название сайта", zones: "зоны ответственные csv импорт спорные компьютеры исключения", zcache: "расчёт зон расписание ресурсы кэш ночной", eolcfg: "eol окончание поддержки исключения опрос пользователей устройств пороги cpu озу",
-  mail: "рассылка отчётов почта smtp расписание", org: "организация шапка подвал логотип отчёты оформление", catalog: "каталог программ продукты ветки группировка исправления", vdb: "база уязвимостей nvd kev osv бду фстэк источники обновление",
+  mail: "рассылка отчётов почта smtp расписание", org: "организация шапка подвал логотип отчёты оформление", catalog: "каталог программ продукты ветки группировка исправления",
   pentest: "pentest профили сканирование nmap", ptchecks: "nuclei шаблоны проверки nse политика безопасности", updates: "обновление версия релиз откат резервная копия", components: "компоненты версии зависимости обновление решения",
   journal: "журнал событий ошибки входы запросы", audit: "журнал действий кто что сделал аудит", logs: "журналы хранение ротация квота архивы сроки", adaudit: "аудит домена расписание сроки паролей категории правила классификации сервисные административные привилегированные группы protected users",
 };
@@ -123,7 +134,13 @@ export const FUNCTIONS: Fn[] = [
   { title: "Инвентаризация: справочники и свойства", to: "/inventory/refs", kw: "типы оборудования производители модели статусы поставщики сервисные организации подразделения филиалы дополнительные свойства поля", icon: "layers", group: "Инвентаризация" },
   { title: "Сетевое обнаружение: найти устройства в подсетях", to: "/inventory/infra?tab=netscan", kw: "сетевая инвентаризация сканирование сети подсети обнаружение устройств принтеры компьютеры серверы неучтённые узлы", icon: "search", group: "Инвентаризация" },
   { title: "Инвентаризация: импорт Excel/CSV", to: "/inventory/import", kw: "импорт excel csv загрузка таблицы сопоставление столбцов шаблон пример", icon: "upload", group: "Инвентаризация" },
-  { title: "Импорт BI-выгрузки", to: "/admin?tab=sources", kw: "импорт bi выгрузка excel smb структура проверить запустить", icon: "upload", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Подключения LDAPS", to: "/admin?tab=sources&kind=ldap", kw: "ldap active directory домен вход сертификаты ca", icon: "key", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Источники инфраструктуры", to: "/admin?tab=sources&kind=infra", kw: "zabbix vmware vcenter vsphere hyper-v vmm scvmm proxmox ovirt zvirt netbox интеграции api", icon: "server", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Источники базы уязвимостей", to: "/admin?tab=sources&kind=vdb", kw: "nvd osv kev бду фстэк endoflife eol обновление", icon: "vault", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Географические базы", to: "/admin?tab=sources&kind=geoip", kw: "GeoIP GeoLite DB-IP City ASN карта обновление", icon: "target", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Подключение SMTP", to: "/admin?tab=sources&kind=smtp", kw: "почта smtp подключение сервер отправка отчётов", icon: "mail", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Правила доступа каталога", to: "/admin?tab=users&view=directory", kw: "назначение роли пользователям и группам AD LDAP вход", icon: "users", roles: ROLE_ADMIN, group: "Администрирование · Пользователи и доступ" },
+  { title: "Импорт BI-выгрузки", to: "/admin?tab=sources&kind=bi", kw: "импорт bi выгрузка excel smb структура проверить запустить", icon: "upload", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
   { title: "Новая проверка версий программ", to: "/reports", kw: "проверка версий устаревшие версии программ отчёт аудит", icon: "file", group: "Отчёты" },
   { title: "Моя тема оформления", to: "/appearance", kw: "тема оформления night glass grove aurora цвет", icon: "sun", group: "Личное" },
   { title: "Безопасность учётной записи", to: "/security", kw: "пароль смена пароля двухфакторная 2fa totp резервные коды", icon: "key", group: "Личное" },
@@ -152,7 +169,7 @@ export const QUICK_ACTIONS: QuickAction[] = [
   { id: "inventory", title: "Инвентаризация", hint: "учёт оборудования и документы", icon: "package", to: "/inventory" },
   { id: "inv-scan", title: "Найти по QR или номеру", hint: "сканирование этикетки", icon: "target", to: "/inventory/scan" },
   { id: "overview", title: "Обзор инфраструктуры", hint: "сводные показатели", icon: "home", to: "/overview" },
-  { id: "admin-sources", title: "Источники данных", hint: "KSC и BI", icon: "database", to: "/admin?tab=sources", roles: ["admin"] },
+  { id: "admin-sources", title: "Источники данных", hint: "KSC, AD, мониторинг и другие подключения", icon: "database", to: "/admin?tab=sources", roles: ["admin"] },
   { id: "admin-system", title: "Техническое состояние", hint: "службы, задания, ошибки", icon: "gauge", to: "/admin?tab=system", roles: ["admin"] },
   { id: "admin-audit", title: "Журнал действий", hint: "кто и что сделал", icon: "history", to: "/admin?tab=audit", roles: ["admin"] },
 ];

@@ -176,6 +176,9 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
         return
     org = meta.pop("_org", None)
     columns = SOFTWARE_COLUMNS if kind == "software_hosts" else HOST_COLUMNS
+    multi = bool(summary.get("multi_source"))
+    if multi:
+        columns = [("source", "Источник"), *columns]
     bk = Book()
     sm = bk.sheet("Сводка")                              # сначала краткие итоги, затем разбивка по версиям и компьютерам, подробный перечень установок — ниже
     sm.widths(44, 70)
@@ -184,7 +187,7 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
         if meta.get(k):
             sm.append([k, _text(meta[k])])
     sm.append(["Строк в подробном листе", len(rows)])
-    sm.append(["Уникальных компьютеров", len({r["host_id"] for r in rows})])
+    sm.append(["Уникальных компьютеров", len({(r.get("source_id"), r["host_id"]) for r in rows})])
     if kind == "software_hosts":
         sm.append(["Веток / версий", len(summary.get("branches", []))])
         vs = bk.sheet("Версии")
@@ -195,16 +198,16 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
         vs.filter(4)
         hs = bk.sheet("Компьютеры")
         hs.freeze()
-        hs.append(["Компьютер", "FQDN", "IP-адрес", "ОС", "Дистрибутив Linux", "Группа", "Последнее подключение (UTC)", "Активность", "Ветки", "Пакетов", "Пакеты и версии"])
-        by_host: dict[int, list[dict]] = {}
+        hs.append([*(["Источник"] if multi else []), "Компьютер", "FQDN", "IP-адрес", "ОС", "Дистрибутив Linux", "Группа", "Последнее подключение (UTC)", "Активность", "Ветки", "Пакетов", "Пакеты и версии"])
+        by_host: dict[tuple, list[dict]] = {}
         for r in rows:
-            by_host.setdefault(r["host_id"], []).append(r)
+            by_host.setdefault((r.get("source_id"), r["host_id"]), []).append(r)
         for rs in sorted(by_host.values(), key=lambda rs: rs[0]["name"].lower()):
             f = rs[0]
             branches = sorted({r["branch"] for r in rs if r["branch"]})
-            hs.append([_cell(x) for x in (f["name"], f["fqdn"], f["ip"], f["os"], f["linux_release"], f["group"], f["last_connected"], f["activity"], ", ".join(branches), len(rs),
+            hs.append([_cell(x) for x in (*([f.get("source")] if multi else []), f["name"], f["fqdn"], f["ip"], f["os"], f["linux_release"], f["group"], f["last_connected"], f["activity"], ", ".join(branches), len(rs),
                                           "; ".join(f"{r['app_name']} {r['app_version']}" for r in rs)[:30000])])
-        hs.filter(11)
+        hs.filter(12 if multi else 11)
     ws = bk.sheet("Установки" if kind == "software_hosts" else "Компьютеры")
     ws.widths(*_autosize(columns, rows))
     ws.freeze()

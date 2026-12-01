@@ -65,7 +65,7 @@ export default function CacheAdmin() {
       </form>
 
       <div className="card flush"><div className="card-head"><h2>Источники KSC</h2></div>
-        {!st.sources.length ? <Empty icon="database" title="Нет подключённых источников">Добавьте источник KSC в разделе «Источники KSC».</Empty> : (
+        {!st.sources.length ? <Empty icon="database" title="Нет подключённых источников">Добавьте источник KSC в разделе «Источники данных».</Empty> : (
           <div className="table-scroll"><table className="table compact"><thead><tr><th>Источник</th><th>Данные от</th><th className="num">Компьютеров</th><th className="num">Обнаружений</th><th>Длительность</th><th>Состояние</th></tr></thead>
             <tbody>{st.sources.map((s) => <tr key={s.id}><td>{s.name}</td><td>{s.built_at ? fmt(s.built_at) : "не рассчитано"}</td><td className="num">{num(s.hosts)}</td><td className="num">{num(s.detections)}{s.agg_only ? " (счётчики)" : ""}</td><td>{dur(s.duration_ms)}</td>
               <td>{s.error ? <span className="warn-text" title={s.error}>ошибка: {s.error.slice(0, 120)}</span> : s.progress ? s.progress : s.newer ? <span className="muted">есть более свежие данные KSC</span> : s.gen ? <span className="ok-text">актуально</span> : "ожидает первого расчёта"}</td></tr>)}</tbody></table></div>)}

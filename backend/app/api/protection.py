@@ -19,17 +19,22 @@ router = APIRouter(prefix="/protection", tags=["protection"])
 PROBLEM_RE = "^(|ok|hw|" + "|".join(P.PROBLEMS) + ")$"
 
 
-async def protection_base(request: Request, db: AsyncSession, src: KscSource, *, refresh: bool = False) -> tuple[list[dict], float]:
-    """Набор записей защиты по источнику (кэш в памяти процесса; общий для страницы «Состояние защиты» и главной): (записи, время расчёта)."""
+async def protection_options(request: Request, db: AsyncSession):
     rcfg = await request.app.state.settings_svc.get(db, "reports")
     hw = await request.app.state.settings_svc.get(db, "hardware")
+    return rcfg.exclude_slave_servers, hw
+
+
+async def protection_base(request: Request, db: AsyncSession, src: KscSource, *, refresh: bool = False, options=None) -> tuple[list[dict], float]:
+    """Набор записей защиты по источнику (кэш в памяти процесса; общий для страницы «Состояние защиты» и главной): (записи, время расчёта)."""
+    exclude_slaves, hw = options if options is not None else await protection_options(request, db)
     client = request.app.state.sources.client(src)
     groups_src = src
 
     async def make() -> list[dict]:
-        return await P.load(client, exclude_slaves=rcfg.exclude_slave_servers, groups=await groups_cached(request, groups_src), hw_cfg=hw)
+        return await P.load(client, exclude_slaves=exclude_slaves, groups=await groups_cached(request, groups_src), hw_cfg=hw)
 
-    return await request.app.state.cache.get((str(src.id), "protection", rcfg.exclude_slave_servers, hw.model_dump_json()), request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+    return await request.app.state.cache.get((str(src.id), "protection", exclude_slaves, hw.model_dump_json()), request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
 
 
 @router.get("")

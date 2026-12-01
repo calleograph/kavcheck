@@ -351,7 +351,7 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   return (
     <>
       {eolOn && <div className="toolbar"><Segmented<"all" | "cve" | "eol"> label="Тип записей" value={type} onChange={setType} options={[["all", "Все"], ["cve", "CVE"], ["eol", `EOL${eolN ? ` · ${eolN}` : ""}`]]} />
-        <span className="muted small">CVE и EOL — разные типы проблем: они считаются отдельно и не складываются. EOL выключается в Администрирование → База уязвимостей.</span></div>}
+        <span className="muted small">CVE и EOL — разные типы проблем: они считаются отдельно и не складываются. EOL выключается в Администрирование → Источники данных → Уязвимости и EOL.</span></div>}
       {kind === "all" && <p className="vdb-eol-line"><Icon name="clock" size={15} /><span>EOL: программ и ОС без поддержки производителя — <b>{eolN}</b>.</span> <button type="button" className="link-btn" onClick={() => setType("eol")}>Показать список EOL</button></p>}
       {kind === "eol" && <div className="vdb-eol"><h3 className="h3">EOL: программы и ОС без поддержки производителя{eol ? ` (${eolN})` : ""}</h3><EolList limit={100} sourceId={ctx.current?.id} /></div>}
       {kind !== "eol" && <>
@@ -472,7 +472,7 @@ function SourcesView({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <div className="alert info"><Icon name="info" /><div className="alert-body">Локальная база работает без интернета: поиск и проверка идут по последней корректно загруженной копии. Источники включаются и настраиваются администратором.
-        {ctx.me.user.is_admin && <> <Link to="/admin?tab=vdb">Настроить источники</Link></>}</div></div>
+        {ctx.me.user.is_admin && <> <Link to="/admin?tab=sources&kind=vdb">Настроить источники</Link></>}</div></div>
       {stale.length > 0 && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Данные давно не обновлялись: {stale.map((s) => s.title).join(", ")}.</div></div>}
       <div className="table-scroll">
         {!d ? <SkelRows rows={4} cols={5} /> : (

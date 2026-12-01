@@ -62,6 +62,20 @@ def find_overlaps(sources: list[KscSource]) -> dict[str, list[dict]]:
     return out
 
 
+def deduplicate_sources(sources: list[KscSource]) -> tuple[list[KscSource], dict[str, str]]:
+    """Первое подключение к каждой базе KSC и отображение дублей для пояснения итогов."""
+    seen: dict[tuple[str, int, str], str] = {}
+    unique, duplicates = [], {}
+    for src in sources:
+        key = (_norm_host(src.host), src.port, (src.database or "").lower())
+        if key in seen:
+            duplicates[str(src.id)] = seen[key]
+        else:
+            seen[key] = src.name
+            unique.append(src)
+    return unique, duplicates
+
+
 def source_out(src: KscSource, *, full: bool = False) -> dict:
     out = {"id": str(src.id), "name": src.name, "host": src.host, "port": src.port, "database": src.database, "is_active": src.is_active,
            "last_check_at": src.last_check_at, "last_check_ok": src.last_check_ok, "ksc_version": (src.last_check or {}).get("ksc_version"),

@@ -338,6 +338,10 @@ def _vuln_hosts(rows: list[dict]) -> dict[int, str]:
 async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     """Отчёт по компьютерам — тот же состав данных, что карточка компьютера: ПО, защита, уязвимости KSC и по внешним базам (как `services/hostvulns.merge`),
     EOL, события за 30 суток, аппаратная часть. Недоступный раздел назван в примечании; его счётчики пустые, а не нулевые."""
+    if p.get("prepared"):
+        from .quick_hosts_all import build_hosts_all  # noqa: PLC0415
+
+        return await build_hosts_all(p, ctx)
     from ..ksc import hardware as HW  # noqa: PLC0415
 
     ids = [int(i) for i in p.get("host_ids") or []][:500]
@@ -801,8 +805,12 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
         raise KscError("kind", f"Неизвестный вид быстрого отчёта: {kind}")
     if params.get("detail") == "summary" and kind == "quick_eol":
         params = {**params, "devices": False}                 # краткий отчёт не строит таблицу устройств (самая тяжёлая часть)
-    doc = await BUILDERS[kind](client, params, ctx)
-    if (kind in ("quick_employee_protection", "quick_pentest") and ctx.light and doc.get("selection_total", 0) > len(doc["tables"][0]["rows"])
+    if kind == "quick_vulns" and ctx.source_ids and ctx.client_for:
+        from .quick_vuln_scope import build_scope
+        doc = await build_scope(params, ctx)
+    else:
+        doc = await BUILDERS[kind](client, params, ctx)
+    if (kind in ("quick_employee_protection", "quick_hosts", "quick_pentest") and ctx.light and doc.get("selection_total", 0) > len(doc["tables"][0]["rows"])
             and (params.get("sort") or params.get("group"))):
         doc["notes"].append("Предпросмотр показывает образец строк. Сортировка и группировка применяются ко всему готовому отчёту.")
         params = {**params, "sort": "", "group": ""}

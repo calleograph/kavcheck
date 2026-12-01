@@ -12,9 +12,9 @@ APP = (SRC / "App.tsx").read_text(encoding="utf-8")
 ADMIN = (SRC / "pages" / "AdminPage.tsx").read_text(encoding="utf-8")
 
 
-def block(name: str) -> str:
+def block(name: str, end: str = "\n];") -> str:
     i = MODEL.index(name)
-    return MODEL[i:MODEL.index("\n];", i)]
+    return MODEL[i:MODEL.index(end, i)]
 
 
 def test_every_route_is_in_the_menu_or_explained():
@@ -28,11 +28,22 @@ def test_every_route_is_in_the_menu_or_explained():
 def test_every_admin_tab_is_grouped_once_and_rendered():
     tabs = re.findall(r'\{ id: "([a-z]+)", label: "', block("export const ADMIN_TABS"))
     grouped = [t for g in re.findall(r'tabs: \[([^\]]*)\]', block("export const ADMIN_GROUPS")) for t in re.findall(r'"([a-z]+)"', g)]
-    assert sorted(tabs) == sorted(grouped) and len(tabs) == 22, "каждая вкладка администрирования — ровно в одной группе"
+    assert sorted(tabs) == sorted(grouped) and len(tabs) == len(set(tabs)), "каждая вкладка администрирования — ровно в одной группе"
     for t in tabs:
         assert f'tab === "{t}"' in ADMIN, f"вкладка {t} не отображается на странице администрирования"
     for t in tabs:
         assert f'{t}: "' in MODEL[MODEL.index("export const ADMIN_ICONS"):], f"нет значка {t}"
+
+
+def test_source_navigation_keeps_permissions_and_legacy_links():
+    source_tabs = re.findall(r'\{ id: "([a-z]+)", label: "', block("export const ADMIN_SOURCE_TABS", "\n] as const;"))
+    assert set(source_tabs) == {"ksc", "bi", "ldap", "infra", "vdb", "geoip", "smtp"}
+    for kind in source_tabs:
+        assert f'kind === "{kind}"' in (SRC / "pages" / "admin" / "SourcesAdmin.tsx").read_text(encoding="utf-8")
+    assert 'tabs: ["users", "admins"]' in MODEL
+    assert 'previous === "ldap" || previous === "vdb"' in ADMIN
+    assert '/admin?tab=sources&kind=infra' in MODEL
+    assert 'me.user.is_admin ? <AdminPage' in APP
 
 
 def test_every_quick_report_kind_exists_on_the_server():

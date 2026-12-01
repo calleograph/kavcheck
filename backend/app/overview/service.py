@@ -6,22 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..licensing import pools as LP
 from ..ksc.hosts import ip_str
-from ..models import EolFinding, KscSource, LicenseOverride, LicenseRecord, LicenseState, ZcHost, ZcSource, utcnow
+from ..models import EolFinding, EolHost, EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, ZcHost, ZcSource, utcnow
 from ..search import local_like
-from ..services.sources import find_overlaps
+from ..services.sources import deduplicate_sources
 
 DB_METRICS = {"crit_vuln": "Устройства с критическими уязвимостями", "eol_os": "Устройства с ОС, поддержка которой закончилась", "eol_apps": "Устройства с программами без поддержки"}
-
-
-def _scope(srcs: list[KscSource]) -> tuple[list[KscSource], dict[str, str]]:
-    """Источники, входящие в итоги: полный дубль другого подключения исключается (id дубля → имя исходного)."""
-    skip: dict[str, str] = {}
-    pos = {str(s.id): i for i, s in enumerate(srcs)}
-    for sid, items in find_overlaps(srcs).items():
-        for it in items:
-            if it["level"] == "exact" and pos[sid] > pos[it["other_id"]]:
-                skip[sid] = it["other"]
-    return [s for s in srcs if str(s.id) not in skip], skip
 
 
 async def licenses_block(db: AsyncSession, srcs: list[KscSource]) -> dict:
@@ -54,35 +43,63 @@ def _state(r: LicenseRecord) -> str:
 
 
 
-async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: int, q: str, sort: str, desc: bool, offset: int, limit: int) -> dict:
-    scope, _ = _scope(srcs)
+def generation_filter(model, gens):
+    return or_(*(and_(model.source_id == sid, model.gen == gen) for sid, gen in gens.items()))
+
+
+def eol_matches(gens, days):
+    H, E, F = ZcHost, EolHost, EolFinding
+    return (select(H.source_id, H.host_id, E.kind, E.subject, E.version)
+            .join(E, and_(H.source_id == E.source_id, H.host_id == E.host_id))
+            .join(F, and_(F.source_id == E.source_id, F.kind == E.kind, F.subject == E.subject, F.version == E.version))
+            .where(generation_filter(H, gens), H.days_since <= days, F.status == "eol"))
+
+
+async def eol_security(db, gens, days):
+    if not gens:
+        return {}
+    matches = eol_matches(gens, days).subquery()
+    hosts = select(matches.c.kind, matches.c.source_id, matches.c.host_id).distinct().subquery()
+    products = select(matches.c.kind, matches.c.source_id, matches.c.subject, matches.c.version).distinct().subquery()
+    host_counts = dict((await db.execute(select(hosts.c.kind, func.count()).group_by(hosts.c.kind))).all())
+    item_counts = dict((await db.execute(select(products.c.kind, func.count()).group_by(products.c.kind))).all())
+    return {f"{kind}_{key}": values.get(kind, 0)
+            for kind in ("os", "app") for key, values in (("devices", host_counts), ("items", item_counts))}
+
+
+async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: int, q: str, sort: str, desc: bool, offset: int, limit: int, *, known_total: int | None = None) -> dict:
+    scope, _ = deduplicate_sources(srcs)
     names = {s.id: s.name for s in scope}
     gens = {sid: int(g) for sid, g in (await db.execute(select(ZcSource.source_id, ZcSource.gen).where(ZcSource.source_id.in_(list(names)), ZcSource.gen > 0))).all()}
+    if metric != "crit_vuln":
+        ready = set(await db.scalars(select(EolState.source_id).where(EolState.source_id.in_(gens), EolState.computed_at.is_not(None))))
+        gens = {sid: gen for sid, gen in gens.items() if sid in ready}
+    errors = [{"id": str(sid), "name": name, "error": "Подготовленные данные ещё не готовы"} for sid, name in names.items() if sid not in gens]
+    meta = {"offset": offset, "limit": limit, "title": DB_METRICS[metric], "errors": errors}
     if not gens:
-        return {"items": [], "total": 0, "offset": offset, "limit": limit, "title": DB_METRICS[metric]}
+        return {"items": [], "total": 0, **meta}
     H = ZcHost
-    cond = [or_(*[and_(H.source_id == s, H.gen == g) for s, g in gens.items()]), H.days_since.is_not(None), H.days_since <= days]
+    cond = [generation_filter(H, gens), H.days_since <= days]
     cols = (H.source_id, H.host_id, H.name, H.ip_num, H.os, H.last_connected, H.days_since, H.online, H.data)
     if metric == "crit_vuln":
         base = select(*cols).where(H.k_crit > 0)
     else:
-        from ..models import EolHost  # noqa: PLC0415
-
-        sub = (select(EolHost.source_id, EolHost.host_id).join(EolFinding, and_(EolFinding.source_id == EolHost.source_id, EolFinding.kind == EolHost.kind, EolFinding.subject == EolHost.subject,
-                                                                              EolFinding.version == EolHost.version))
-               .where(EolHost.kind == ("os" if metric == "eol_os" else "app"), EolFinding.status == "eol", EolHost.source_id.in_(list(names))).distinct().subquery())
+        kind = "os" if metric == "eol_os" else "app"
+        matches = eol_matches(gens, days).where(EolHost.kind == kind).subquery()
+        sub = select(matches.c.source_id, matches.c.host_id).distinct().subquery()
         base = select(*cols).select_from(H.__table__.join(sub, and_(H.source_id == sub.c.source_id, H.host_id == sub.c.host_id)))
     cond_all = cond
     if q:
         needle = local_like(q)                       # «web_01» ищется как есть (а не «web01»), «*» — маска; общие правила search.py
         if needle is not None:
             cond_all = cond + [or_(func.lower(H.name).like(needle, escape="\\"), H.search.like(needle, escape="\\"))]
-    cnt = select(func.count()).select_from(base.where(*cond_all).order_by(None).subquery())
-    total = int((await db.execute(cnt)).scalar_one())
-    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(H.os), "last_connected": H.last_connected, "group": func.lower(H.name)}[sort]
+    if known_total is None:
+        known_total = int(await db.scalar(select(func.count()).select_from(base.where(*cond_all).subquery())))
+    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(H.os), "last_connected": H.last_connected,
+             "group": func.lower(H.data["group"].as_string())}[sort]
     rows = (await db.execute(base.where(*cond_all).order_by(order.desc() if desc else order.asc(), H.host_id, H.source_id).offset(offset).limit(limit))).all()
     items = [{"host_id": r.host_id, "name": r.name, "ip": ip_str(r.ip_num), "os": r.os, "group": (r.data or {}).get("group", ""), "last_connected": r.last_connected, "days_since_connection": r.days_since,
               "online": r.online, "source_id": str(r.source_id), "source": names.get(r.source_id, "")} for r in rows]
-    return {"items": items, "total": total, "offset": offset, "limit": limit, "title": DB_METRICS[metric]}
+    return {"items": items, "total": known_total, **meta}
 
 

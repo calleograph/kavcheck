@@ -84,10 +84,18 @@ def pick(records: list[dict], metric: str, days: int, now: datetime | None = Non
     return [r for r in records if pred(r, days, n) and (needle is None or needle(r["name"], r["fqdn"], r["ip"]))]
 
 
+def count_metrics(records: list[dict], days: int, now: datetime, keys=METRICS) -> dict:
+    out = {}
+    for key in keys:
+        _, pred = METRICS[key]
+        out[key] = sum(1 for row in records if pred(row, days, now))
+    return out
+
+
 def summarize(records: list[dict], days: int, now: datetime | None = None) -> dict:
     """Все счётчики источника за период `days` и сравнение признаков для каждого из периодов (раздельные характеристики)."""
     n = now or datetime.now(timezone.utc)
-    out = {k: sum(1 for r in records if pred(r, days, n)) for k, (_t, pred) in METRICS.items()}
+    out = count_metrics(records, days, n)
     periods = []
     for d in PERIODS:
         act = [r for r in records if is_active(r, d)]

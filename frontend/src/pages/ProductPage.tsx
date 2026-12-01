@@ -28,6 +28,7 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
   const [err, setErr] = useState("");
   // выбранная версия или ветка — в адресе: список компьютеров открывается в боковой панели, «Назад» из карточки компьютера возвращает к ней
   const [sp, setSp] = useSearchParams();
+  const sid = sp.get("source") ?? ctx.current?.id;
   const whole = sp.get("all") === "1";                                    // «Где установлено»: компьютеры со всеми версиями продукта
   const sel = sp.get("v") !== null ? { version: sp.get("v") ?? "" } : sp.get("b") !== null ? { branch: sp.get("b") ?? "" } : null;
   const setSel = (s: { version?: string; branch?: string } | null) => setSp((x) => { x.delete("v"); x.delete("b"); x.delete("all"); if (s?.version !== undefined) x.set("v", s.version); else if (s?.branch !== undefined) x.set("b", s.branch); return x; });
@@ -38,8 +39,8 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
   const [del, setDel] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [toast, show] = useToast();
-  useEffect(() => { if (!ctx.current) return; api.catalog.product(key, all).then((r) => { setP(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)); }, [ctx.current, key, all, tick]);
-  if (!ctx.current) return <NoSource ctx={ctx} />;
+  useEffect(() => { if (!sid) return; api.catalog.product(key, all, sid).then((r) => { setP(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)); }, [sid, key, all, tick]);
+  if (!sid) return <NoSource ctx={ctx} />;
   const back = <BackLink to="/software" label="Программы" />;
   if (err) return <section><PageHead title="Продукт" back={back} /><div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div></section>;
   if (!p) return <section><PageHead title={<span className="skel skel-title" />} back={back} /><div className="card"><SkelRows rows={5} cols={4} /></div></section>;
@@ -54,10 +55,10 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
     <section>
       <PageHead title={p.name} back={back}
         lede={<>{p.publisher ? <>{p.publisher} · </> : null}{p.platforms.join(", ")} · {ORIGIN[p.origin]}{p.note ? <span className="lede-note">{p.note}</span> : null}</>}>
-        <CatalogStateLine state={p.state} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} />
+        <CatalogStateLine state={p.state} sourceId={sid} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} />
         <button className="btn" onClick={() => setSp((x) => { x.delete("v"); x.delete("b"); x.set("all", "1"); return x; })}><Icon name="monitor" />Где установлено</button>
         {canEdit && <Link className="btn" to={checkHref()}><Icon name="target" />Проверить версии</Link>}
-        {isSecurity(ctx.me.user.role) && ctx.current && <Link className="btn" to={`/hunt?tab=new&pname=${encodeURIComponent(p.name)}&psrc=${ctx.current.id}&pkey=${encodeURIComponent(p.key)}`} title="Целевой поиск этого продукта: KSC и сетевая проверка"><Icon name="search" />Найти в инфраструктуре</Link>}
+        {isSecurity(ctx.me.user.role) && sid && <Link className="btn" to={`/hunt?tab=new&pname=${encodeURIComponent(p.name)}&psrc=${sid}&pkey=${encodeURIComponent(p.key)}`} title="Целевой поиск этого продукта: KSC и сетевая проверка"><Icon name="search" />Найти в инфраструктуре</Link>}
         <ReportButton onClick={() => installs(`Установки: ${p.name}`)} title="Отчёт об установках этой программы (все версии) с вашими фильтрами в конструкторе" />
       </PageHead>
       <div className="meters">
@@ -101,22 +102,22 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
       </div>
       <HiddenNote hidden={hiddenTotal} days={ctx.me.activity_days} all={all} onToggle={() => setAll(!all)} />
       {whole && !sel && <HostsDrawer title={`Где установлено: ${p.name}`} lede={<>Компьютеры со всеми версиями продукта; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.</>}
-        listKey={`product-hosts:${ctx.current.id}:${p.key}:all`} deps={[p.key, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { all_hosts: all, offset, limit }) as unknown as Promise<Chunk<DrawerHost>>}
+        listKey={`product-hosts:${sid}:${p.key}:all`} deps={[p.key, all]} activityDays={ctx.me.activity_days}
+        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { all_hosts: all, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
         report={canEdit ? { onClick: () => installs(`Установки: ${p.name}`) } : null} onClose={() => setSel(null)} />}
       {sel && <HostsDrawer title={sel.version !== undefined ? `${p.name} ${sel.version}` : `${p.name}: ветка ${sel.branch || "не определена"}`}
         lede={<>Компьютеры с {sel.version !== undefined ? "этой версией" : "этой веткой"}; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.
           {canEdit && sel.version && <> <Link to={checkHref(`&value=${encodeURIComponent(sel.version)}&op=le`)}>Проверить эту версию и ниже</Link></>}</>}
-        listKey={`product-hosts:${ctx.current.id}:${p.key}:${sel.version ?? ""}:${sel.branch ?? ""}`} deps={[p.key, sel.version, sel.branch, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { version: sel.version, branch: sel.branch, all_hosts: all, offset, limit }) as unknown as Promise<Chunk<DrawerHost>>}
+        listKey={`product-hosts:${sid}:${p.key}:${sel.version ?? ""}:${sel.branch ?? ""}`} deps={[p.key, sel.version, sel.branch, all]} activityDays={ctx.me.activity_days}
+        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { version: sel.version, branch: sel.branch, all_hosts: all, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
         report={canEdit ? { onClick: () => (sel.version !== undefined ? installs(`${p.name} ${sel.version}`, { op: "eq", value: sel.version }) : installs(`${p.name}: ветка ${sel.branch || "не определена"}`, { branches: [sel.branch ?? ""] })) } : null}
         onClose={() => setSel(null)} />}
-      {inst && <QuickReportPanel kind="version_audit" title={inst.title} lede="Компьютеры, где установлена программа (с учётом версии или ветки, если выбраны)" params={inst.params} sourceIds={[ctx.current.id]} options={{ scope: true }}
+      {inst && <QuickReportPanel kind="version_audit" title={inst.title} lede="Компьютеры, где установлена программа (с учётом версии или ветки, если выбраны)" params={inst.params} sourceIds={[sid]} options={{ scope: true }}
         activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setInst(null)} />}
 
-      <div className="section-gap"><ProductVulns productKey={p.key} canReport={canEdit} onCheck={() => setVdbReport(true)} onHosts={() => setSp((x) => { x.delete("v"); x.delete("b"); x.set("all", "1"); return x; })} /></div>
+      <div className="section-gap"><ProductVulns productKey={p.key} sourceId={sid} canReport={canEdit} onCheck={() => setVdbReport(true)} onHosts={() => setSp((x) => { x.delete("v"); x.delete("b"); x.set("all", "1"); return x; })} /></div>
       {vdbReport && <QuickReportPanel kind="quick_extvulns" title={`Проверка инфраструктуры: ${p.name}`} lede="Известные уязвимости продукта по внешним базам" options={{ scope: true, ext: true, zoneFilter: true }}
-        params={{ product_keys: [p.key] }} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setVdbReport(false)} />}
+        params={{ product_keys: [p.key] }} sourceIds={[sid]} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setVdbReport(false)} />}
       <div className="split even section-gap">
         <div className="card flush">
           <div className="card-head"><h2>Записи реестра KSC</h2><span className="muted small">варианты названия, вошедшие в продукт</span><div className="spacer" />
@@ -145,7 +146,7 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
         </div>
       </div>
       {dialog === "split" && <SplitDialog product={p} names={[...names]} onClose={() => setDialog(null)} onDone={() => { setDialog(null); setNames(new Set()); show("Записи будут выделены при ближайшем обновлении каталога"); setTick((x) => x + 1); }} />}
-      {dialog === "merge" && <MergeDialog product={p} sourceId={ctx.current.id} onClose={() => setDialog(null)} onDone={(to) => { setDialog(null); show("Продукты будут объединены при ближайшем обновлении каталога"); navigate(`/software/p/${encodeURIComponent(to)}`); }} />}
+      {dialog === "merge" && <MergeDialog product={p} sourceId={sid} onClose={() => setDialog(null)} onDone={(to) => { setDialog(null); show("Продукты будут объединены при ближайшем обновлении каталога"); navigate(`/software/p/${encodeURIComponent(to)}?source=${sid}`); }} />}
       {dialog === "rename" && <RenameDialog product={p} onClose={() => setDialog(null)} onDone={() => { setDialog(null); show("Название изменится при ближайшем обновлении каталога"); setTick((x) => x + 1); }} />}
       {del && <ConfirmDialog title="Отменить исправление?" confirmLabel="Отменить исправление" body={<p>Каталог будет перестроен без этого исправления.</p>} onClose={() => setDel(null)}
         onConfirm={async () => { await api.catalog.deleteOverride(del); setTick((x) => x + 1); }} />}

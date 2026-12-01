@@ -246,7 +246,53 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         params["snapshot"] = {str(s.id): revisions[s.id].revision if s.id in revisions else 0 for s in sources}
     elif body.kind in quick.NO_KSC:
         sources = []
-    elif body.kind in ("quick_zone", "quick_eol", "quick_devices", "quick_overview", "quick_sessions"):      # зона и EOL могут охватывать несколько источников: без явного выбора — все доступные пользователю
+    elif body.kind == "software_hosts":
+        from ..auth.deps import source_scope
+        from ..ksc.driver import KscError
+        from ..reports.builder import software_params
+        from ..services.sources import deduplicate_sources
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        sources, _ = deduplicate_sources(sources)
+        try:
+            sources = [s for s, _ in software_params(params, sources)]
+        except KscError as exc:
+            raise HTTPException(status_code=422, detail=exc.message) from None
+    elif body.kind == "quick_vulns" and (body.source_ids or request.headers.get("x-source-id") == "all"):
+        from ..auth.deps import source_scope
+        from ..ksc.driver import KscError
+        from ..reports.quick_vuln_scope import select_params
+        from ..services.sources import deduplicate_sources
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        sources, _ = deduplicate_sources(sources)
+        try:
+            selected = select_params(params, sources)
+        except KscError as exc:
+            raise HTTPException(status_code=422, detail=exc.message) from None
+        sources = [s for s in sources if str(s.id) in selected]
+    elif body.kind == "quick_hosts" and params.get("prepared"):
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        sources, _duplicates = deduplicate_sources(sources)
+    elif body.kind == "quick_devices":
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        if params.get("source_id"):
+            sources = [s for s in sources if str(s.id) == params["source_id"]]
+            if not sources:
+                raise HTTPException(status_code=403, detail="Нет доступа к этому источнику KSC")
+        else:
+            sources, _duplicates = deduplicate_sources(sources)
+    elif body.kind == "quick_overview":
+        from ..auth.deps import source_scope
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+    elif body.kind in ("quick_zone", "quick_eol", "quick_sessions"):      # зона и EOL могут охватывать несколько источников: без явного выбора — все доступные пользователю
         from ..services.sources import visible_sources  # noqa: PLC0415
 
         ids = body.source_ids or [s.id for s in await visible_sources(db, su)]

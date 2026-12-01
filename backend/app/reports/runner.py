@@ -142,13 +142,14 @@ class Runner:
         started = utcnow()
         async with self._sm() as db:
             src = await db.get(KscSource, job.source_id)
+            sources = (await db.scalars(select(KscSource).where(KscSource.id.in_([uuid.UUID(x) for x in job.source_ids]))
+                                        .order_by(KscSource.name, KscSource.id))).all() if job.kind == "software_hosts" and len(job.source_ids or []) > 1 else ([src] if src else [])
             rcfg: ReportsSettings = await self._svc.get(db, "reports")  # type: ignore[assignment]
             rule_row = (await db.execute(select(GroupingRule).where(GroupingRule.key == job.params.get("rule")))).scalar_one_or_none() if job.params.get("rule") else None
             org = (await self._svc.get(db, "organization")).model_dump()
         if src is None:
             await self._set(job.id, status="failed", finished_at=utcnow(), error="Источник удалён")
             return
-        password = self._svc.decrypt(src.password_enc, f"source.{src.id}")
         rule = Rule(rule_row.key, rule_row.name, rule_row.name_like, rule_row.name_regex, rule_row.branch_regex, rule_row.branch_parts, rule_row.exclude_regex) if rule_row else None
         loop = asyncio.get_running_loop()
         flag = {"cancel": False}
@@ -165,16 +166,37 @@ class Runner:
         def progress(text: str) -> None:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=text[:300])))
 
-        def work():
-            with Session(conn_params(src, password)) as conn:
+        def work(source, params):
+            password = self._svc.decrypt(source.password_enc, f"source.{source.id}")
+            with Session(conn_params(source, password)) as conn:
                 if job.kind == "software_hosts":
-                    return builder.build_software(conn, job.params, rule, max_rows=rcfg.max_rows, exclude_slaves=rcfg.exclude_slave_servers, progress=progress, cancelled=lambda: flag["cancel"])
+                    return builder.build_software(conn, params, rule, max_rows=rcfg.max_rows, exclude_slaves=rcfg.exclude_slave_servers, progress=progress, cancelled=lambda: flag["cancel"])
                 if job.kind == "hosts":
-                    return builder.build_hosts(conn, job.params, max_rows=rcfg.max_rows, exclude_slaves=rcfg.exclude_slave_servers, progress=progress, cancelled=lambda: flag["cancel"])
+                    return builder.build_hosts(conn, params, max_rows=rcfg.max_rows, exclude_slaves=rcfg.exclude_slave_servers, progress=progress, cancelled=lambda: flag["cancel"])
                 raise KscError("kind", f"Неизвестный вид отчёта: {job.kind}")
 
         try:
-            rows, summary = await asyncio.to_thread(work)
+            if job.kind == "software_hosts":
+                if len(job.source_ids or []) > len(sources) or any(not s.is_active for s in sources):
+                    raise KscError("connect", "Один из источников отчёта недоступен")
+                scopes = builder.software_params(job.params, sources)
+                results = []
+                count = 0
+                for source, params in scopes:
+                    async with self.sources.client(source)._sem:
+                        part, sums = await asyncio.to_thread(work, source, params)
+                    count += len(part)
+                    if count > rcfg.max_rows:
+                        raise KscError("too_many_rows", f"Установок больше предела отчёта ({rcfg.max_rows}): сузьте выбор")
+                    results.append((source, part, sums))
+                if len(results) > 1:
+                    rows, summary = builder.merge_software(results, rcfg.max_rows)
+                else:
+                    _, rows, summary = results[0]
+                    if results[0][0].id != src.id:
+                        raise KscError("params", "Источник отчёта изменился")
+            else:
+                rows, summary = await asyncio.to_thread(work, src, job.params)
             d = job_dir(self._cfg, job.id)
             d.mkdir(parents=True, exist_ok=True)
             meta = {"Отчёт": job.title, "Вид": job.kind, "Источник KSC": job.source_name, "Данные получены (UTC)": summary.get("fetched_at"), "Сформировал": job.created_by,
@@ -210,14 +232,15 @@ class Runner:
             org = (await self._svc.get(db, "organization")).model_dump()
             hw = await self._svc.get(db, "hardware")
             hier = await self._svc.get(db, "hier") if job.kind in ("quick_hier", "quick_ad") else None
-        if src is None and job.kind not in quick.NO_KSC:                    # результаты Pentest, BI и администрирования не принадлежат источнику KSC
+        prepared_hosts = job.kind == "quick_hosts" and (job.params or {}).get("prepared")
+        if src is None and job.kind not in quick.NO_KSC and not prepared_hosts:                    # результаты Pentest, BI и администрирования не принадлежат источнику KSC
             await self._set(job.id, status="failed", finished_at=utcnow(), error="Источник удалён")
             return
         if src is None:
             src = KscSource(id=uuid.uuid4(), name=quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
             client = None
         else:
-            client = None if job.kind == "quick_detections" else self.sources.client(src)
+            client = None if job.kind == "quick_detections" or prepared_hosts else self.sources.client(src)
         flag = {"cancel": False}
         loop = asyncio.get_running_loop()
 
@@ -237,8 +260,23 @@ class Runner:
             from ..services.ldap_store import LdapStore  # noqa: PLC0415
 
             ctx.ad = AdService(LdapStore(self._svc), self._svc)
-        if job.kind in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions"):
+        if prepared_hosts or job.kind in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions"):
             ctx.source_ids = [uuid.UUID(str(x)) for x in (job.source_ids or [str(job.source_id)])]
+        if job.kind == "quick_vulns" and (len(job.source_ids or []) > 1 or (job.params or {}).get("source_refs")):
+            from ..zones.reporter import ZoneData
+            ctx.source_name = job.source_name
+            ctx.source_ids = [uuid.UUID(str(x)) for x in job.source_ids]
+            ctx.client_for = self.sources.client
+            zone = (job.params or {}).get("zone")
+            if zone:
+                if getattr(self, "_zones", None) is None:
+                    self._zones = ZoneData(self._sm, self._cfg, self._svc, self.sources)
+
+                async def zone_scope(source):
+                    async with self._sm() as db:
+                        return await self._zones.host_ids(db, source, zone), await self._zones.zone_name(db, zone)
+
+                ctx.records_for = zone_scope
         if job.kind == "quick_inv":                                                   # технические разделы инвентаризации читают KSC связанных компьютеров (общий клиент источника)
             ctx.client_for = self.sources.client
         if job.kind == "quick_sessions":
@@ -256,7 +294,7 @@ class Runner:
             ctx.records_for = records_for
         try:
             zone = (job.params or {}).get("zone") or ""
-            if zone and job.kind not in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions", "quick_employee_protection"):
+            if zone and not prepared_hosts and job.kind not in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions", "quick_employee_protection"):
                 from ..zones.reporter import ZoneData  # noqa: PLC0415
 
                 if getattr(self, "_zones", None) is None:
@@ -483,6 +521,8 @@ class Runner:
     def _write(d: Path, kind: str, rows: list[dict], summary: dict, meta: dict) -> None:
         export.write_jsonl(d / "rows.jsonl", rows)
         cols = audit.AUDIT_COLUMNS if kind == "version_audit" else builder.SOFTWARE_COLUMNS if kind == "software_hosts" else builder.HOST_COLUMNS
+        if summary.get("multi_source"):
+            cols = [("source", "Источник"), *cols]
         export.write_csv(d / "report.csv", rows, cols)
         export.write_xlsx(d / "report.xlsx", kind, rows, summary, meta)
 

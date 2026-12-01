@@ -9,9 +9,9 @@ const gb = (v: number | null | undefined) => (v ? `${v.toLocaleString("ru-RU")} 
 const ram = (mb: number | null | undefined) => (mb ? (mb >= 1024 ? `${(mb / 1024).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ГБ` : `${mb} МБ`) : ND);
 
 /** Загрузка сведений об оборудовании для карточки (одна выборка из KSC: вкладка и компактная строка «Сведения» используют один результат). */
-export function useHardware(hostId: number, enabled: boolean) {
+export function useHardware(hostId: number, enabled: boolean, sourceId?: string) {
   const [d, setD] = useState<HostHardware | null>(null); const [err, setErr] = useState("");
-  useEffect(() => { setD(null); setErr(""); if (enabled) api.hosts.hardware(hostId).then(setD).catch((e) => setErr((e as ApiError).message)); }, [hostId, enabled]);
+  useEffect(() => { setD(null); setErr(""); if (enabled) api.hosts.hardware(hostId, sourceId).then(setD).catch((e) => setErr((e as ApiError).message)); }, [hostId, enabled, sourceId]);
   return { d, err };
 }
 

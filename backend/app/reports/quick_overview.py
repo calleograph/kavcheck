@@ -7,8 +7,9 @@ from sqlalchemy import select
 
 from ..ksc.driver import KscError, SourceClient
 from ..models import KscSource
+from ..services.sources import deduplicate_sources
 from ..overview import calc as C
-from ..overview.service import DB_METRICS, _db_hosts, _scope, licenses_block
+from ..overview.service import DB_METRICS, _db_hosts, licenses_block
 from .quick import Ctx, col, metric
 
 HOST_COLS = [col("source", "Источник"), col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("kind_ru", "Тип ОС"), col("group", "Группа администрирования"),
@@ -45,7 +46,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
         raise KscError("params", "Неизвестный показатель главной")
     async with ctx.sm() as db:
         srcs = list((await db.execute(select(KscSource).where(KscSource.id.in_(list(ctx.source_ids or [ctx.source_id])), KscSource.is_active.is_(True)).order_by(KscSource.position, KscSource.name))).scalars())
-        scope, skipped = _scope(srcs)
+        scope, skipped = deduplicate_sources(srcs)
         lic = await licenses_block(db, scope)
     tot = {k: 0 for k in C.METRICS}
     rows, hosts, errors = [], [], []
@@ -59,7 +60,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
             errors.append(f"{s.name}: {exc.message}")
             rows.append({"name": s.name, "synced": None})
             continue
-        sm = C.summarize(recs, days, ctx.now)
+        sm = C.summarize(recs, days, at)
         for k in C.METRICS:
             tot[k] += sm[k]
         for pr in sm["periods"]:
@@ -69,7 +70,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
         lb = lic["by_source"].get(str(s.id)) or {}
         rows.append({"name": s.name, **{k: sm[k] for k in ("total", "active", "servers", "workstations", "other_os", "protected", "no_av")},
                      "license": (f"{lb['used'] if lb.get('used') is not None else '—'} / {lb['limit']}" + (f" (свободно {lb['free']})" if lb.get("free") is not None else "") if lb.get("limit") is not None else "нет данных"), "synced": at})
-        selected = [] if only in DB_METRICS else C.pick(recs, only or "active", days, ctx.now, q=query)
+        selected = [] if only in DB_METRICS else C.pick(recs, only or "active", days, at, q=query)
         list_n += len(selected)
         if full:
             for r in selected:
@@ -80,11 +81,13 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
             raise KscError("too_many_rows", overflow)
     if only in DB_METRICS:                                              # устройства из подготовленных данных зон и результатов EOL (не из записей защиты)
         async with ctx.sm() as db:
-            list_n = int((await _db_hosts(db, scope, only, days, query, "name", False, 0, 1))["total"])
+            view = await _db_hosts(db, scope, only, days, query, "name", False, 0, 500 if full else 0)
+            list_n = view["total"]
+            errors.extend(f"{s['name']}: {s['error']}" for s in view["errors"] if not any(e.startswith(s["name"] + ":") for e in errors))
             if full and list_n > ctx.max_rows:
                 raise KscError("too_many_rows", overflow)
             for offset in range(0, list_n if full else 0, 500):
-                page = await _db_hosts(db, scope, only, days, query, "name", False, offset, 500)
+                page = view if offset == 0 else await _db_hosts(db, scope, only, days, query, "name", False, offset, 500, known_total=list_n)
                 for h in page["items"]:
                     hosts.append({"source": h["source"], "name": h["name"], "ip": h["ip"], "os": h["os"], "kind_ru": "", "group": h["group"], "last_connected": h["last_connected"], "days": h["days_since_connection"],
                                   "av_ru": "", "rtp_ru": "", "bases": None, "info": None})

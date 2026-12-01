@@ -1,6 +1,6 @@
 /** Настройки инвентаризации (администратор): права по ролям, личные права и области учёта по учётным записям, нумерация, печатные формы, этикетки, сроки контроля, связь с KSC. */
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, req, type ApiError } from "../../api";
 import { Icon } from "../../components/Icons";
 import { AdminReportButton } from "../../components/QuickReport";
@@ -8,14 +8,13 @@ import { useToast } from "../../components/Toast";
 import { SkelRows, Tabs, TagInput } from "../../components/ui";
 import { fmt, num as formatNumber } from "../../util";
 import { inv } from "./invApi";
-import InvGeoSettings from "./InvGeoSettings";
 import { useInv } from "./InvBits";
 
 type S = Record<string, unknown> & { roles: Record<string, string>; grants: { login: string; perms: string[]; location_ids: number[] }[]; forms: Record<string, { title?: string; intro?: string; columns?: string[]; props?: string[]; signatures?: string[]; footer?: string }>;
   doc_prefix: Record<string, string>; label_fields: string[]; auto_fill_fields?: AutoFillField[] };
 const SETTINGS_TABS = [
   { id: "access", label: "Права доступа" }, { id: "numbers", label: "Нумерация" }, { id: "forms", label: "Печатные формы" }, { id: "labels", label: "Этикетки" },
-  { id: "control", label: "Сроки и KSC" }, { id: "automation", label: "Автозаполнение" }, { id: "notify", label: "Уведомления" }, { id: "geoip", label: "Географические базы" },
+  { id: "control", label: "Сроки и KSC" }, { id: "automation", label: "Автозаполнение" }, { id: "notify", label: "Уведомления" },
 ] as const;
 const AUTO_FILL_FIELDS = {
   user_id: "Пользователь", dept_id: "Подразделение", branch_id: "Филиал",
@@ -41,6 +40,7 @@ export default function InvSettings() {
   const [formKind, setFormKind] = useState("issue");
   const [toast, show] = useToast();
   useEffect(() => { api.admin.settings("inventory").then((x) => setS(x as unknown as S)).catch((e) => setErr((e as ApiError).message)); }, []);
+  if (params.get("tab") === "geoip") return <Navigate to="/admin?tab=sources&kind=geoip" replace />;
   if (err) return <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>;
   if (!s) return <div className="card"><SkelRows rows={6} cols={3} /></div>;
   const set = (k: string, v: unknown) => setS({ ...s, [k]: v } as S);
@@ -50,7 +50,7 @@ export default function InvSettings() {
   const num = (k: string, lb: string, min: number, max: number, hint = "") => <label className="field">{lb}<input type="number" min={min} max={max} value={Number(s[k] ?? 0)} onChange={(e) => set(k, Number(e.target.value))} />{hint && <span className="field-help">{hint}</span>}</label>;
   return (
     <div className="inv-page">
-      <div className="inv-head"><h1>Настройки инвентаризации</h1>{tab !== "geoip" && <button className="btn primary" disabled={busy} onClick={() => void save()}><Icon name="save" size={16} />Сохранить</button>}</div>
+      <div className="inv-head"><h1>Настройки инвентаризации</h1><button className="btn primary" disabled={busy} onClick={() => void save()}><Icon name="save" size={16} />Сохранить</button></div>
       <Tabs label="Настройки" value={tab} onChange={(value) => setParams((prev) => {
         const next = new URLSearchParams(prev);
         if (value === "access") next.delete("tab"); else next.set("tab", value);
@@ -109,7 +109,6 @@ export default function InvSettings() {
       </div></div>}
       {tab === "automation" && <AutoFill fields={s.auto_fill_fields ?? []} onChange={(fields) => set("auto_fill_fields", fields)} savedVersion={savedVersion} saving={busy} />}
       {tab === "notify" && <Notify s={s} set={set} show={show} />}
-      {tab === "geoip" && <InvGeoSettings />}
       {toast}
     </div>
   );

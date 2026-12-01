@@ -15,6 +15,7 @@ from ..devices.service import supported
 from ..eol import read as EOLR
 from ..models import DevicesState, DeviceUser, KscSource, ZcHost, ZcSource
 from ..services.audit import write_audit
+from ..services.sources import deduplicate_sources
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -52,6 +53,7 @@ async def sessions_now(request: Request, q: str = Query("", max_length=400), hos
     chosen = [s for s in srcs if not pick or str(s.id) in pick]
     if pick and len(chosen) != len(set(pick)):
         raise HTTPException(status_code=403, detail="Нет доступа к одному из выбранных источников KSC")
+    chosen, _duplicates = deduplicate_sources(chosen)
     usable = [s for s in chosen if supported(s)]
     cfg = await request.app.state.settings_svc.get(db, "devices")
     rows, states = await SN.fetch_many(usable, request.app.state.sources.client, user_q=q, host_q=host, online_only=online, show_service=show_service,
@@ -67,6 +69,8 @@ async def devices(request: Request, q: str = Query("", max_length=400), zone: st
                   sort: str = Query("name", pattern=r"^(name|ip|os|last_connected|eol)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                   su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Таблица устройств с пользователями. Поиск `q` — имя, FQDN, IP (адрес, сеть CIDR, диапазон, маска по октетам) или логин; несколько значений через пробел или запятую."""
+    if is_all(request) and not source_id:
+        srcs, _duplicates = deduplicate_sources(srcs)
     sids = _ids(srcs, source_id)
     out = await R.list_devices(db, sids, {s.id: s.name for s in srcs}, q=q, zone=zone, os_q=os_q, user_q=user, eol=eol, all_hosts=all_hosts, show_service=show_service, sort=sort, desc=desc,
                                offset=offset, limit=limit)
@@ -75,8 +79,6 @@ async def devices(request: Request, q: str = Query("", max_length=400), zone: st
     await attach_owners(db, out["items"], pd=su.is_analyst)       # владелец по BI под именем устройства: кому принадлежит
     out["all_sources"] = is_all(request)
     out["limits"] = LIMITS
-    ready = {r for (r,) in (await db.execute(select(ZcSource.source_id).where(ZcSource.source_id.in_(sids), ZcSource.gen > 0))).all()}
-    out["not_ready"] = [s.name for s in srcs if s.id in sids and s.id not in ready]            # источники, для которых подготовленные данные зон ещё не рассчитаны
     return out
 
 

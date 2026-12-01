@@ -4,6 +4,7 @@
 * journal — журнал событий с фильтрами страницы (текст, уровень, компонент, период);
 * audit — журнал действий (текст, действие, период);
 * users — учётные записи, роли, доступ к источникам, 2FA, последний вход;
+* access_rules — назначения ролей и доступ к источникам по правилам каталога;
 * components — компоненты, установленные и доступные версии, решения по обновлению;
 * bi_imports — журнал импорта BI-источника.
 
@@ -17,15 +18,18 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from ..ksc.driver import KscError, SourceClient
-from ..models import AuditLog, BiImport, BiSource, EventLog, KscSource, User
+from ..models import AccessRule, AuditLog, BiImport, BiSource, EventLog, KscSource, LdapConnection, User
+from ..services.ldap_store import rule_out
 from ..services.logq import SPANS, audit_stmt, journal_stmt
 from .quick import Ctx, col, metric
 
 TITLE = {"licenses": "Лицензии", "journal": "Журнал событий", "audit": "Журнал действий", "users": "Пользователи KAV Checker", "components": "Компоненты", "bi_imports": "Журнал импорта BI",
-         "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек"}
+         "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек",
+         "access_rules": "Правила доступа из каталога"}
 LIC_STATE = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "perpetual": "бессрочная", "unknown": "срок неизвестен"}
 LEVEL_RU = {"debug": "отладка", "info": "сведения", "warn": "предупреждение", "error": "ошибка"}
-ROLE_RU = {"admin": "Администратор", "security": "Специалист по ИБ", "analyst": "Аналитик", "viewer": "Просмотр"}
+ROLE_RU = {"admin": "Администратор", "security": "Специалист по ИБ", "analyst": "Аналитик", "viewer": "Просмотр", "zone": "Ответственный за зону"}
+ROLE_SCOPE = {"admin": ROLE_RU["admin"], "non_admin": "Пользовательские роли"}
 RESULT_RU = {"success": "успех", "denied": "отказ", "error": "ошибка"}
 RANGE_RU = {"1h": "за час", "24h": "за сутки", "7d": "за 7 суток", "30d": "за 30 суток"}
 PAGE = 2000
@@ -108,18 +112,46 @@ async def _users(db, p: dict, ctx: Ctx) -> dict:
     from ..search import any_of  # noqa: PLC0415
 
     stmt = select(User).order_by(User.display_name)
+    role = p.get("role")
+    if role == "admin":
+        stmt = stmt.where(User.role == "admin")
+    elif role == "non_admin":
+        stmt = stmt.where(User.role != "admin")
     if (cond := any_of(p.get("q") or "", User.display_name, User.username)) is not None:
         stmt = stmt.where(cond)
-    names = {s.id: s.name for s in (await db.execute(select(KscSource))).scalars()}
+    names = {str(id_): name for id_, name in await db.execute(select(KscSource.id, KscSource.name))}
     rows = [{"name": u.display_name, "login": u.username, "email": u.email or "", "auth": "локальная" if u.auth_source == "local" else "каталог (LDAPS)", "role": ROLE_RU.get(u.role, u.role),
-             "sources": "все" if u.all_sources else "; ".join(names.get(uuid.UUID(str(x)), str(x)) for x in (u.source_ids or [])) or "нет", "totp": "включена" if u.totp_enabled else "нет",
+             "sources": "все" if u.role == "admin" or u.all_sources else ", ".join(names.get(str(x), "удалённый") for x in (u.source_ids or [])) or "нет", "totp": "включена" if u.totp_enabled else "нет",
              "last_login_at": u.last_login_at, "active": "активен" if u.is_active else "отключён"} for u in (await db.execute(stmt)).scalars()]
     roles = Counter(r["role"] for r in rows)
+    conditions = [{"label": "Поиск", "text": f"«{p['q']}»"}] if p.get("q") else []
+    if role:
+        conditions.append({"label": "Роль", "text": ROLE_SCOPE[role]})
     return {"metrics": [metric("n", "Учётных записей", len(rows)), metric("admins", "Администраторов", roles.get("Администратор", 0)), metric("totp", "С 2FA", sum(1 for r in rows if r["totp"] == "включена")),
                         metric("off", "Отключено", sum(1 for r in rows if r["active"] == "отключён"))],
-            "conditions": [{"label": "Поиск", "text": f"«{p['q']}»"}] if p.get("q") else [], "notes": ["Пароли и секреты второго фактора в отчёт не входят."],
+            "conditions": conditions, "notes": ["Пароли и секреты второго фактора в отчёт не входят."],
             "tables": [{"id": "rows", "title": "Учётные записи", "columns": [col("name", "Пользователь"), col("login", "Логин", "mono"), col("email", "Почта"), col("auth", "Вход"), col("role", "Роль"),
                                                                           col("sources", "Источники KSC"), col("totp", "2FA"), col("last_login_at", "Последний вход (UTC)", "date"), col("active", "Статус")], "rows": rows}]}
+
+
+async def _access_rules(db, p: dict, ctx: Ctx) -> dict:
+    stmt = select(AccessRule).order_by(AccessRule.created_at)
+    role = p.get("role")
+    if role == "admin":
+        stmt = stmt.where(AccessRule.role == "admin")
+    elif role == "non_admin":
+        stmt = stmt.where(AccessRule.role != "admin")
+    connections = {str(id_): name for id_, name in await db.execute(select(LdapConnection.id, LdapConnection.name))}
+    sources = {str(id_): name for id_, name in await db.execute(select(KscSource.id, KscSource.name))}
+    rows = []
+    for rule in await _paged(db, stmt, AccessRule.id, ctx):
+        r = rule_out(rule, connections)
+        rows.append({"kind": "учётная запись" if r["kind"] == "user" else "группа", "principal": r["group_dn"],
+                     "role": ROLE_RU.get(r["role"], r["role"]), "connection": r["connection"], "note": r["note"],
+                     "sources": "все" if r["role"] == "admin" or r["all_sources"] else ", ".join(sources.get(id_, "удалён") for id_ in r["source_ids"]) or "—"})
+    return {"metrics": [metric("n", "Правил", len(rows))], "conditions": [{"label": "Роль", "text": ROLE_SCOPE[role]}] if role else [],
+            "tables": [{"id": "rows", "title": "Правила каталога", "columns": [col("kind", "Тип"), col("principal", "Кому", "mono"), col("role", "Роль"),
+                                                                           col("sources", "Источники KSC"), col("connection", "Подключение"), col("note", "Комментарий")], "rows": rows}]}
 
 
 async def _components(db, p: dict, ctx: Ctx) -> dict:
@@ -252,7 +284,7 @@ async def _mail_outbox(db, p: dict, ctx: Ctx) -> dict:
                         col("sent", "Принято (UTC)", "date"), col("error", "Ошибка")], "rows": rows}]}
 
 
-VIEWS = {"mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "components": _components,
+VIEWS = {"mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "access_rules": _access_rules, "components": _components,
          "bi_imports": _bi_imports, "geoip": _geoip, "inv_auto_fill": _inv_auto_fill}
 
 
@@ -262,4 +294,7 @@ async def build_admin(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         raise KscError("params", "Отчёт администрирования недоступен")
     async with ctx.sm() as db:
         doc = await VIEWS[view](db, p, ctx)
-    return {"title": TITLE[view], "subtitle": "Администрирование KAV Checker", "severity": None, "conditions": [], "notes": [], **doc}
+    title = TITLE[view]
+    if p.get("role") == "admin":
+        title = {"users": "Администраторы KAV Checker", "access_rules": "Правила каталога для администраторов"}.get(view, title)
+    return {"title": title, "subtitle": "Администрирование KAV Checker", "severity": None, "conditions": [], "notes": [], **doc}

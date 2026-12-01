@@ -50,7 +50,7 @@ export default function DevicesPage({ ctx }: { ctx: Ctx }) {
         {tab === "match" && <Matches ctx={ctx} />}
       </div>
       {tab !== "devices" && card && <CardModal id={card} service={false} onClose={closeCard} ctx={ctx} />}
-      {bi && !people && bi.can_people && <p className="muted small mt-sm">BI-выгрузки не подключены: владельцев устройств и историю принадлежности можно получать из корпоративной Excel-выгрузки{ctx.me.user.is_admin ? <> (<Link to="/admin?tab=sources&kind=bi">Администрирование → Источники данных → BI-системы</Link>)</> : ""}.</p>}
+      {bi && !people && bi.can_people && <p className="muted small mt-sm">BI-выгрузки не подключены: владельцев устройств и историю принадлежности можно получать из корпоративной Excel-выгрузки{ctx.me.user.is_admin ? <> (<Link to="/admin?tab=sources&kind=bi">Администрирование → Источники данных → BI и Excel</Link>)</> : ""}.</p>}
     </section>
   );
 }
@@ -66,8 +66,8 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 400); return () => window.clearTimeout(t); }, [q]);
   useEffect(() => { if (ctx.current) api.devices.status().then(setStatus).catch(() => setStatus(null)); }, [ctx.current, ctx.all]);
   const list = useInfinite<DeviceRow>(`dev:${ctx.current?.id}:${ctx.all}`, [applied, zone, eol, osq, uq, srcId, all, service, sort, desc],
-    (offset, limit) => api.devices.list({ q: applied, zone, eol, os: osq, user: uq, source_id: ctx.all ? srcId : "", all_hosts: all || undefined, show_service: service || undefined, sort, desc, offset, limit }), 50);
-  const extra = list.extra as { limits?: string; not_ready?: string[] } | null;
+    (offset, limit) => api.devices.list({ q: applied, zone, eol, os: osq, user: uq, source_id: ctx.all ? srcId : "", all_hosts: all || undefined, show_service: service || undefined, sort, desc, offset, limit }), 50, { snapshotKey: "snapshot" });
+  const extra = list.extra as { limits?: string; not_ready?: string[]; stale_sources?: string[] } | null;
   const multi = ctx.all;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
   const card = sp.get("card");
@@ -77,6 +77,7 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {(extra?.not_ready?.length ?? 0) > 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">Данные зон ещё не рассчитаны для: {extra!.not_ready!.join(", ")}. Устройства появятся после первого расчёта (Администрирование → Расчёт данных зон).</div></div>}
+      {!!extra?.stale_sources?.length && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Показаны данные последнего успешного сбора для: {extra.stale_sources.join(", ")}.</div></div>}
       {bad.map((s) => <div key={s.source_id} className="alert warn"><Icon name="alert" /><div className="alert-body">Источник «{s.source}»: {!s.supported ? "в базе KSC нет таблиц пользователей — столбцы пользователей пусты." : `опрос пользователей не удался (${s.error}). Показаны данные последнего успешного опроса${s.polled_at ? ` от ${fmt(s.polled_at)}` : ""}.`}</div></div>)}
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя, логин или IP: srv-*, ivanov, 192.0.2.0/24, 10.1.2.5-40, 10.1.*", label: "Поиск устройств" }}
         primary={<Segmented<string> label="EOL" value={eol} onChange={setEol} options={[["", "Все"], ["any", "С проблемами поддержки"], ["eol", "С EOL"], ["none", "Без проблем"]]} />}
@@ -131,7 +132,7 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
         {status && <ul className="small">{status.items.map((s) => <li key={s.source_id}>{s.source}: {s.polled_at ? `последний опрос ${fmt(s.polled_at)}` : "опроса ещё не было"}{s.first_poll_at ? `, наблюдения ведутся с ${fmtDate(s.first_poll_at)}` : ""}.</li>)}</ul>}</details>}
       {report && <QuickReportPanel kind="quick_devices" title="Отчёт: устройства и пользователи" lede="Все устройства, подходящие под фильтры страницы, с пользователями, зонами и признаком EOL" options={{ scope: false }}
         params={{ q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined }}
-        sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : []} activityDays={ctx.me.activity_days} canReport={canPoll} onClose={() => setReport(false)} />}
+        sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canPoll} onClose={() => setReport(false)} />}
       {card && <CardModal id={card} service={service} onClose={() => setSp((p) => { p.delete("card"); return p; }, { replace: true })} ctx={ctx} />}
       {toast}
     </>

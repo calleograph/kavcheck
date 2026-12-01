@@ -263,3 +263,37 @@ async def test_sessions_are_bounded_by_polls(app):
         assert s["b.user"].start_after == t[0] and s["b.user"].started_at == t[1] and s["b.user"].ended_at is None
         out = await sessions(db, k.id, 1)
         assert [(x["login"], x["open"]) for x in out["sessions"]] == [("b.user", True), ("a.user", False)]
+
+
+async def test_all_hosts_pages_devices_and_reports_use_distinct_sources(client, app):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    a, b = await _src(app, "KSC-A"), await _src(app, "KSC-B")
+    c, stale, empty = await _src(app, "KSC-C"), await _src(app, "KSC-D"), await _src(app, "KSC-E")
+    duplicate = await _src(app, "KSC-Z")
+    await _zone_data(app, a, [(1, "same", 11, "Windows 11", True, "z1"), (2, "obsolete", 201, "Linux", False, "none")])
+    await _zone_data(app, b, [(1, "same", 12, "Windows 11", True, "z1")])
+    await _zone_data(app, stale, [(1, "stale", 13, "Windows 10", True, "none")])
+    await _zone_data(app, duplicate, [(9, "duplicate", 99, "Windows 10", True, "z1")])
+    await _zone_data(app, empty, [])
+    async with app.state.session_maker() as db:
+        (await db.get(ZcSource, stale.id)).status = "failed"
+        (await db.get(KscSource, duplicate.id)).host = a.host
+        await db.commit()
+    h = {"X-Source-Id": "all"}
+    query = {"group": "*ервер*", "os": "*", "days": 7, "limit": 1}
+    pages = []
+    for offset in range(3):
+        r = (await client.get("/api/v1/hosts", params={**query, "offset": offset}, headers=h)).json()
+        assert r["total"] == 3 and r["hidden"] == 1 and r["not_ready"] == [c.name] and r["stale_sources"] == [stale.name], r
+        pages.extend((x["source_id"], x["host_id"]) for x in r["items"])
+    assert set(pages) == {(str(a.id), 1), (str(b.id), 1), (str(stale.id), 1)}
+    devices = [((await client.get("/api/v1/devices", params={"limit": 1, "os": "*", "offset": i}, headers=h)).json()) for i in range(3)]
+    assert all(r["total"] == 3 and r["not_ready"] == [c.name] for r in devices)
+    assert [(r["items"][0]["source_id"], r["items"][0]["host_id"]) for r in devices] == pages
+    request = {"kind": "quick_hosts", "params": {"prepared": True, "group_contains": "*ервер*", "active_days": 7}}
+    report = await client.post("/api/v1/quick/preview", json=request, headers=h)
+    assert report.status_code == 200 and report.json()["total"] == 3, report.text
+    report = await client.post("/api/v1/quick/preview", json={**request, "params": {"prepared": True, "host_refs": [{"source_id": str(b.id), "host_id": 1}]}}, headers=h)
+    assert report.status_code == 200 and report.json()["total"] == 1 and report.json()["items"][0]["source"] == b.name, report.text
+    job = await client.post("/api/v1/reports", json=request, headers=h)
+    assert job.status_code == 201 and set(job.json()["source_ids"]) == {str(a.id), str(b.id), str(c.id), str(stale.id), str(empty.id)}, job.text

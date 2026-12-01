@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, type ApiError, type CatalogItem, type CatalogState } from "../api";
+import { api, type ApiError, type CatalogItem, type CatalogState, type ScopedSource } from "../api";
 import type { Ctx } from "../App";
 import { FilterBar } from "../components/FilterBar";
 import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
@@ -15,11 +15,11 @@ import { selLabel, useSelection } from "../selection";
 import { fmt, num, plural } from "../util";
 
 /** Строка состояния каталога: когда построен, идёт ли сборка, ошибка; кнопка обновления для аналитика и администратора. */
-export function CatalogStateLine({ state, canRebuild, onRebuilt }: { state: CatalogState | null; canRebuild: boolean; onRebuilt?: (s: CatalogState) => void }) {
+export function CatalogStateLine({ state, sourceId, canRebuild, onRebuilt }: { state: CatalogState | null; sourceId?: string; canRebuild: boolean; onRebuilt?: (s: CatalogState) => void }) {
   const [busy, setBusy] = useState(false);
   const [toast, show] = useToast();
   if (!state) return null;
-  const rebuild = async () => { setBusy(true); try { const s = await api.catalog.rebuild(); onRebuilt?.(s); show("Обновление каталога запрошено: обычно занимает до минуты"); } catch (e) { show((e as ApiError).message, "error"); } finally { setBusy(false); } };
+  const rebuild = async () => { setBusy(true); try { const s = await api.catalog.rebuild(sourceId); onRebuilt?.(s); show("Обновление каталога запрошено: обычно занимает до минуты"); } catch (e) { show((e as ApiError).message, "error"); } finally { setBusy(false); } };
   const building = state.status === "building" || (state.requested_at && (!state.started_at || state.requested_at > state.started_at));
   return (
     <span className="stamp catalog-state" role="status">
@@ -43,7 +43,11 @@ const plural3 = (n: number) => plural(n, "компонент", "компонен
 export function CatalogView({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
-  const sid = ctx.current?.id ?? "";
+  const sid = sp.get("source") || (ctx.all ? "all" : ctx.current?.id ?? "");
+  const scopedIds = sid === "all" ? ctx.sources.map((s) => s.id) : [sid];
+  const srcName = ctx.sources.find((s) => s.id === sp.get("source"))?.name;
+  const itemKey = (p: CatalogItem) => `${p.source_id ?? sid}|${p.key}`;
+  const itemHref = (key: string, sourceId?: string) => `/software/p/${encodeURIComponent(key)}${sourceId ? `?source=${sourceId}` : ""}`;
   const sel = useSelection(sid);
   const [toast, show] = useToast();
   const [q, setQ] = useKept("catalog.q", sp.get("q") ?? "");
@@ -59,41 +63,47 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
   useEffect(() => { if (urlQ !== null) setQ(urlQ); }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
   const grouped = !applied.trim() && !publisher;
   const list = useInfinite<CatalogItem>(`catalog:${sid}`, [applied, publisher, platform, components, all, sort, desc, tick],
-    (offset, limit) => api.catalog.list({ q: applied, publisher, platform, components, all_hosts: all, sort, desc, offset, limit, roots: grouped }) as unknown as Promise<Chunk<CatalogItem>>);
-  const state = (list.extra as { state?: CatalogState } | null)?.state ?? null;
-  const vcounts = useVdbCounts(list.items.map((p) => p.key), state?.status === "ready");
+    (offset, limit) => api.catalog.list({ q: applied, publisher, platform, components, all_hosts: all, sort, desc, offset, limit, roots: grouped }, sid) as unknown as Promise<Chunk<CatalogItem>>);
+  const extra = list.extra as { state?: CatalogState; states?: (CatalogState & ScopedSource)[] } | null;
+  const states = extra?.states ?? [];
+  const state = extra?.state ?? (states.some((s) => s.built_at) ? { status: "ready" as const } : states[0]) ?? null;
+  const vcounts = useVdbCounts(list.items.map((p) => p.key), sid === ctx.current?.id && state?.status === "ready");
   // пока каталог строится — обновляем раз в 5 секунд
-  const building = state?.status === "building" || state?.status === "empty";
+  const building = states.some((s) => s.status === "building" || s.status === "empty") || state?.status === "building" || state?.status === "empty";
   useEffect(() => { if (!building) return; const t = window.setInterval(() => setTick((x) => x + 1), 5000); return () => window.clearInterval(t); }, [building]);
   // раскрытые семейства и их состав
   const [open, setOpen] = useKept<string[]>(`catalog.open:${sid}`, []);
   const [members, setMembers] = useState<Record<string, CatalogItem[]>>({});
-  const loadMembers = useCallback(async (key: string) => {
-    const id = `${key}|${all}`;
+  const loadMembers = useCallback(async (ref: string) => {
+    const cut = ref.indexOf("|");
+    const sourceId = ref.slice(0, cut), key = ref.slice(cut + 1);
+    const id = `${ref}|${all}`;
     if (members[id]) return members[id];
-    const r = await api.catalog.list({ family: key, all_hosts: all, components: true, limit: 200 });
-    setMembers((m) => ({ ...m, [id]: r.items }));
+    const r = await api.catalog.list({ family: key, all_hosts: all, components: true, limit: 200 }, sourceId);
+    setMembers((m) => ({ ...m, [id]: r.items.map((p) => ({ ...p, source_id: sid === "all" ? sourceId : p.source_id })) }));
     return r.items;
-  }, [members, all]);
+  }, [members, all, sid]);
   useEffect(() => { for (const k of open) void loadMembers(k).catch(() => undefined); }, [open, all]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo<Row[]>(() => list.items.flatMap((item) => {
-    const m = grouped && item.family_size > 1 && open.includes(item.key) ? members[`${item.key}|${all}`] : undefined;
+    const m = grouped && item.family_size > 1 && open.includes(itemKey(item)) ? members[`${itemKey(item)}|${all}`] : undefined;
     return m ? [{ item }, { item, member: true, self: true }, ...m.map((x) => ({ item: x, member: true }))] : [{ item }];
-  }), [list.items, open, members, grouped, all]);
+  }), [list.items, open, members, grouped, all, sid]);
   const view = useMemo(() => ({ ...list, items: rows }), [list, rows]);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k === "hosts" || k === "versions"); } };
   const canEdit = ctx.me.user.role !== "viewer";
   const hostsKey = sp.get("hosts");
-  const openHosts = (p: CatalogItem) => setSp((x) => { x.set("hosts", p.key); x.set("hn", p.name); return x; });
+  const hostsSource = sp.get("hosts_source") ?? (sid === "all" ? ctx.current?.id : sid);
+  const openHosts = (p: CatalogItem) => setSp((x) => { x.set("hosts", p.key); x.set("hn", p.name); x.set("hosts_source", p.source_id ?? sid); return x; });
   const pick = (p: CatalogItem) => ({ key: p.key, name: p.name, latest_version: p.latest_version });
   const toggleFamily = async (p: CatalogItem) => {
-    try { const m = await loadMembers(p.key); sel.toggleFamily(pick(p), [pick(p), ...m.map(pick)]); } catch (e) { show((e as ApiError).message, "error"); }
+    try { const m = await loadMembers(itemKey(p)); sel.toggleFamily(pick(p), [pick(p), ...m.map(pick)]); } catch (e) { show((e as ApiError).message, "error"); }
   };
-  const [auditReport, setAuditReport] = useState<Record<string, unknown> | null>(null); const [auditTitle, setAuditTitle] = useState("");
+  const [auditReport, setAuditReport] = useState<Record<string, unknown> | null>(null); const [auditTitle, setAuditTitle] = useState(""); const [reportIds, setReportIds] = useState<string[]>([]);
   const likeOf = (t: string) => { const v = t.trim(); return v.includes("*") ? v.replace(/\*/g, "%") : `%${v}%`; };
   /** Отчёт по текущему представлению: выбранные программы или — если выбора нет — все, подходящие под поиск, производителя и платформу. */
   const report = () => {
     setAuditTitle("");
+    setReportIds(scopedIds);
     if (!sel.items.length) {
       setAuditReport({ items: [{ kind: "pattern" as const, name_like: applied.trim() ? likeOf(applied) : "%", publisher_like: publisher ? `%${list.items[0]?.publisher || publisher}%` : null, platform: platform || null, op: "any" as const, exclude: [], branches: [] }],
         include_inactive: all, active_days: null, group_contains: null });
@@ -114,16 +124,18 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
         </>}
         moreActive={[components ? "1" : "", all ? "1" : ""].filter(Boolean).length}
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(platform ? [{ id: "pl", label: `Платформа: ${platform === "linux" ? "Linux" : "Windows"}`, onRemove: () => setPlatform("") }] : []),
-          ...(publisher ? [{ id: "pub", label: `Производитель: ${list.items[0]?.publisher || publisher}`, onRemove: () => setSp((p) => { p.delete("publisher"); return p; }) }] : []),
-          ...(components ? [{ id: "cmp", label: "Со служебными компонентами", onRemove: () => setComponents(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные компьютеры", onRemove: () => setAll(false) }] : [])]}
-        onReset={() => { setQ(""); setPlatform(""); setComponents(false); setAll(false); setSp((p) => { p.delete("publisher"); return p; }); }}
-        count={{ n: list.initial ? null : list.total, noun: ["продукт", "продукта", "продуктов"] }} onRefresh={() => setTick((x) => x + 1)} refreshing={list.refreshing}
+          ...(publisher ? [{ id: "pub", label: `Производитель: ${list.items[0]?.publisher || publisher}`, onRemove: () => setSp((p) => { p.delete("publisher"); p.delete("source"); return p; }) }] : []),
+          ...(srcName ? [{ id: "src", label: srcName, onRemove: () => setSp((p) => { p.delete("source"); return p; }) }] : []), ...(components ? [{ id: "cmp", label: "Со служебными компонентами", onRemove: () => setComponents(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные компьютеры", onRemove: () => setAll(false) }] : [])]}
+        onReset={() => { setQ(""); setPlatform(""); setComponents(false); setAll(false); setSp((p) => { p.delete("publisher"); p.delete("source"); return p; }); }}
+        count={{ n: list.initial ? null : list.total, noun: sid === "all" ? ["позиция каталога", "позиции каталога", "позиций каталога"] : ["продукт", "продукта", "продуктов"] }} onRefresh={() => setTick((x) => x + 1)} refreshing={list.refreshing}
         report={canEdit ? { onClick: report, title: sel.count ? "Отчёт по выбранным программам" : "Отчёт по всем программам текущего представления (поиск, производитель, платформа)" } : null} />
-      <p className="muted small fbar-note"><CatalogStateLine state={state} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} /></p>
+      {states.length ? <div className="row muted small fbar-note">
+        {states.map((s) => <span key={s.source_id}>{s.source} · <CatalogStateLine state={s} sourceId={s.source_id} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} /></span>)}
+      </div> : <p className="muted small fbar-note"><CatalogStateLine state={state} sourceId={sid} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} /></p>}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       {state && state.status !== "ready" && !list.items.length && !list.loading && (
         <div className="card"><Empty icon="layers" title={state.status === "failed" ? "Каталог не построен" : "Каталог программ строится"}
-          action={canEdit && state.status === "failed" ? <button className="btn" onClick={() => api.catalog.rebuild().then(() => setTick((x) => x + 1))}><Icon name="refresh" />Повторить</button> : undefined}>
+          action={canEdit && state.status === "failed" ? <button className="btn" onClick={() => api.catalog.rebuild(sid === "all" ? states[0]?.source_id : sid).then(() => setTick((x) => x + 1))}><Icon name="refresh" />Повторить</button> : undefined}>
           {state.status === "failed" ? state.error : "Записи реестра KSC объединяются в продукты и ветки. Это происходит в фоне и обычно занимает до минуты; страница обновится сама."}
         </Empty></div>
       )}
@@ -145,24 +157,25 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
                 <VirtualRows list={view} colSpan={canEdit ? 9 : 8} estimate={46} row={({ item: p, member, self }) => {
                   const fam = !member && p.family_size > 1 && p.family_key === p.key;   // основной продукт семейства: отметка — весь набор
                   const checked = self ? sel.has(p.key) && !sel.hasFamily(p.key) : fam ? sel.hasFamily(p.key) : sel.has(p.key);
-                  const partial = fam && !checked && (sel.has(p.key) || (members[`${p.key}|${all}`] ?? []).some((m) => sel.has(m.key)));
+                  const partial = fam && !checked && (sel.has(p.key) || (members[`${itemKey(p)}|${all}`] ?? []).some((m) => sel.has(m.key)));
                   return (
                     <tr className={`${member ? "member" : ""} ${checked ? "sel" : ""}`}>
                       {canEdit && <td className="check"><input type="checkbox" checked={checked} ref={(el) => { if (el) el.indeterminate = !!partial; }}
                         aria-label={fam ? `Выбрать ${p.name} и ${p.family_size - 1} ${plural3(p.family_size - 1)}` : `Выбрать ${self ? `только ${p.name}` : p.name}`}
                         onChange={() => (fam ? void toggleFamily(p) : sel.toggle(pick(p)))} /></td>}
-                      <td>{self ? <span className="muted small">только «{p.name}» — основной продукт</span> : <Link to={`/software/p/${encodeURIComponent(p.key)}`} className="strong-link">{p.name}</Link>}
+                      <td>{self ? <span className="muted small">только «{p.name}» — основной продукт</span> : <Link to={itemHref(p.key, p.source_id ?? (sp.get("source") || undefined))} className="strong-link">{p.name}</Link>}
                         {!self && <span className="sub">{p.platforms.map((x) => PLATFORM_ICON[x] ?? x).join(" · ")}{p.origin === "manual" ? " · исправлено вручную" : ""}{p.component ? " · служебный компонент" : ""}
-                          {p.family_name && <> · компонент «<Link to={`/software/p/${encodeURIComponent(p.family_key)}`}>{p.family_name}</Link>»</>}</span>}
+                          {p.family_name && <> · компонент «<Link to={itemHref(p.family_key, p.source_id ?? (sp.get("source") || undefined))}>{p.family_name}</Link>»</>}</span>}
+                        {!self && p.source && <span className="sub">{p.source}</span>}
                         {fam && !grouped && <span className="sub">основной продукт · {p.family_size - 1} {plural3(p.family_size - 1)}</span>}
-                        {fam && grouped && <button type="button" className="fam-toggle" aria-expanded={open.includes(p.key)} onClick={() => setOpen((o) => (o.includes(p.key) ? o.filter((k) => k !== p.key) : [...o, p.key]))}>
+                        {fam && grouped && <button type="button" className="fam-toggle" aria-expanded={open.includes(itemKey(p))} onClick={() => setOpen((o) => (o.includes(itemKey(p)) ? o.filter((k) => k !== itemKey(p)) : [...o, itemKey(p)]))}>
                           <Icon name="chevronD" size={14} />{p.family_size - 1} {plural3(p.family_size - 1)}</button>}</td>
                       <td className="small hide-sm">{self ? "" : p.publisher || <span className="muted">—</span>}</td>
                       <td className="hide-sm">{!self && <span className="branch-chips"><CompactList items={p.branches} max={5} sep=" " label="ветки" render={(b) => <span className="bchip" title={`${num(b.hosts)} комп.`}>{b.branch || "?"}</span>} /></span>}</td>
                       <td className="num">{self ? "" : num(p.versions_count)}</td>
                       <td className="mono small hide-sm">{self ? "" : <><span className="nowrap">{p.latest_version}</span>{p.oldest_version && p.oldest_version !== p.latest_version ? <span className="sub muted nowrap">{p.oldest_version}</span> : null}</>}</td>
                       <td className="num">{self ? "" : <button type="button" className="count-btn" onClick={() => openHosts(p)} title="Показать компьютеры">{num(p.hosts)}</button>}{!self && all && p.hidden_hosts > 0 && <span className="sub">{num(p.hidden_hosts)} неакт.</span>}</td>
-                      <td className="hide-sm">{!self && <VdbCountBadge c={vcounts[p.key]} productKey={p.key} />}</td>
+                      <td className="hide-sm">{!self && <VdbCountBadge c={sid === ctx.current?.id ? vcounts[p.key] : undefined} productKey={p.key} />}</td>
                       <td className="actions">{canEdit && !self && <Link className="btn mini ghost row-act" to={`/reports?product=${encodeURIComponent(p.key)}&name=${encodeURIComponent(p.name)}${p.latest_version ? `&latest=${encodeURIComponent(p.latest_version)}` : ""}`} title={`Найти устаревшие версии: ${p.name}`} aria-label={`Найти устаревшие версии: ${p.name}`}><Icon name="target" size={15} /><span className="hide-xl-down">Проверить</span></Link>}</td>
                     </tr>);
                 }} />
@@ -172,13 +185,13 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
         </div>)}
       <ListFoot list={list} />
       {hostsKey && <HostsDrawer title={`Компьютеры: ${sp.get("hn") ?? hostsKey}`} lede={all ? "Все устройства, включая давно не подключавшиеся" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}
-        listKey={`catalog-hosts:${sid}:${hostsKey}`} deps={[hostsKey, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.catalog.productHosts(hostsKey, { all_hosts: all, offset, limit }) as unknown as Promise<Chunk<DrawerHost>>}
-        report={canEdit ? { onClick: () => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: "any" as const, exclude: [], branches: [] }], include_inactive: all, active_days: null, group_contains: null }); } } : null}
-        onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); return x; })} />}
+        listKey={`catalog-hosts:${hostsSource}:${hostsKey}`} deps={[hostsKey, all]} activityDays={ctx.me.activity_days}
+        fetchPage={(offset, limit) => api.catalog.productHosts(hostsKey, { all_hosts: all, offset, limit }, hostsSource).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: hostsSource })) })) as unknown as Promise<Chunk<DrawerHost>>}
+        report={canEdit ? { onClick: () => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setReportIds(hostsSource ? [hostsSource] : scopedIds); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: "any" as const, exclude: [], branches: [] }], include_inactive: all, active_days: null, group_contains: null }); } } : null}
+        onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); x.delete("hosts_source"); return x; })} />}
       {sel.count > 0 && <SelectionDock sel={sel} canEdit={canEdit} onCheck={() => navigate("/reports?sel=1")} onReport={report} />}
       {auditReport && <QuickReportPanel kind="version_audit" title={(auditTitle || (sel.items.length ? `Установки: ${sel.items.map(selLabel).join(", ")}` : "Установки по текущим фильтрам")).slice(0, 120)} lede="Компьютеры, где установлены программы (любая версия)"
-        params={auditReport} sourceIds={[sid]} options={{ scope: true }} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setAuditReport(null)} />}
+        params={auditReport} sourceIds={reportIds} options={{ scope: true }} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setAuditReport(null)} />}
       {toast}
     </>
   );
@@ -201,15 +214,16 @@ export function SelectionDock({ sel, canEdit, onCheck, onReport }: { sel: Return
 
 export function PublishersView({ ctx }: { ctx: Ctx }) {
   const [, setSp] = useSearchParams();
+  const scope = ctx.all ? "all" : ctx.current?.id;
   const [q, setQ] = useKept("publishers.q", ""); const [applied, setApplied] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<{ publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${ctx.current?.id}`, [applied],
-    (offset, limit) => api.catalog.publishers({ q: applied, offset, limit }) as unknown as Promise<Chunk<{ publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
-  const open = (key: string) => setSp((p) => { p.set("tab", "catalog"); p.set("publisher", key); return p; });
+  const list = useInfinite<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${scope}`, [applied],
+    (offset, limit) => api.catalog.publishers({ q: applied, offset, limit }, scope) as unknown as Promise<Chunk<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
+  const open = (key: string, sourceId?: string) => setSp((p) => { p.set("tab", "catalog"); p.set("publisher", key); if (sourceId) p.set("source", sourceId); return p; });
   return (
     <>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Производитель или его программа", label: "Поиск производителя" }} chips={q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []} onReset={() => setQ("")}
-        count={{ n: list.initial ? null : list.total, noun: ["производитель", "производителя", "производителей"] }} />
+        count={{ n: list.initial ? null : list.total, noun: scope === "all" ? ["позиция", "позиции", "позиций"] : ["производитель", "производителя", "производителей"] }} />
       <p className="muted small fbar-note">Производители объединяются без учёта формы собственности: «Google LLC» и «Google Inc.» — один производитель. Показаны компьютеры, активные за {ctx.me.activity_days} сут.</p>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -218,8 +232,8 @@ export function PublishersView({ ctx }: { ctx: Ctx }) {
             <thead><tr><th>Производитель</th><th className="num">Продуктов</th><th>Основные продукты</th><th className="num">Компьютеров у самого распространённого</th></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={4} estimate={38} row={(p) => (
-                <tr className="clickable" onClick={() => open(p.publisher_key)}>
-                  <td><button type="button" className="link-btn strong-link" onClick={() => open(p.publisher_key)}>{p.publisher}</button></td>
+                <tr className="clickable" onClick={() => open(p.publisher_key, p.source_id)}>
+                  <td><button type="button" className="link-btn strong-link" onClick={() => open(p.publisher_key, p.source_id)}>{p.publisher}</button>{p.source && <span className="sub">{p.source}</span>}</td>
                   <td className="num">{num(p.products)}</td><td className="small"><CompactList items={p.top} label="продукты" /></td><td className="num">{num(p.max_hosts)}</td>
                 </tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={4}><Empty icon="search" title="Производители не найдены">Каталог пуст или запрос слишком узкий.</Empty></td></tr>}

@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from ..devices import sessions as SN
 from ..models import KscSource
+from ..services.sources import deduplicate_sources
 from .quick import Ctx, col, metric
 
 NOTE = ("Список вошедших — из KSC в момент формирования: пользователи в ТЕКУЩЕМ списке вошедших (обновляется при синхронизации Агента администрирования). "
@@ -14,8 +15,10 @@ NOTE = ("Список вошедших — из KSC в момент формир
 
 async def build_sessions(_client, p: dict, ctx: Ctx) -> dict:
     async with ctx.sm() as db:
-        srcs = [s for s in (await db.execute(select(KscSource).where(KscSource.id.in_(ctx.source_ids or [ctx.source_id]), KscSource.is_active.is_(True)))).scalars().all()]
+        srcs = list((await db.scalars(select(KscSource).where(KscSource.id.in_(ctx.source_ids or [ctx.source_id]), KscSource.is_active.is_(True))
+                                     .order_by(KscSource.position, KscSource.name))).all())
         masks = list((await ctx.settings.get(db, "devices")).service_masks) if ctx.settings is not None else []  # type: ignore[attr-defined]
+    srcs, _duplicates = deduplicate_sources(srcs)
     ctx.progress(f"запрос к KSC: источников {len(srcs)}")
     rows, states = await SN.fetch_many(srcs, ctx.client_for, user_q=p.get("q") or "", host_q=p.get("host") or "", online_only=bool(p.get("online_only", True)),
                                        show_service=bool(p.get("show_service")), masks=masks, top=min(int(ctx.max_rows), 20000))

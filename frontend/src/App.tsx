@@ -122,11 +122,11 @@ function SourceSwitcher({ sources, current, onPick, isAdmin, all, onAll }: { sou
         <Icon name="chevronD" size={16} className="chev" />
       </button>
       <div className="dd-panel src-list" role="listbox" aria-label="Источники KSC" aria-hidden={!open}>
-        <div className="dd-text">Данные всех разделов берутся из выбранного источника</div>
+        <div className="dd-text">Выберите источник KSC или общую выборку</div>
         {many && (
           <button type="button" role="option" tabIndex={-1} aria-selected={all} className={`src-opt ${kb === 0 ? "kb" : ""}`} onMouseEnter={() => setKb(0)} onClick={chooseAll}>
             <span className={`dot ${bad.length ? "bad" : "ok"}`} aria-hidden /><span className="src-name">Все источники</span>{all ? <Icon name="check" size={16} className="tick" /> : <span />}
-            <span className="src-meta">{sources.length} · источники добавляются автоматически · доступно в аналитике срабатываний, EOL, устройствах и отчётах</span>
+            <span className="src-meta">Доступных источников: {sources.length}</span>
           </button>)}
         {sources.map((s, j) => { const i = j + (many ? 1 : 0); return (
           <button key={s.id} type="button" role="option" tabIndex={-1} aria-selected={!all && s.id === current?.id} className={`src-opt ${i === kb ? "kb" : ""}`} onMouseEnter={() => setKb(i)} onClick={() => choose(s.id)}>

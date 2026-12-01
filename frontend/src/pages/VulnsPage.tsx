@@ -3,7 +3,7 @@ import { CompactList } from "../components/CompactList";
 import { EolList } from "../components/EolList";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, type ApiError, type HostVuln, type QuickKind, type SavedCheck, type VulnDescr, type VulnHost, type VulnProduct, type VulnSummary } from "../api";
+import { api, type ApiError, type ScopedSourceError, type HostVuln, type QuickKind, type SavedCheck, type VulnDescr, type VulnHost, type VulnProduct, type VulnSummary } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Fetched } from "../components/Common";
 import { CountButton, FilterBar } from "../components/FilterBar";
@@ -20,9 +20,24 @@ import { fmt, fmtDate, num } from "../util";
 import { itemSummary } from "./AuditBuilder";
 
 type Tab = "list" | "hosts" | "products" | "checks";
-type Report = { kind: QuickKind; title: string; lede?: string; params: Record<string, unknown>; options?: QuickScopeOpts };
+type Report = { kind: QuickKind; title: string; lede?: string; params: Record<string, unknown>; options?: QuickScopeOpts; sourceIds?: string[] };
 type Sev = "" | "critical" | "high" | "warning";
 const SEV_OPTS: [Sev, string][] = [["", "Все"], ["critical", "Критические"], ["high", "Высокие"], ["warning", "Предупреждения"]];
+
+type RefKind = "host_ids" | "descr_ids" | "vp_ids" | "product_names";
+const ref = (sourceId: string, value: string | number) => `${sourceId}|${String(value)}`;
+const scopedFilters = (keys: string[], kind: RefKind) => {
+  const tuples = keys.map((key) => { const i = key.indexOf("|"); return [key.slice(0, i), kind, key.slice(i + 1)]; });
+  if (new Set(tuples.map(([source_id]) => source_id)).size === 1) {
+    return { sourceIds: [tuples[0][0]], params: { [kind]: tuples.map((t) => kind === "product_names" ? t[2] : Number(t[2])) } };
+  }
+  return { sourceIds: [...new Set(tuples.map(([source_id]) => source_id))], params: { source_refs: tuples } };
+};
+function PartialVulns({ errors }: { errors?: ScopedSourceError[] }) {
+  return errors?.length ? <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">
+    Данные неполные. Не ответили или несовместимы источники: {errors.map((e) => e.source).join(", ")}.
+  </div></div> : null;
+}
 
 /** Раздел «Уязвимости»: сначала самые проблемные компьютеры и программы (данные KSC), отдельно — проверки версий (условия пользователей). */
 export default function VulnsPage({ ctx }: { ctx: Ctx }) {
@@ -30,21 +45,21 @@ export default function VulnsPage({ ctx }: { ctx: Ctx }) {
   const tab = (["list", "hosts", "products", "checks"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "list") as Tab;
   const [type, setType] = useKept<"all" | "cve" | "eol">("vulns.type", "all");
   const [eol, setEol] = useState<Awaited<ReturnType<typeof api.eol.summary>> | null>(null);
-  useEffect(() => { if (ctx.current) api.eol.summary("", ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id]);
+  useEffect(() => { if (ctx.current) api.eol.summary("", ctx.all ? "all" : ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id, ctx.all]);
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const eolOn = !!eol?.base.include_in_analytics;                 // EOL включён в аналитику — отдельный тип записей рядом с CVE, без двойного подсчёта
   const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming : 0;
-  const kind: "all" | "cve" | "eol" = eolOn ? type : "cve";
+  const kind: "all" | "cve" | "eol" = eolOn && sp.get("type") !== "cve" ? type : "cve";
   return (
     <section>
       <PageHead title="Уязвимости" lede="Уязвимости программ, найденные Kaspersky Security Center: какие компьютеры и программы требуют внимания в первую очередь. Проверки версий — ваши собственные условия — показаны отдельно." />
-      {eolOn && <div className="toolbar"><Segmented<"all" | "cve" | "eol"> label="Тип записей" value={type} onChange={setType} options={[["all", "Все"], ["cve", "CVE"], ["eol", `EOL${eolN ? ` · ${eolN}` : ""}`]]} />
+      {eolOn && <div className="toolbar"><Segmented<"all" | "cve" | "eol"> label="Тип записей" value={kind} onChange={(v) => { setType(v); if (sp.get("type")) setSp((p) => { p.delete("type"); return p; }); }} options={[["all", "Все"], ["cve", "CVE"], ["eol", `EOL${eolN ? ` · ${eolN}` : ""}`]]} />
         <span className="muted small">EOL — окончание поддержки программы или ОС; это отдельный тип проблем, он не входит в число CVE.</span></div>}
-      {kind === "eol" && <div className="vdb-eol"><h3 className="h3">EOL: программы и ОС без поддержки производителя{eol ? ` (${eolN})` : ""}</h3><EolList limit={100} sourceId={ctx.current.id} /></div>}
+      {kind === "eol" && <div className="vdb-eol"><h3 className="h3">EOL: программы и ОС без поддержки производителя{eol ? ` (${eolN})` : ""}</h3><EolList limit={100} sourceId={ctx.all ? "all" : ctx.current.id} /></div>}
       {kind !== "eol" && <>
       <Tabs label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); return p; })}
         items={[{ id: "list", label: "Уязвимости" }, { id: "products", label: "Уязвимые программы" }, { id: "hosts", label: "Компьютеры" }, { id: "checks", label: "Проверки версий" }]} />
-      {tab === "list" ? <ListView ctx={ctx} /> : tab === "hosts" ? <HostsView ctx={ctx} /> : tab === "products" ? <ProductsView ctx={ctx} /> : <ChecksView ctx={ctx} />}
+      {tab === "list" ? <ListView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : tab === "hosts" ? <HostsView key={sp.get("source_id") ?? (ctx.all ? "all" : ctx.current?.id)} ctx={ctx} /> : tab === "products" ? <ProductsView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <ChecksView ctx={ctx} />}
       </>}
     </section>
   );
@@ -58,26 +73,35 @@ function HostsView({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
   const sid = ctx.current?.id ?? "";
+  const fixedSource = sp.get("source_id");
+  const scope = fixedSource || (ctx.all ? "all" : sid);
+  const recSource = (h: VulnHost) => h.source_id ?? fixedSource ?? sid;
+  const recKey = (h: VulnHost) => ref(recSource(h), h.host_id);
+  const detailHref = (h: VulnHost) => `/vulnerabilities/hosts/${h.host_id}?source_id=${recSource(h)}`;
+  const sourceIds = scope === "all" ? ctx.sources.map((v) => v.id) : [scope];
   const productId = sp.get("product_id"); const productName = sp.get("product_name"); const productTitle = sp.get("product_title");
   const [q, setQ] = useKept("vulns.q", ""); const [group, setGroup] = useKept("vulns.group", ""); const [product, setProduct] = useKept("vulns.product", ""); const [cve, setCve] = useKept("vulns.cve", "");
   const [applied, setApplied] = useState({ q, group, product, cve });
-  const [severity, setSeverity] = useKept<Sev>("vulns.severity", ""); const [patchable, setPatchable] = useKept("vulns.patchable", false);
+  const [severity, setSeverity] = useKept<Sev>("vulns.severity", SEV_OPTS.some(([k]) => k === sp.get("severity")) ? sp.get("severity") as Sev : ""); const [patchable, setPatchable] = useKept("vulns.patchable", false);
   const [all, setAll] = useKept("vulns.all", false); const [zone, setZone] = useKept("vulns.zone", sp.get("zone") ?? "");
   const [sort, setSort] = useKept("vulns.sort", "risk"); const [desc, setDesc] = useKept("vulns.desc", true);
-  const sel = useRowSel<number>(); const [report, setReport] = useState<Report | null>(null);
+  const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null);
   const canReport = ctx.me.user.role !== "viewer";
+  const urlSeverity = sp.get("severity");
+  useEffect(() => { if (urlSeverity && SEV_OPTS.some(([k]) => k === urlSeverity)) setSeverity(urlSeverity as Sev); }, [urlSeverity]); // eslint-disable-line react-hooks/exhaustive-deps
   const force = useRef(false);   // «Обновить» перечитывает данные KSC один раз, а не при каждой следующей порции
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, group, product, cve }), 350); return () => window.clearTimeout(t); }, [q, group, product, cve]);
-  const list = useInfinite<VulnHost>(`vulns-hosts:${sid}`, [applied, productId, productName, severity, patchable, all, sort, desc, zone], (offset, limit) => {
+  const list = useInfinite<VulnHost>(`vulns-hosts:${scope}`, [applied, productId, productName, severity, patchable, all, sort, desc, zone], (offset, limit) => {
     const refresh = (force.current && offset === 0) || undefined; force.current = false;
-    return api.vulns.hosts({ ...applied, product_id: productId, product_name: productName, severity, patchable, all_hosts: all, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<VulnHost>>;
+    return api.vulns.hosts({ ...applied, product_id: productId, product_name: productName, severity, patchable, all_hosts: all, zone, sort, desc, offset, limit, refresh }, scope) as unknown as Promise<Chunk<VulnHost>>;
   });
-  const extra = list.extra as { summary?: VulnSummary | null; unsupported?: string[] } | null;
+  const extra = list.extra as { summary?: VulnSummary | null; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
   const s = extra?.summary ?? null;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
   if (extra?.unsupported) return <Unsupported missing={extra.unsupported} />;
   return (
     <>
+      <PartialVulns errors={extra?.source_errors} />
       <div className="meters">
         <div className="meter"><span className="l">Компьютеров с уязвимостями</span><span className="v">{s ? num(s.hosts) : "…"}</span><span className="t">{all ? "все устройства" : `активные за ${ctx.me.activity_days} сут`}</span></div>
         <div className="meter"><span className="l">С критическими</span><span className={`v ${s?.critical_hosts ? "bad-text" : ""}`}>{s ? num(s.critical_hosts) : "…"}</span><span className="t">{s ? `${num(s.critical)} уязвимостей` : ""}</span></div>
@@ -94,30 +118,32 @@ function HostsView({ ctx }: { ctx: Ctx }) {
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Учитывать давно не подключавшиеся устройства</label>
         </>}
         moreActive={[product, cve, group, patchable ? "1" : "", all ? "1" : ""].filter(Boolean).length}
-        chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(severity ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === severity)?.[1]}`, onRemove: () => setSeverity("") }] : []),
+        chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(severity ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === severity)?.[1]}`, onRemove: () => { setSeverity(""); setSp((p) => { p.delete("severity"); return p; }); } }] : []),
           ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []), ...(product ? [{ id: "prod", label: `Программа: ${product}`, onRemove: () => setProduct("") }] : []),
           ...(cve ? [{ id: "cve", label: `CVE: ${cve}`, onRemove: () => setCve("") }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : []),
           ...(patchable ? [{ id: "fix", label: "Есть исправление", onRemove: () => setPatchable(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные устройства", onRemove: () => setAll(false) }] : []),
-          ...(productId || productName ? [{ id: "pid", label: `Программа: ${productTitle ?? productName ?? productId}`, onRemove: () => setSp((p) => { p.delete("product_id"); p.delete("product_name"); p.delete("product_title"); return p; }) }] : [])]}
-        onReset={() => { setQ(""); setSeverity(""); setZone(""); setProduct(""); setCve(""); setGroup(""); setPatchable(false); setAll(false); setSp((p) => { p.delete("product_id"); p.delete("product_name"); p.delete("product_title"); return p; }); }}
-        count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"], hint: s ? <> · <Fetched at={s.fetched_at} /></> : undefined }}
+          ...(productId || productName ? [{ id: "pid", label: `Программа: ${productTitle ?? productName ?? productId}`, onRemove: () => setSp((p) => { p.delete("product_id"); p.delete("product_name"); p.delete("product_title"); p.delete("source_id"); return p; }) }] : [])]}
+        onReset={() => { setQ(""); setSeverity(""); setZone(""); setProduct(""); setCve(""); setGroup(""); setPatchable(false); setAll(false); setSp((p) => { p.delete("severity"); p.delete("product_id"); p.delete("product_name"); p.delete("product_title"); p.delete("source_id"); return p; }); }}
+        count={{ n: list.initial || (extra?.source_errors?.length && list.total === 0) ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"], hint: s ? <> · <Fetched at={s.fetched_at} /></> : undefined }}
         onRefresh={() => { force.current = true; list.reload(); }} refreshing={list.loading}
-        report={canReport ? { onClick: () => setReport({ kind: "quick_vulns", title: sel.count ? `Уязвимости выбранных компьютеров (${sel.count})` : "Уязвимости по условиям страницы", options: { scope: true, severity: true, patchable: true },
-          params: sel.count ? { host_ids: sel.ids, severity, patchable, include_inactive: all } : { q: applied.q || undefined, group_contains: applied.group || undefined, product_like: applied.product || undefined, cves: applied.cve ? [applied.cve] : [],
-            vp_ids: productId ? [Number(productId)] : [], product_names: productName ? [productName] : [], severity, patchable, zone: zone || undefined, include_inactive: all } }),
-          title: sel.count ? "Отчёт по отмеченным компьютерам" : "Отчёт по всем уязвимостям, подходящим под фильтры страницы" } : null} />
+        report={canReport ? { onClick: () => {
+          const picked = sel.count ? scopedFilters(sel.ids, "host_ids") : { sourceIds, params: {} };
+          setReport({ kind: "quick_vulns", title: sel.count ? `Уязвимости выбранных компьютеров (${sel.count})` : "Уязвимости по условиям страницы", options: { scope: true, severity: true, patchable: true },
+            sourceIds: picked.sourceIds, params: { ...picked.params, q: applied.q || undefined, group_contains: applied.group || undefined, product_like: applied.product || undefined, cves: applied.cve ? [applied.cve] : [],
+               vp_ids: productId ? [Number(productId)] : [], product_names: productName ? [productName] : [], severity, patchable, zone: zone || undefined, include_inactive: all } });
+        }, title: sel.count ? "Отчёт по отмеченным компьютерам" : "Отчёт по всем уязвимостям, подходящим под фильтры страницы" } : null} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
-            <thead><tr><CheckAll all={sel.allOf(list.items.map((h) => h.host_id))} some={sel.someOf(list.items.map((h) => h.host_id))} onToggle={() => sel.toggleMany(list.items.map((h) => h.host_id))} />
+            <thead><tr><CheckAll all={sel.allOf(list.items.map(recKey))} some={sel.someOf(list.items.map(recKey))} onToggle={() => sel.toggleMany(list.items.map(recKey))} />
               <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">ОС</th><th className="hide-sm">Группа</th><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="risk" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} /><SortTh k="total" label="Всего" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="patchable" label="С исправлением" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={46} row={(h) => (
-                <tr className={`clickable ${sel.has(h.host_id) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, input")) navigate(`/vulnerabilities/hosts/${h.host_id}`); }}>
-                  <td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(h.host_id)} onChange={() => sel.toggle(h.host_id)} /></td>
-                  <td><Link to={`/vulnerabilities/hosts/${h.host_id}`} className="strong-link">{h.name}</Link><span className="sub mono nowrap">{h.ip}</span>{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /></td>
+                <tr className={`clickable ${sel.has(recKey(h)) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, input")) navigate(detailHref(h)); }}>
+                  <td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(recKey(h))} onChange={() => sel.toggle(recKey(h))} /></td>
+                  <td><Link to={detailHref(h)} className="strong-link">{h.name}</Link><span className="sub mono nowrap">{h.ip}</span>{h.source && <span className="sub">{h.source}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /></td>
                   <td className="small hide-sm">{h.os}</td><td className="small hide-sm">{h.group}</td><td className="nowrap small hide-sm">{fmt(h.last_connected)}</td>
                   <td><SevCounts critical={h.critical} high={h.high} warning={h.warning} compact /></td>
                   <td className="num"><b>{num(h.total)}</b><span className="sub">{num(h.products)} прогр.</span></td><td className="num hide-sm">{num(h.patchable)}</td>
@@ -129,8 +155,11 @@ function HostsView({ ctx }: { ctx: Ctx }) {
       <ListFoot list={list} />
       {s && <HiddenNote hidden={s.hidden_hosts} days={s.activity_days} all={all} onToggle={() => setAll(!all)} />}
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear}
-        onReport={() => setReport({ kind: "quick_vulns", title: `Уязвимости выбранных компьютеров (${sel.count})`, options: { scope: true, severity: true, patchable: true },
-          params: { host_ids: sel.ids, severity, patchable, include_inactive: all } })} />
+        onReport={() => {
+          const picked = scopedFilters(sel.ids, "host_ids");
+          setReport({ kind: "quick_vulns", title: `Уязвимости выбранных компьютеров (${sel.count})`, options: { scope: true, severity: true, patchable: true },
+            sourceIds: picked.sourceIds, params: { ...picked.params, severity, patchable, include_inactive: all } });
+        }} />
       {report && <QuickReportPanel {...report} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
       <p className="muted small mt-sm">Действующие обнаружения: не исправлены и не игнорируются. KSC оценивает только программы из своего справочника; пакеты Linux и, например, PHP он не проверяет — для них используйте проверку версий.</p>
     </>
@@ -138,13 +167,13 @@ function HostsView({ ctx }: { ctx: Ctx }) {
 }
 
 /** Боковая панель компьютеров уязвимости или программы: серверные поиск, сортировка и страницы; имя ведёт в карточку, отчёт — по этим же компьютерам. */
-function VulnHostsPanel({ title, lede, filters, all, ctx, onClose, report }: { title: string; lede: string; filters: Record<string, string | number | boolean | undefined>; all: boolean; ctx: Ctx; onClose: () => void; report?: (query: PanelQuery) => void }) {
+function VulnHostsPanel({ title, lede, filters, all, ctx, sourceId, onClose, report }: { title: string; lede: string; filters: Record<string, string | number | boolean | undefined>; all: boolean; ctx: Ctx; sourceId?: string; onClose: () => void; report?: (query: PanelQuery) => void }) {
   return (
-    <HostsDrawer title={title} lede={lede} listKey={`vuln-panel:${ctx.current?.id}:${JSON.stringify(filters)}:${all}`} deps={[filters, all]} search="Компьютер или IP-адрес" sortKeys={{ name: "name", last_connected: "last_connected" }}
+    <HostsDrawer title={title} lede={lede} listKey={`vuln-panel:${sourceId ?? ctx.current?.id}:${JSON.stringify(filters)}:${all}`} deps={[filters, all, sourceId]} search="Компьютер или IP-адрес" sortKeys={{ name: "name", last_connected: "last_connected" }}
       activityDays={ctx.me.activity_days} defaultSort="name"
       fetchPage={async (offset, limit, qy) => {
-        const r = await api.vulns.hosts({ ...filters, q: qy.q, all_hosts: all, sort: qy.sort === "last_connected" ? "last_connected" : "name", desc: qy.desc, offset, limit }) as unknown as Chunk<VulnHost>;
-        return { items: r.items.map((h) => ({ ...h, note: <span className="sub"><SevCounts critical={h.critical} high={h.high} warning={h.warning} compact /></span> })), total: r.total } as unknown as Chunk<DrawerHost>;
+        const r = await api.vulns.hosts({ ...filters, q: qy.q, all_hosts: all, sort: qy.sort === "last_connected" ? "last_connected" : "name", desc: qy.desc, offset, limit }, sourceId) as unknown as Chunk<VulnHost>;
+        return { items: r.items.map((h) => ({ ...h, source_id: sourceId ?? h.source_id, note: <span className="sub"><SevCounts critical={h.critical} high={h.high} warning={h.warning} compact /></span> })), total: r.total } as unknown as Chunk<DrawerHost>;
       }}
       report={report ? { onClick: (query) => report({ ...query, desc: query.sort === "name" ? !query.desc : query.desc }) } : null} onClose={onClose} />
   );
@@ -153,22 +182,28 @@ function VulnHostsPanel({ title, lede, filters, all, ctx, onClose, report }: { t
 /** Список уязвимостей KSC (KLA/CVE): найти новую CVE, выбрать одну или несколько записей и сразу получить отчёт о затронутых компьютерах. */
 function ListView({ ctx }: { ctx: Ctx }) {
   const sid = ctx.current?.id ?? "";
+  const scope = ctx.all ? "all" : sid;
+  const vkey = (v: VulnDescr) => ref(v.source_id ?? sid, v.descr_id);
   const [sp] = useSearchParams();
   const [q, setQ] = useKept("vlist.q", sp.get("q") ?? ""); const [applied, setApplied] = useState(q);
   const urlQ = sp.get("q");
   useEffect(() => { if (urlQ !== null) { setQ(urlQ); setApplied(urlQ); } }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps     // переход из верхнего поиска и из «Базы уязвимостей»
   const [severity, setSeverity] = useKept<Sev>("vlist.severity", ""); const [patchable, setPatchable] = useKept("vlist.patchable", false); const [all, setAll] = useKept("vlist.all", false);
   const [sort, setSort] = useKept("vlist.sort", "risk"); const [desc, setDesc] = useKept("vlist.desc", true);
-  const sel = useRowSel<number>(); const [report, setReport] = useState<Report | null>(null); const ex = useExpanded<number>();
+  const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const ex = useExpanded<string>();
   const canReport = ctx.me.user.role !== "viewer";
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<VulnDescr>(`vulns-list:${sid}`, [applied, severity, patchable, all, sort, desc],
-    (offset, limit) => api.vulns.list({ q: applied, severity, patchable, all_hosts: all, sort, desc, offset, limit }) as unknown as Promise<Chunk<VulnDescr>>);
-  const extra = list.extra as { summary?: { vulns: number; critical: number; high: number; warning: number; patchable: number; fetched_at: string }; unsupported?: string[] } | null;
+  const list = useInfinite<VulnDescr>(`vulns-list:${scope}`, [applied, severity, patchable, all, sort, desc],
+    (offset, limit) => api.vulns.list({ q: applied, severity, patchable, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<VulnDescr>>);
+  const extra = list.extra as { summary?: { vulns: number; critical: number; high: number; warning: number; patchable: number; fetched_at: string }; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
   const s = extra?.summary;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
-  const ids = list.items.map((v) => v.descr_id);
-  const reportFor = (list_: number[], title: string): Report => ({ kind: "quick_vulns", title, options: { scope: true, severity: false, patchable: true }, params: { descr_ids: list_, include_inactive: all } });
+  const ids = list.items.map(vkey);
+  const reportFor = (list_: string[], title: string): Report => {
+    const picked = scopedFilters(list_, "descr_ids");
+    return { kind: "quick_vulns", title, options: { scope: true, severity: false, patchable: true }, sourceIds: picked.sourceIds,
+      params: { ...picked.params, patchable, include_inactive: all } };
+  };
   const [busy, setBusy] = useState(false); const [note, setNote] = useState(""); const [panel, setPanel] = usePanel<VulnDescr>("vuln");
   /** Отметка есть — отчёт по ней; иначе по всем найденным по условиям страницы: идентификаторы собираются порциями на сервере (не больше 5 000 уязвимостей в одном отчёте). */
   const reportAll = async () => {
@@ -176,10 +211,10 @@ function ListView({ ctx }: { ctx: Ctx }) {
     if (sel.count) { setReport(reportFor(sel.ids, sel.count === 1 ? "Отчёт по выбранной уязвимости" : `Отчёт по выбранным уязвимостям (${sel.count})`)); return; }
     setBusy(true);
     try {
-      const got: number[] = [];
+      const got: string[] = [];
       for (let off = 0; got.length < 5000; off += 500) {
-        const r = await api.vulns.list({ q: applied, severity, patchable, all_hosts: all, sort, desc, offset: off, limit: 500 }) as unknown as Chunk<VulnDescr>;
-        got.push(...r.items.map((v) => v.descr_id));
+        const r = await api.vulns.list({ q: applied, severity, patchable, all_hosts: all, sort, desc, offset: off, limit: 500 }, scope) as unknown as Chunk<VulnDescr>;
+        got.push(...r.items.map(vkey));
         if (r.items.length < 500 || got.length >= r.total) break;
       }
       if (!got.length) { setNote("По этим условиям уязвимостей нет."); return; }
@@ -190,6 +225,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
   if (extra?.unsupported) return <Unsupported missing={extra.unsupported} />;
   return (
     <>
+      <PartialVulns errors={extra?.source_errors} />
       <div className="meters">
         <div className="meter"><span className="l">Уязвимостей в KSC</span><span className="v">{s ? num(s.vulns) : "…"}</span><span className="t">{all ? "по всем устройствам" : `по компьютерам, активным за ${ctx.me.activity_days} сут`}</span></div>
         <div className="meter"><span className="l">Критических</span><span className={`v ${s?.critical ? "bad-text" : ""}`}>{s ? num(s.critical) : "…"}</span></div>
@@ -206,7 +242,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(severity ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === severity)?.[1]}`, onRemove: () => setSeverity("") }] : []),
           ...(patchable ? [{ id: "fix", label: "Есть исправление", onRemove: () => setPatchable(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные устройства", onRemove: () => setAll(false) }] : [])]}
         onReset={() => { setQ(""); setSeverity(""); setPatchable(false); setAll(false); }}
-        count={{ n: list.initial ? null : list.total, noun: ["уязвимость", "уязвимости", "уязвимостей"], hint: s ? <> · <Fetched at={s.fetched_at} /></> : undefined }} onRefresh={() => list.reload()} refreshing={list.loading}
+        count={{ n: list.initial || (extra?.source_errors?.length && list.total === 0) ? null : list.total, noun: ctx.all ? ["запись KSC", "записи KSC", "записей KSC"] : ["уязвимость", "уязвимости", "уязвимостей"], hint: s ? <> · <Fetched at={s.fetched_at} /></> : undefined }} onRefresh={() => list.reload()} refreshing={list.loading}
         report={canReport ? { onClick: reportAll, disabled: busy, title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по всем найденным уязвимостям: затронутые компьютеры без повторов" } : null} />
       <p className="muted small fbar-note">Отметьте одну или несколько уязвимостей — отчёт покажет затронутые компьютеры без повторов.{note && <b className="warn-text"> {note}</b>}</p>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -218,18 +254,18 @@ function ListView({ ctx }: { ctx: Ctx }) {
               <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><th className="hide-sm">Исправление</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <VirtualRows group list={list} colSpan={9} estimate={58} row={(v) => (
               <>
-                <tr className={sel.has(v.descr_id) ? "sel" : ""}>
-                  <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.kla_id}`} checked={sel.has(v.descr_id)} onChange={() => sel.toggle(v.descr_id)} /></td>
-                  <ExpandCell id={`v${v.descr_id}`} open={ex.has(v.descr_id)} onToggle={() => ex.toggle(v.descr_id)} label={v.kla_id} />
+                <tr className={sel.has(vkey(v)) ? "sel" : ""}>
+                  <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.kla_id}`} checked={sel.has(vkey(v))} onChange={() => sel.toggle(vkey(v))} /></td>
+                  <ExpandCell id={`v${vkey(v)}`} open={ex.has(vkey(v))} onToggle={() => ex.toggle(vkey(v))} label={v.kla_id} />
                   <td>{v.url ? <a href={v.url} target="_blank" rel="noopener noreferrer" className="mono strong-link">{v.kla_id}<Icon name="external" size={13} className="ext" /></a> : <span className="mono">{v.kla_id}</span>}
-                    <span className="sub mono">{v.cve.length ? <CompactList items={v.cve} label="CVE" /> : "без CVE"}</span></td>
+                    {v.source && <span className="sub">{v.source}</span>}<span className="sub mono">{v.cve.length ? <CompactList items={v.cve} label="CVE" /> : "без CVE"}</span></td>
                   <td><span className={`sev ${v.severity === "critical" ? "crit" : v.severity === "high" ? "high" : "warn"}`}>{v.severity_label}</span></td>
                   <td className="small hide-sm"><CompactList items={v.products} label="программы" /></td>
                   <td className="num"><CountButton n={v.hosts} onClick={() => setPanel(v)} label="Показать компьютеры с этой уязвимостью" /></td><td className="num hide-sm">{num(v.total)}</td>
                   <td className="hide-sm">{v.patchable ? <span className="badge ok">доступно</span> : <span className="muted small">нет</span>}</td>
-                  <td className="actions">{canReport && <button type="button" className="btn mini ghost row-act" title="Отчёт по этой уязвимости: затронутые компьютеры" onClick={() => setReport(reportFor([v.descr_id], `Отчёт по уязвимости ${v.cve[0] ?? v.kla_id}`))}><Icon name="file" size={15} />Отчёт</button>}</td>
+                  <td className="actions">{canReport && <button type="button" className="btn mini ghost row-act" title="Отчёт по этой уязвимости: затронутые компьютеры" onClick={() => setReport(reportFor([vkey(v)], `Отчёт по уязвимости ${v.cve[0] ?? v.kla_id}`))}><Icon name="file" size={15} />Отчёт</button>}</td>
                 </tr>
-                <ExpandedRow id={`v${v.descr_id}`} open={ex.has(v.descr_id)} colSpan={9}>
+                <ExpandedRow id={`v${vkey(v)}`} open={ex.has(vkey(v))} colSpan={9}>
                   <XGrid>
                     <XItem label="Идентификатор KSC">{v.kla_id}</XItem><XItem label="Опасность">{v.severity_label}</XItem>
                     <XItem label="Компьютеров">{num(v.hosts)} · обнаружений {num(v.total)}</XItem><XItem label="Исправление">{v.patchable ? `доступно для ${num(v.patchable)} обнаружений` : "нет"}</XItem>
@@ -241,7 +277,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
                   </XGrid>
                 </ExpandedRow>
               </>)} />
-            {!list.items.length && !list.loading && <tbody><tr><td colSpan={9}><Empty icon="checkCircle" title="Уязвимостей не найдено">{applied || severity || patchable ? "По этим условиям ничего нет. Проверьте написание CVE или включите «Все устройства»." : "KSC не нашёл неисправленных уязвимостей."}</Empty></td></tr></tbody>}
+            {!list.items.length && !list.loading && <tbody><tr><td colSpan={9}><Empty icon="checkCircle" title={extra?.source_errors?.length ? "Нет данных для полного списка" : "Уязвимостей не найдено"}>{applied || severity || patchable ? "По этим условиям ничего нет. Проверьте написание CVE или включите «Все устройства»." : "KSC не нашёл неисправленных уязвимостей."}</Empty></td></tr></tbody>}
           </table>)}
       </div>
       <ListFoot list={list} />
@@ -250,8 +286,8 @@ function ListView({ ctx }: { ctx: Ctx }) {
       <ReportDock label="Выбранные уязвимости" count={sel.count} noun={["уязвимость выбрана", "уязвимости выбраны", "уязвимостей выбрано"]} canReport={canReport} onClear={sel.clear}
         onReport={() => setReport(reportFor(sel.ids, sel.count === 1 ? "Отчёт по выбранной уязвимости" : `Отчёт по выбранным уязвимостям (${sel.count})`))} />
       {panel && <VulnHostsPanel title={panel.cve[0] ?? panel.kla_id} lede={`${panel.severity_label ?? ""} · ${panel.products.slice(0, 3).join(", ")}${panel.products.length > 3 ? ` и ещё ${panel.products.length - 3}` : ""}. ${all ? "Все устройства" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.`}
-        filters={{ descr_id: panel.descr_id, patchable }} all={all} ctx={ctx} onClose={() => setPanel(null)} report={canReport ? (query) => {
-          const r = reportFor([panel.descr_id], `Отчёт по уязвимости ${panel.cve[0] ?? panel.kla_id}`);
+        filters={{ descr_id: panel.descr_id, patchable }} all={all} ctx={ctx} sourceId={panel.source_id ?? sid} onClose={() => setPanel(null)} report={canReport ? (query) => {
+          const r = reportFor([vkey(panel)], `Отчёт по уязвимости ${panel.cve[0] ?? panel.kla_id}`);
           setReport({ ...r, params: { ...r.params, ...query, patchable } });
         } : undefined} />}
       {report && <QuickReportPanel {...report} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
@@ -261,24 +297,33 @@ function ListView({ ctx }: { ctx: Ctx }) {
 
 function ProductsView({ ctx }: { ctx: Ctx }) {
   const [, setSp] = useSearchParams();
+  const sid = ctx.current?.id ?? "";
+  const scope = ctx.all ? "all" : sid;
   const [q, setQ] = useKept("vprod.q", ""); const [cve, setCve] = useKept("vprod.cve", ""); const [applied, setApplied] = useState({ q, cve });
   const [severity, setSeverity] = useKept<Sev>("vprod.severity", ""); const [all, setAll] = useKept("vprod.all", false);
   const [sort, setSort] = useKept("vprod.sort", "risk"); const [desc, setDesc] = useKept("vprod.desc", true);
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, cve }), 350); return () => window.clearTimeout(t); }, [q, cve]);
-  const list = useInfinite<VulnProduct>(`vulns-products:${ctx.current?.id}`, [applied, severity, all, sort, desc],
-    (offset, limit) => api.vulns.products({ ...applied, severity, all_hosts: all, sort, desc, offset, limit }) as unknown as Promise<Chunk<VulnProduct>>);
-  const extra = list.extra as { fetched_at?: string; unsupported?: string[] } | null;
+  const list = useInfinite<VulnProduct>(`vulns-products:${scope}`, [applied, severity, all, sort, desc],
+    (offset, limit) => api.vulns.products({ ...applied, severity, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<VulnProduct>>);
+  const extra = list.extra as { fetched_at?: string; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const [panel, setPanel] = usePanel<VulnProduct>("vuln-product");
   const canReport = ctx.me.user.role !== "viewer";
-  const pk = (p: VulnProduct) => (p.product_id ? `id:${p.product_id}` : `name:${p.name}`);
-  const reportFor = (keys: string[], title: string): Report => ({ kind: "quick_vulns", title, options: { scope: true, severity: true, patchable: true },
-    params: { vp_ids: keys.filter((k) => k.startsWith("id:")).map((k) => Number(k.slice(3))), product_names: keys.filter((k) => k.startsWith("name:")).map((k) => k.slice(5)), severity, include_inactive: all } });
+  const pk = (p: VulnProduct) => ref(p.source_id ?? sid, p.product_id ? `id:${p.product_id}` : `name:${p.name}`);
+  const reportFor = (keys: string[], title: string): Report => {
+    const ids = keys.filter((k) => k.slice(k.indexOf("|") + 1).startsWith("id:")).map((k) => k.replace("|id:", "|"));
+    const names = keys.filter((k) => k.slice(k.indexOf("|") + 1).startsWith("name:")).map((k) => k.replace("|name:", "|"));
+    const sourceRefs = [...ids.map((k) => { const [source, id] = k.split("|", 2); return [source, "vp_ids", id]; }),
+      ...names.map((k) => { const i = k.indexOf("|"); return [k.slice(0, i), "product_names", k.slice(i + 1)]; })];
+    return { kind: "quick_vulns", title, options: { scope: true, severity: true, patchable: true },
+      sourceIds: [...new Set(sourceRefs.map(([source]) => source))], params: { source_refs: sourceRefs, severity, include_inactive: all } };
+  };
   // результат — список компьютеров на вкладке «Компьютеры»: открываем её сверху, где он виден сразу
-  const open = (p: VulnProduct) => { setSp((x) => { x.set("tab", "hosts"); if (p.product_id) x.set("product_id", String(p.product_id)); else x.set("product_name", p.name); x.set("product_title", p.name); return x; }); window.scrollTo({ top: 0, behavior: "instant" }); };
+  const open = (p: VulnProduct) => { setSp((x) => { x.set("tab", "hosts"); x.delete("product_id"); x.delete("product_name"); x.set("source_id", p.source_id ?? sid); if (p.product_id) x.set("product_id", String(p.product_id)); else x.set("product_name", p.name); x.set("product_title", p.name); return x; }); window.scrollTo({ top: 0, behavior: "instant" }); };
   if (extra?.unsupported) return <Unsupported missing={extra.unsupported} />;
   return (
     <>
+      <PartialVulns errors={extra?.source_errors} />
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Программа, например Google Chrome", label: "Программа" }}
         primary={<Segmented<Sev> label="Уровень опасности" value={severity} onChange={setSeverity} options={SEV_OPTS} />}
         more={<>
@@ -289,8 +334,9 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
         chips={[...(q ? [{ id: "q", label: `Программа: ${q}`, onRemove: () => setQ("") }] : []), ...(severity ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === severity)?.[1]}`, onRemove: () => setSeverity("") }] : []),
           ...(cve ? [{ id: "cve", label: `CVE: ${cve}`, onRemove: () => setCve("") }] : []), ...(all ? [{ id: "all", label: "Включая неактивные устройства", onRemove: () => setAll(false) }] : [])]}
         onReset={() => { setQ(""); setSeverity(""); setCve(""); setAll(false); }}
-        count={{ n: list.initial ? null : list.total, noun: ["программа", "программы", "программ"], hint: extra?.fetched_at ? <> · <Fetched at={extra.fetched_at} /></> : undefined }} onRefresh={() => list.reload()} refreshing={list.loading}
+        count={{ n: list.initial || (extra?.source_errors?.length && list.total === 0) ? null : list.total, noun: ["программа", "программы", "программ"], hint: extra?.fetched_at ? <> · <Fetched at={extra.fetched_at} /></> : undefined }} onRefresh={() => list.reload()} refreshing={list.loading}
         report={canReport ? { onClick: () => setReport({ kind: "quick_vulns", title: sel.count ? `Уязвимости выбранных программ (${sel.count})` : "Уязвимости программ по условиям страницы", options: { scope: true, severity: true, patchable: true },
+          sourceIds: sel.count ? reportFor(sel.ids, "").sourceIds : ctx.all ? ctx.sources.map((s) => s.id) : [sid],
           params: sel.count ? reportFor(sel.ids, "").params : { product_like: applied.q || undefined, cves: applied.cve ? [applied.cve] : [], severity, include_inactive: all } }),
           title: sel.count ? "Отчёт по отмеченным программам" : "Отчёт по всем уязвимым программам, подходящим под фильтры" } : null} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -304,7 +350,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
               <VirtualRows list={list} colSpan={8} estimate={40} row={(p) => (
                 <tr className={`clickable ${sel.has(pk(p)) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button")) open(p); }}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${p.name}`} checked={sel.has(pk(p))} onChange={() => sel.toggle(pk(p))} /></td>
-                  <td><button type="button" className="link-btn strong-link" onClick={() => open(p)}>{p.name}</button></td><td className="num"><CountButton n={p.hosts} onClick={() => setPanel(p)} label="Показать компьютеры с этой программой" /></td>
+                  <td><button type="button" className="link-btn strong-link" onClick={() => open(p)}>{p.name}</button>{p.source && <span className="sub">{p.source}</span>}</td><td className="num"><CountButton n={p.hosts} onClick={() => setPanel(p)} label="Показать компьютеры с этой программой" /></td>
                   <td><SevCounts critical={p.critical} high={p.high} warning={p.warning} compact /></td><td className="num">{num(p.vulns)}</td><td className="num">{num(p.total)}</td><td className="num">{num(p.patchable)}</td>
                   <td className="actions"><button type="button" className="btn mini ghost row-act" onClick={(e) => { e.stopPropagation(); open(p); }}><Icon name="monitor" size={15} />Компьютеры</button>
                     {canReport && <button type="button" className="btn mini ghost row-act" onClick={(e) => { e.stopPropagation(); setReport(reportFor([pk(p)], `Уязвимости программы: ${p.name}`)); }}><Icon name="file" size={15} />Отчёт</button>}</td>
@@ -317,7 +363,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
       <ReportDock label="Выбранные программы" count={sel.count} noun={["программа выбрана", "программы выбраны", "программ выбрано"]} canReport={canReport} onClear={sel.clear}
         onReport={() => setReport(reportFor(sel.ids, `Уязвимости выбранных программ (${sel.count})`))} />
       {panel && <VulnHostsPanel title={panel.name} lede={`${num(panel.total)} обнаружений. ${all ? "Все устройства" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.`}
-        filters={panel.product_id ? { product_id: panel.product_id, severity } : { product_name: panel.name, severity }} all={all} ctx={ctx} onClose={() => setPanel(null)}
+        filters={panel.product_id ? { product_id: panel.product_id, severity } : { product_name: panel.name, severity }} all={all} ctx={ctx} sourceId={panel.source_id ?? sid} onClose={() => setPanel(null)}
         report={canReport ? (query) => {
           const r = reportFor([pk(panel)], `Уязвимости программы: ${panel.name}`);
           setReport({ ...r, params: { ...r.params, ...query } });
@@ -362,10 +408,12 @@ function ChecksView({ ctx }: { ctx: Ctx }) {
 /** Карточка уязвимостей компьютера: все действующие обнаружения с программой, версией, CVE, бюллетенями и исправлениями. */
 export function VulnHostPage({ ctx }: { ctx: Ctx }) {
   const { hostId } = useParams();
+  const [sp] = useSearchParams();
+  const sid = sp.get("source_id") ?? ctx.current?.id;
   const [d, setD] = useState<Awaited<ReturnType<typeof api.vulns.host>> | null>(null);
   const [err, setErr] = useState(""); const [report, setReport] = useState(false);
-  useEffect(() => { if (ctx.current && hostId) api.vulns.host(Number(hostId)).then(setD).catch((e) => setErr((e as ApiError).message)); }, [ctx.current, hostId]);
-  if (!ctx.current) return <NoSource ctx={ctx} />;
+  useEffect(() => { if (sid && hostId) api.vulns.host(Number(hostId), sid).then(setD).catch((e) => setErr((e as ApiError).message)); }, [sid, hostId]);
+  if (!sid) return <NoSource ctx={ctx} />;
   const back = <BackLink to="/vulnerabilities" label="Уязвимости" />;
   if (err) return <section><PageHead title="Компьютер" back={back} /><div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div></section>;
   if (!d) return <section><PageHead title={<span className="skel skel-title" />} back={back} /><div className="card"><SkelRows rows={5} cols={5} /></div></section>;
@@ -374,12 +422,12 @@ export function VulnHostPage({ ctx }: { ctx: Ctx }) {
   const programs = new Set(d.items.map((v) => v.product || v.app_name)).size;
   return (
     <section>
-      <PageHead title={h.name} back={back} lede={<>{h.ip && <span className="mono">{h.ip}</span>} · {h.os} · {h.group} · подключение к KSC {fmt(h.last_connected)} · <HostZones sourceId={ctx.current?.id} hostId={h.host_id} /></>}>
-        <Fetched at={d.fetched_at} /><Link className="btn" to={`/hosts/${h.host_id}`}><Icon name="monitor" />Карточка компьютера</Link>
+      <PageHead title={h.name} back={back} lede={<>{h.ip && <span className="mono">{h.ip}</span>} · {h.os} · {h.group} · подключение к KSC {fmt(h.last_connected)} · <HostZones sourceId={sid} hostId={h.host_id} /></>}>
+        <Fetched at={d.fetched_at} /><Link className="btn" to={`/hosts/${h.host_id}?source_id=${sid}`}><Icon name="monitor" />Карточка компьютера</Link>
         {ctx.me.user.role !== "viewer" && <button className="btn primary" onClick={() => setReport(true)}><Icon name="file" />Подробный отчёт</button>}
       </PageHead>
       {report && <QuickReportPanel kind="quick_vulns" title={`Уязвимости: ${h.name}`} lede="Все действующие уязвимости компьютера" options={{ scope: false, severity: true, patchable: true }}
-        params={{ host_ids: [h.host_id] }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+        params={{ host_ids: [h.host_id] }} sourceIds={[sid]} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
       <div className="meters">
         <div className="meter"><span className="l">Критические</span><span className={`v ${d.counts.critical ? "bad-text" : ""}`}>{num(d.counts.critical)}</span></div>
         <div className="meter"><span className="l">Высокие</span><span className={`v ${d.counts.high ? "warn-text" : ""}`}>{num(d.counts.high)}</span></div>

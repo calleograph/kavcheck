@@ -47,12 +47,23 @@ async def install_counts(client: SourceClient, product_ids: list[int], active_da
     return out
 
 
-async def registry_page(client: SourceClient, *, offset: int, limit: int, sort: str = "name", desc: bool = False, active_days: int | None = None, **filters) -> dict:
+async def registry_rows(client: SourceClient, *, offset: int, limit: int, sort: str, desc: bool, binary: bool = False, **filters) -> list[dict]:
     where, params = products_where(**filters)
     col = _SORT.get(sort, "p.wstrDisplayName")
+    if binary and col != "p.tmFirstAppear":
+        col = f"CONVERT(varbinary(8000), {col})"
     order = f"{col} {'DESC' if desc else 'ASC'}, p.nId"
-    rows = await client.run(q.PRODUCTS_PAGE.format(where=where, order=order), {**params, "offset": offset, "limit": limit}, max_rows=limit)
-    total = int((await client.run(q.PRODUCTS_COUNT.format(where=where), params, max_rows=1))[0]["n"])
+    return await client.run(q.PRODUCTS_PAGE.format(where=where, order=order), {**params, "offset": offset, "limit": limit}, max_rows=limit)
+
+
+async def registry_count(client: SourceClient, **filters) -> int:
+    where, params = products_where(**filters)
+    return int((await client.run(q.PRODUCTS_COUNT.format(where=where), params, max_rows=1))[0]["n"])
+
+
+async def registry_page(client: SourceClient, *, offset: int, limit: int, sort: str = "name", desc: bool = False, active_days: int | None = None, **filters) -> dict:
+    rows = await registry_rows(client, offset=offset, limit=limit, sort=sort, desc=desc, **filters)
+    total = await registry_count(client, **filters)
     counts = await install_counts(client, [int(r["product_id"]) for r in rows], active_days) if rows else {}
     return {"items": [product_row(r, counts) for r in rows], "total": total, "offset": offset, "limit": limit}
 

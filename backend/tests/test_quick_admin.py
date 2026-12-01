@@ -40,6 +40,38 @@ async def test_admin_reports_follow_page_filters_and_are_admin_only(client, app)
     assert (await client.get(f"/api/v1/reports/{job.json()['id']}")).status_code in (403, 404)
 
 
+async def test_admin_accounts_and_catalog_rules_are_reported_separately(client):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    group = "CN=KAV-Admins,OU=Groups,DC=example,DC=local"
+    for kind, principal, role in (("group", group, "admin"), ("user", "reader@example.local", "viewer")):
+        response = await client.post("/api/v1/admin/ldap/rules", json={"kind": kind, "group_dn": principal, "role": role})
+        assert response.status_code == 201, response.text
+
+    users = await prev(client, view="users", role="admin")
+    assert users.status_code == 200, users.text
+    assert [row["login"] for row in users.json()["items"]] == ["admin"]
+    users = await prev(client, view="users", role="non_admin", q="viewer")
+    assert users.status_code == 200, users.text
+    assert [row["login"] for row in users.json()["items"]] == ["viewer"]
+    rules = await prev(client, view="access_rules")
+    assert rules.status_code == 200, rules.text
+    assert {row["principal"] for row in rules.json()["items"]} == {group, "reader@example.local"}
+    admins = await prev(client, view="access_rules", role="admin")
+    assert admins.status_code == 200, admins.text
+    assert [(row["principal"], row["sources"]) for row in admins.json()["items"]] == [(group, "все")]
+    standard = await prev(client, view="access_rules", role="non_admin")
+    assert standard.status_code == 200, standard.text
+    assert [row["principal"] for row in standard.json()["items"]] == ["reader@example.local"]
+
+    accounts = (await client.get("/api/v1/admin/users")).json()["items"]
+    admin = next(u for u in accounts if u["username"] == "admin")
+    viewer = next(u for u in accounts if u["username"] == "viewer")
+    assert (await client.patch(f"/api/v1/admin/users/{admin['id']}", json={"role": "viewer"})).status_code == 409
+    promoted = await client.patch(f"/api/v1/admin/users/{viewer['id']}", json={"role": "admin"})
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json() == {**viewer, "role": "admin"}
+
+
 async def test_ksc_users_report_has_full_host_lists_and_hides_bi_for_viewer(client, app):
     import uuid
 

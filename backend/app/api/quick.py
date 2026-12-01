@@ -110,7 +110,71 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             out.update(total=total, preview_rows=20)
             out["doc"]["tables"][0]["n"] = total
         return out
-    src = await maybe_source(request, su, db)
+    if body.kind == "quick_vulns" and (body.source_ids or request.headers.get("x-source-id") == "all"):
+        from uuid import UUID
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+        from .reports import _sources, validate_params
+        from .zones import zd, zone_host_ids
+
+        params = validate_params(body.kind, body.params)
+        try:
+            sources = await _sources(db, su, [UUID(x) for x in body.source_ids], None) if body.source_ids else await source_scope(request, su, db)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        sources, _ = deduplicate_sources(sources)
+        if len(sources) == 1:
+            miss = unsupported(sources[0], FEATURE[body.kind])
+            if miss:
+                return {"unsupported": miss, "doc": None, "items": [], "total": 0}
+        general = await request.app.state.settings_svc.get(db, "general")
+        rcfg = await request.app.state.settings_svc.get(db, "reports")
+        sm = request.app.state.session_maker
+
+        async def zone_scope(src):
+            async with sm() as session:
+                return await zone_host_ids(request, session, src, params["zone"]), await zd(request).zone_name(session, params["zone"])
+
+        ctx = quick.Ctx(source_name=", ".join(s.name for s in sources), activity_days=general.activity_days, exclude_slaves=rcfg.exclude_slave_servers,
+                        max_rows=rcfg.max_rows, sm=sm, source_ids=[s.id for s in sources], records_for=zone_scope,
+                        client_for=request.app.state.sources.client, light=True)
+        await db.commit()
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)
+        except KscError as exc:
+            raise _ksc(exc) from None
+        return _answer(doc, ctx.now)
+    if body.kind == "quick_hosts" and body.params.get("prepared"):
+        from uuid import UUID
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+        from .reports import _sources, validate_params
+
+        params = validate_params(body.kind, body.params)
+        try:
+            srcs = await _sources(db, su, [UUID(x) for x in body.source_ids], None) if body.source_ids else await source_scope(request, su, db)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        srcs, _duplicates = deduplicate_sources(srcs)
+        general = await request.app.state.settings_svc.get(db, "general")
+        ctx = quick.Ctx(source_name="Компьютеры", activity_days=int(general.activity_days), sm=request.app.state.session_maker,
+                        source_ids=[s.id for s in srcs], light=True)
+        doc = await quick.build(body.kind, None, params, ctx)
+        total = doc.pop("selection_total")
+        out = _answer(doc, ctx.now)
+        out.update(total=total, preview_rows=len(out["items"]))
+        out["doc"]["tables"][0]["n"] = total
+        return out
+    if body.kind in ("quick_hosts", "quick_events") and body.source_ids:
+        from uuid import UUID
+        from .reports import _sources
+
+        try:
+            src = (await _sources(db, su, [UUID(body.source_ids[0])], None))[0]
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    else:
+        src = await maybe_source(request, su, db)
     if src is None and body.kind not in quick.NO_KSC:
         raise HTTPException(status_code=409, detail={"code": "no_source", "message": "Источник KSC не выбран."})
     if body.kind == "version_audit":
@@ -163,17 +227,28 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         return _answer(doc, ctx.now)
     if body.kind in ("quick_eol", "quick_devices"):      # данные из PostgreSQL: KSC не нужен; источников может быть несколько («Все источники»)
         import uuid  # noqa: PLC0415
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+        from .reports import _sources
 
         try:
             params = QUICK_PARAMS[body.kind].model_validate(body.params).model_dump()
-            ids = [uuid.UUID(x) for x in body.source_ids] or [src.id]
             if body.kind == "quick_devices":
                 params["pd"] = su.is_analyst             # сотрудник по BI — не для роли «Просмотр» (как на странице)
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)[:300]) from None
-        for sid in ids:
-            if not su.can_use_source(sid):
-                raise HTTPException(status_code=403, detail="Нет доступа к этому источнику KSC")
+        try:
+            srcs = await _sources(db, su, [uuid.UUID(x) for x in body.source_ids], None) if body.source_ids else await source_scope(request, su, db)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if body.kind == "quick_devices":
+            if params.get("source_id"):
+                srcs = [s for s in srcs if str(s.id) == params["source_id"]]
+                if not srcs:
+                    raise HTTPException(status_code=403, detail="Нет доступа к этому источнику KSC")
+            else:
+                srcs, _duplicates = deduplicate_sources(srcs)
+        ids = [s.id for s in srcs]
         general = await request.app.state.settings_svc.get(db, "general")
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids)
         doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
@@ -284,20 +359,23 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
     if body.kind == "quick_overview":                 # главная: записи защиты из общего кэша страницы «Состояние защиты»; несколько источников — «Все источники»
         import uuid  # noqa: PLC0415
 
+        from ..auth.deps import source_scope
         from ..models import KscSource as KS  # noqa: PLC0415
-        from .protection import protection_base  # noqa: PLC0415
+        from .protection import protection_base, protection_options  # noqa: PLC0415
 
         try:
             params = QUICK_PARAMS[body.kind].model_validate(body.params).model_dump()
-            ids = [uuid.UUID(x) for x in body.source_ids] or [src.id]
+            ids = [uuid.UUID(x) for x in body.source_ids] or [s.id for s in await source_scope(request, su, db)]
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)[:300]) from None
         if any(not su.can_use_source(i) for i in ids):
             raise HTTPException(status_code=403, detail="Нет доступа к этому источнику KSC")
         general = await request.app.state.settings_svc.get(db, "general")
 
+        options = await protection_options(request, db)
+
         async def records_for(s: KS):
-            recs, at = await protection_base(request, db, s, refresh=body.refresh)
+            recs, at = await protection_base(request, db, s, refresh=body.refresh, options=options)
             return recs, datetime.fromtimestamp(at, timezone.utc)
 
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids, records_for=records_for)

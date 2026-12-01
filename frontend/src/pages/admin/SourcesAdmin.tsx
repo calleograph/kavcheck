@@ -6,23 +6,39 @@ import { SecretInput, StageList, secretToSend } from "../../components/Common";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { Empty, Segmented, SkelRows } from "../../components/ui";
+import { Empty, SkelRows, Tabs } from "../../components/ui";
 import BiSourcesAdmin from "./BiSourcesAdmin";
+import LdapAdmin from "./LdapAdmin";
+import InfraSourcesAdmin from "./InfraSourcesAdmin";
+import VdbAdmin from "./VdbAdmin";
+import InvGeoSettings from "../inventory/InvGeoSettings";
+import { Smtp } from "./MailAdmin";
+import { ADMIN_SOURCE_TABS } from "../../navModel";
 import { fmt } from "../../util";
 
 interface Form { id?: string; name: string; host: string; port: number; database: string; auth_type: string; username: string; password: string; password_set: boolean; tls_mode: string; trust_server_cert: boolean; connect_timeout_s: number; query_timeout_s: number; is_active: boolean }
 const KSC_SQL_DOC = "https://github.com/calleograph/kavcheck/blob/master/docs/KSC_WINDOWS_SQL.md";
 const empty: Form = { name: "", host: "", port: 1433, database: "KAV", auth_type: "sql", username: "", password: "", password_set: false, tls_mode: "require", trust_server_cert: true, connect_timeout_s: 10, query_timeout_s: 60, is_active: true };
 
-/** Источники данных: Серверы администрирования KSC и BI-системы (Excel через SMB) — оба только на чтение. */
+/** Единый вход в существующие настройки подключений. Разделы используют уже сохранённые источники. */
 export default function SourcesAdmin({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
-  const kind = sp.get("kind") === "bi" ? "bi" : "ksc";
-  return (<>
-    <div className="mb"><Segmented label="Тип источника" value={kind} onChange={(v) => setSp((p) => { if (v === "bi") p.set("kind", "bi"); else p.delete("kind"); return p; })}
-      options={[["ksc", "Kaspersky Security Center"], ["bi", "BI-системы — Excel через SMB"]]} /></div>
-    {kind === "bi" ? <BiSourcesAdmin /> : <KscSources ctx={ctx} />}
-  </>);
+  const kind = ADMIN_SOURCE_TABS.find((item) => item.id === sp.get("kind"))?.id ?? "ksc";
+  return (
+    <div className="stack">
+      <div className="source-kind-tabs">
+        <Tabs label="Тип источника" value={kind} onChange={(v) => setSp(v === "ksc" ? { tab: "sources" } : { tab: "sources", kind: v })}
+          items={[...ADMIN_SOURCE_TABS]} />
+      </div>
+      {kind === "ksc" && <KscSources ctx={ctx} />}
+      {kind === "bi" && <BiSourcesAdmin />}
+      {kind === "ldap" && <LdapAdmin />}
+      {kind === "infra" && <InfraSourcesAdmin />}
+      {kind === "vdb" && <VdbAdmin />}
+      {kind === "geoip" && <InvGeoSettings />}
+      {kind === "smtp" && <Smtp />}
+    </div>
+  );
 }
 
 /** Подключения к базам Серверов администрирования KSC (только чтение), проверка подключения с диагностикой. */

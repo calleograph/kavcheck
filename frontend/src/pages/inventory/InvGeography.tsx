@@ -155,7 +155,7 @@ export default function InvGeography() {
           </button>)}
         </div>
         {isAdmin && diagnostics.some((item) => item.code === "city_unavailable" && item.count > 0) &&
-          <p className="small"><Link to="/inventory/settings?tab=geoip">Проверить загрузку базы City</Link></p>}
+          <p className="small"><Link to="/admin?tab=sources&kind=geoip">Проверить загрузку базы City</Link></p>}
       </div>}
       <InvGeoMap groups={groups} select={(g) => drill(pickGroup(g))} />
       <p className="small muted">Точки площадок заданы в справочнике. Область вокруг точки показывает приблизительную погрешность географии выхода в сеть. Подложка Natural Earth.</p>

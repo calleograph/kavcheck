@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { HBars, Trend } from "../components/Charts";
 import { ReportButton } from "../components/FilterBar";
-import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
+import { HostsDrawer, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { usePanel, type Chunk } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
@@ -45,9 +45,37 @@ function KpiCard({ title, sub, rows, onOpen, children, big, loading }: { title: 
 
 const STATE_RU: Record<OvLicenseGroup["state"], string> = { active: "действует", expiring: "скоро истекает", expired: "истекла", unknown: "срок не указан", perpetual: "бессрочная" };
 
+export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClose, onReport }: {
+  ctx: Ctx; days: number; metric: OvMetric; title: string; canReport: boolean; onClose: () => void; onReport?: (q: PanelQuery) => void;
+}) {
+  const [report, setReport] = useState<PanelQuery | null>(null);
+  const scope = ctx.all ? "all" : ctx.current?.id;
+  const sourceIds = ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : [];
+  const scopeKey = sourceIds.join(",");
+  if (!scope) return null;
+  return <>
+    <HostsDrawer title={title} lede={[ctx.all ? "Все источники" : ctx.current?.name, metric === "total" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
+      listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={ctx.all} activityDays={days}
+      sortKeys={{ name: "name", ip: "ip", os: "os", group: "group", last_connected: "last_connected" }}
+      fetchPage={async (offset, limit, q) => {
+        const r = await api.overviewHosts(metric, days, offset, limit, q.q, q.sort, q.desc, scope);
+        return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: ctx.all ? h.source_id : undefined,
+          days_since_connection: h.days_since_connection ?? undefined })), total: r.total,
+          sourceErrors: r.errors?.map(({ name, error }) => error ? `${name} — ${error}` : name) } as Chunk<DrawerHost>;
+      }}
+      report={canReport ? { onClick: onReport ?? setReport } : null} onClose={onClose} />
+    {report && <QuickReportPanel kind="quick_overview" title={`Сводка: ${title}`} options={{ scope: false }}
+      params={{ days, metric, ...report }} sourceIds={sourceIds} activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
+  </>;
+}
+
 export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const [days, setDays] = useState<number>(() => { try { const v = Number(localStorage.getItem("kc:ov-days")); return PERIODS.includes(v) ? v : 30; } catch { return 30; } });
-  const [d, setD] = useState<Overview | null>(null);
+  const scope = ctx.all ? "all" : ctx.current?.id;
+  const scopeKey = ctx.all ? ctx.sources.map((s) => s.id).sort().join(",") : scope;
+  const request = useRef(0);
+  const [answer, setAnswer] = useState<{ key: string | undefined; days: number; data: Overview } | null>(null);
+  const d = answer?.key === scopeKey && answer?.days === days ? answer.data : null;
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string }>("overview");
@@ -55,11 +83,20 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const [recent, setRecent] = useState<Job[]>([]);
   const canReport = ctx.me.user.role !== "viewer";
   const load = useCallback(async (refresh = false) => {
-    if (!ctx.current) return;
+    if (!scope) return;
+    const seq = ++request.current;
     setBusy(true);
-    try { setD(await api.overview(days, refresh)); setErr(""); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(false); }
-  }, [ctx.current, days]);
-  useEffect(() => { void load(); }, [load]);
+    setErr("");
+    try {
+      const data = await api.overview(days, refresh, scope);
+      if (request.current === seq) setAnswer({ key: scopeKey, days, data });
+    } catch (e) {
+      if (request.current === seq) setErr((e as ApiError).message);
+    } finally {
+      if (request.current === seq) setBusy(false);
+    }
+  }, [scope, scopeKey, days]);
+  useEffect(() => { void load(); return () => { request.current += 1; }; }, [load]);
   useEffect(() => { api.reports.list(!ctx.all).then((r) => setRecent(r.items.slice(0, 4))).catch(() => setRecent([])); }, [ctx.all]);
   const pick = (v: number) => { setDays(v); try { localStorage.setItem("kc:ov-days", String(v)); } catch { /* не запомнится */ } };
   const open = useCallback((metric: OvMetric, title: string) => setPanel({ metric, title }), []);
@@ -126,6 +163,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
       </PageHead>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {d && d.scope.ok === 0 && <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">Данные источников сейчас недоступны{d.sources[0]?.error ? `: ${d.sources[0].error}` : ""}. Показатели, которым нужен KSC, не рассчитаны.</div></div>}
+      {d && d.scope.ok > 0 && d.scope.ok < d.scope.sources && <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">Данные KSC неполные. Получены {num(d.scope.ok)} из {num(d.scope.sources)} источников.</div></div>}
       {d && Object.keys(d.scope.duplicates).length > 0 && <div className="alert info" role="status"><Icon name="info" /><div className="alert-body">Подключение к одному и тому же KSC добавлено дважды ({Object.entries(d.scope.duplicates).map(([, o]) => o).join(", ")}): в итоги оно входит один раз.</div></div>}
 
       <div className="ov-kpis">
@@ -226,14 +264,8 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
           {recent.map((r) => { const [l, c] = JOB_STATUS[r.status] ?? [r.status, ""]; return <Link key={r.id} to={`/reports/${r.id}`} className="ov-rep" title={`${l}, ${fmt(r.created_at)}`}><span className={`dot ${c === "ok" ? "ok" : c === "err" ? "bad" : "off"}`} aria-hidden />{r.title}</Link>; })}
           <Link className="small" to="/reports">Все отчёты</Link></nav>)}
 
-      {panel && <HostsDrawer title={panel.title} lede={`${multi ? "Все источники" : ctx.current.name} · ${panel.metric === "total" || panel.metric === "crit_vuln" || panel.metric.startsWith("eol") ? "" : `период ${days} сут`}`.replace(/ · $/, "")}
-        listKey={`ov:${panel.metric}`} deps={[panel.metric, days, multi, ctx.current.id]} search="Имя компьютера или адрес" multiSource={multi} activityDays={days}
-        sortKeys={{ name: "name", ip: "ip", os: "os", group: "group", last_connected: "last_connected" }}
-        fetchPage={async (offset, limit, qy) => {
-          const r = await api.overviewHosts(panel.metric, days, offset, limit, qy.q, qy.sort, qy.desc);
-          return { items: r.items.map((h) => ({ ...h, source_id: multi ? h.source_id : undefined, source: h.source, days_since_connection: h.days_since_connection ?? undefined })), total: r.total } as unknown as Chunk<DrawerHost>;
-        }}
-        report={canReport ? { onClick: (query) => setReport({ metric: panel.metric, title: panel.title, ...query }) } : null} onClose={() => setPanel(null)} />}
+      {panel && <OverviewHostsDrawer key={`${scopeKey}:${panel.metric}`} ctx={ctx} days={days} metric={panel.metric} title={panel.title}
+        canReport={canReport} onReport={(query) => setReport({ metric: panel.metric, title: panel.title, ...query })} onClose={() => setPanel(null)} />}
       {report && <QuickReportPanel kind="quick_overview" title={report.title ? `Сводка: ${report.title}` : "Сводка инфраструктуры"}
         lede="Активные компьютеры, серверы и станции, защита, лицензии и источники данных — с условиями главной страницы" options={{ scope: false }}
         params={{ days, metric: report.metric, q: report.q, sort: report.sort, desc: report.desc }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}

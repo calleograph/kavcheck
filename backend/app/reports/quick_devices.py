@@ -75,9 +75,14 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     async with ctx.sm() as db:
         names = {s.id: s.name for s in (await db.execute(select(KscSource).where(KscSource.id.in_(sids)))).scalars()}
         offset = 0
+        scope = None
         while True:
             page = await D.list_devices(db, sids, names, q=p.get("q") or "", zone=p.get("zone") or "", os_q=p.get("os") or "", user_q=p.get("user") or "", eol=p.get("eol") or "",
                                         all_hosts=bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None)
+            if scope is None:
+                scope = page
+            elif scope["snapshot"] != page["snapshot"]:
+                raise KscError("query", "Данные источников обновились во время формирования отчёта. Повторите построение.")
             for d in page["items"]:
                 rows.append({"host_id": d["host_id"], "source_id": d["source_id"], "source": d["source"], "name": d["name"], "ip": d["ip"], "os": d["os"], "group": d["group"], "zones": "; ".join(d["zones"]),
                              "last_connected": d["last_connected"], "active": "да" if d["active"] else "нет", "online_ru": {True: "в сети", False: "не в сети", None: "нет данных"}[d["online"]],
@@ -104,7 +109,12 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if p.get("eol"):
         cond.append({"label": "EOL", "text": {"any": "с проблемами поддержки", "eol": "с закончившейся поддержкой", "none": "без проблем поддержки"}[p["eol"]]})
     cond.append({"label": "Связь с KSC", "text": "все устройства" if p.get("include_inactive") else "только со связью за период активности"})
+    notes = ["Пользователи накапливаются по наблюдениям: KSC не хранит даты входа и «последнего пользователя». Списки в отчёте полные, без сокращений «+N»."]
+    if scope["not_ready"]:
+        notes.append("Итог неполный: ещё нет подготовленных данных для " + ", ".join(scope["not_ready"]))
+    if scope["stale_sources"]:
+        notes.append("Последние доступные данные после ошибки опроса: " + ", ".join(scope["stale_sources"]))
     return {"title": "Устройства и пользователи", "subtitle": "Устройства с пользователями, зонами ответственности и признаком EOL", "conditions": cond, "metrics": metrics, "severity": None,
-            "notes": ["Пользователи накапливаются по наблюдениям: KSC не хранит даты входа и «последнего пользователя». Списки в отчёте полные, без сокращений «+N»."],
+            "notes": notes,
             "tables": [{"id": "devices", "title": "Устройства", "columns": COLS, "rows": rows, "note": "Одна строка — устройство."},
                        {"id": "by_os", "title": "Распределение по операционным системам", "columns": [col("os", "ОС"), col("n", "Устройств", "num")], "rows": [{"os": k, "n": v} for k, v in by_os.most_common()]}]}

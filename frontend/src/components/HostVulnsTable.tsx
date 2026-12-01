@@ -16,7 +16,7 @@ const idLink = (k: string) => (/^(CVE|BDU|GHSA)/i.test(k) ? <Link className="mon
 
 /** Уязвимости компьютера по установленным продуктам: одна строка на продукт и версию (критичность, число уникальных CVE, KEV, EOL, первые три идентификатора). Полный список раскрывается по требованию и подгружается с сервера страницами.
  *  Это только представление: счётчики считаются по всем уязвимостям, выгрузки и отчёты не сокращаются. */
-export function HostVulnsTable({ data, hostId, onMore }: { data: HostVulnsAll; hostId: number; onMore?: (offset: number) => Promise<HostVulnGroup[]> }) {
+export function HostVulnsTable({ data, hostId, sourceId, onMore }: { data: HostVulnsAll; hostId: number; sourceId?: string; onMore?: (offset: number) => Promise<HostVulnGroup[]> }) {
   const [q, setQ] = useState(""); const [v, setV] = useState<V>(""); const [extra, setExtra] = useState<HostVulnGroup[]>([]); const [more, setMore] = useState(false);
   useEffect(() => { setExtra([]); }, [data.fetched_at]);
   const all = useMemo(() => [...data.groups, ...extra], [data.groups, extra]);
@@ -40,7 +40,7 @@ export function HostVulnsTable({ data, hostId, onMore }: { data: HostVulnsAll; h
       <div className="table-scroll"><table className="table compact">
         <thead><tr><th>Программа и версия</th><th>Критичность</th><th className="num" title="Уникальных уязвимостей (один идентификатор считается один раз)">CVE</th><th className="num" title="Из них в каталоге CISA KEV (эксплуатируются)">KEV</th><th>EOL</th><th>Уязвимости</th><th className="hide-sm">Источники</th></tr></thead>
         <tbody>
-          {rows.map((g) => <GroupRow key={g.gid} g={g} hostId={hostId} external={data.external_checked} />)}
+          {rows.map((g) => <GroupRow key={g.gid} g={g} hostId={hostId} sourceId={sourceId} external={data.external_checked} />)}
           {!rows.length && <tr><td colSpan={7}><Empty icon={all.length ? "search" : "checkCircle"} title={all.length ? "Ничего не найдено" : "Уязвимостей по доступным источникам не найдено"}>
             {all.length ? "Измените поиск или фильтр достоверности." : data.notes.length ? "Часть источников недоступна (см. замечания выше): это не означает, что уязвимостей нет." : "Ни KSC, ни внешние базы для установленного ПО этого компьютера уязвимостей не нашли."}</Empty></td></tr>}
         </tbody></table></div>
@@ -49,7 +49,7 @@ export function HostVulnsTable({ data, hostId, onMore }: { data: HostVulnsAll; h
   );
 }
 
-function GroupRow({ g, hostId, external }: { g: HostVulnGroup; hostId: number; external: boolean }) {
+function GroupRow({ g, hostId, sourceId, external }: { g: HostVulnGroup; hostId: number; sourceId?: string; external: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -63,16 +63,16 @@ function GroupRow({ g, hostId, external }: { g: HostVulnGroup; hostId: number; e
         <td className="hide-sm">{g.detected_by.includes("ksc") && <span className="chip tiny">KSC</span>}{g.detected_by.includes("external") && <span className="chip tiny">внешние базы</span>}
           <span className="sub small">{g.confirmed_ksc ? `${num(g.confirmed_ksc)} подтв. KSC` : ""}{g.confirmed_ksc && g.external_only ? ", " : ""}{g.external_only ? `${num(g.external_only)} по базам` : ""}</span></td>
       </tr>
-      {open && <tr className="grp-detail"><td colSpan={7}><GroupItems g={g} hostId={hostId} external={external} /></td></tr>}
+      {open && <tr className="grp-detail"><td colSpan={7}><GroupItems g={g} hostId={hostId} sourceId={sourceId} external={external} /></td></tr>}
     </>
   );
 }
 
 /** Полный список уязвимостей одного продукта: подгружается при раскрытии, страницами по 25. */
-function GroupItems({ g, hostId, external }: { g: HostVulnGroup; hostId: number; external: boolean }) {
+function GroupItems({ g, hostId, sourceId, external }: { g: HostVulnGroup; hostId: number; sourceId?: string; external: boolean }) {
   const [items, setItems] = useState<HostVulnRow[]>([]); const [total, setTotal] = useState<number | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
-  const load = (offset: number) => { setBusy(true); api.hosts.vulnItems(hostId, g.product === "—" ? "" : g.product, g.version, offset, external).then((r) => { setItems((cur) => (offset ? [...cur, ...r.items] : r.items)); setTotal(r.total); setErr(""); }).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
-  useEffect(() => { load(0); }, [g.gid, hostId, external]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const load = (offset: number) => { setBusy(true); api.hosts.vulnItems(hostId, g.product === "—" ? "" : g.product, g.version, offset, external, sourceId).then((r) => { setItems((cur) => (offset ? [...cur, ...r.items] : r.items)); setTotal(r.total); setErr(""); }).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
+  useEffect(() => { load(0); }, [g.gid, hostId, sourceId, external]);  // eslint-disable-line react-hooks/exhaustive-deps
   if (err) return <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>;
   if (total === null) return <p className="muted small"><span className="spin sm" /> Загрузка списка…</p>;
   return (

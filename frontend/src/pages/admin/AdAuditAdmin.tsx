@@ -28,7 +28,7 @@ export default function AdAuditAdmin() {
     <div className="form-stack">
       <div className="card">
         <div className="card-head"><h2>Подключение и расписание</h2><div className="spacer" /><Link className="btn mini" to="/adaudit">Открыть раздел</Link></div>
-        <p className="muted small">Раздел использует подключение LDAPS из «Администрирование → LDAPS» и его сервисную учётную запись — только чтение, отдельный пароль не нужен. Учётные записи AD раздел не изменяет.</p>
+        <p className="muted small">Для аудита выберите уже настроенное <Link to="/admin?tab=sources&kind=ldap">подключение LDAPS</Link>. Раздел читает каталог с правами сервисной учётной записи этого подключения.</p>
         <div className="cols">
           <label>Подключение LDAPS<select value={s.connection} onChange={(e) => set("connection", e.target.value)}><option value="">Первое включённое</option>{conns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
           <label>Дополнительный фильтр пользователей<input className="mono" value={s.ldap_filter} onChange={(e) => set("ldap_filter", e.target.value)} placeholder="(!(OU=Archive))" maxLength={500} spellCheck={false} /><span className="help">LDAP-фильтр к фильтру пользователей подключения; пусто — все</span></label>

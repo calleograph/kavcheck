@@ -55,7 +55,7 @@ export default function HierarchyAdmin() {
 
       <div className="card">
         <h2>Источник адресной книги</h2>
-        <p className="muted small">Раздел читает поля «Руководитель», «Должность», «Подразделение» из Active Directory, где хранится адресная книга Exchange, — через <b>уже настроенное подключение LDAPS</b> (<Link to="/admin?tab=ldap">Администрирование → LDAPS</Link>): тот же сервер, сервисная учётная запись только для чтения и доверенные сертификаты. Отдельные логин и пароль здесь не вводятся и не хранятся.
+        <p className="muted small">Раздел читает поля «Руководитель», «Должность», «Подразделение» из Active Directory, где хранится адресная книга Exchange, — через <b>уже настроенное подключение LDAPS</b> (<Link to="/admin?tab=sources&kind=ldap">Администрирование → Источники данных → Каталог LDAPS</Link>): тот же сервер, сервисная учётная запись только для чтения и доверенные сертификаты. Отдельные логин и пароль здесь не вводятся и не хранятся.
           Подключение к почте по SMTP для этого не подходит: протоколы IMAP, POP3 и SMTP поле «Руководитель» не отдают.</p>
         <div className="seg-line" role="radiogroup" aria-label="Источник">
           <label className="check"><input type="radio" name="hsrc" checked={sourceLdap} onChange={() => set("source", "ldap")} /><span className="check-body">Каталог (LDAPS)<span className="help">Автоматический сбор по расписанию и по кнопке</span></span></label>

@@ -19,6 +19,8 @@ export function RoleGuide() {
   );
 }
 
-export const RoleSelect = ({ value, onChange, disabled }: { value: string; onChange: (v: "viewer" | "analyst" | "security" | "admin") => void; disabled?: boolean }) => (
-  <select value={value} onChange={(e) => onChange(e.target.value as "viewer")} disabled={disabled}>{ROLE_OPTIONS.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select>
+export const RoleSelect = ({ value, onChange, disabled, allowAdmin = true }: { value: string; onChange: (v: typeof ROLE_OPTIONS[number]["id"]) => void; disabled?: boolean; allowAdmin?: boolean }) => (
+  <select value={value} onChange={(e) => onChange(e.target.value as typeof ROLE_OPTIONS[number]["id"])} disabled={disabled}>
+    {ROLE_OPTIONS.filter((r) => allowAdmin || r.id !== "admin").map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+  </select>
 );

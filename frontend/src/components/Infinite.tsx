@@ -28,6 +28,7 @@ export interface Infinite<T> {
 export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset: number, limit: number) => Promise<Chunk<T>>, pageSize = 100,
   { retainExtraOnAppend = false, snapshotKey }: { retainExtraOnAppend?: boolean; snapshotKey?: string } = {}): Infinite<T> {
   const depsKey = JSON.stringify(deps);
+  const requestKey = JSON.stringify([key, depsKey]);
   const saved = memory.get(key);
   const hit = saved && saved.deps === depsKey ? saved : null;
   const [items, setItems] = useState<T[]>(() => (hit?.items as T[]) ?? []);
@@ -39,6 +40,9 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   const [initial, setInitial] = useState(!hit);
   const restoreY = useRef<number | null>(hit ? hit.scrollY : null);
   const req = useRef(0);
+  const currentKey = useRef(requestKey);
+  currentKey.current = requestKey;
+  const dataKey = useRef(hit ? requestKey : null);
   const state = useRef({ items, total, loading });
   state.current = { items, total, loading };
   const fetcher = useRef(fetchPage);
@@ -53,7 +57,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
     inflight.current = reset ? null : offset;
     setLoading(true); setError(""); if (reset) setRefreshing(true);
     fetcher.current(offset, pageSize).then((r) => {
-      if (id !== req.current) return;
+      if (id !== req.current || currentKey.current !== requestKey) return;
       const { items: got, total: t, ...rest } = r;
       if (!reset && snapshotKey && rest[snapshotKey] !== extraRef.current?.[snapshotKey]) {
         load(0, true);
@@ -67,20 +71,25 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
       // пустая порция при «всего» больше загруженного (число устарело) — список закончен: не грузить бесконечно
       setTotal(!reset && !got.length ? offset : t);
       setExtra((old) => reset || !retainExtraOnAppend ? rest : { ...old, ...rest });
+      dataKey.current = requestKey;
       setInitial(false);
-    }).catch((e) => { if (id === req.current) { setError((e as ApiError).message); setInitial(false); } })
-      .finally(() => { if (id === req.current) { setLoading(false); setRefreshing(false); inflight.current = null; } });
-  }, [pageSize, retainExtraOnAppend, snapshotKey]);
+    }).catch((e) => { if (id === req.current && currentKey.current === requestKey) { setError((e as ApiError).message); setInitial(false); } })
+      .finally(() => { if (id === req.current && currentKey.current === requestKey) { setLoading(false); setRefreshing(false); inflight.current = null; } });
+  }, [pageSize, retainExtraOnAppend, snapshotKey, requestKey]);
 
   // для каких фильтров строки уже есть: при возврате к списку — из памяти; повторный вызов эффекта (StrictMode) не перезагружает
-  const loadedFor = useRef<string | null>(hit ? depsKey : null);
+  const loadedFor = useRef<string | null>(hit ? requestKey : null);
   useEffect(() => {
-    if (loadedFor.current === depsKey) return;
-    loadedFor.current = depsKey;
+    if (loadedFor.current === requestKey) return;
+    loadedFor.current = requestKey;
     restoreY.current = null;
+    dataKey.current = null;
+    setItems([]);
+    setTotal(0);
+    setExtra(null);
     setInitial(true);
     load(0, true);
-  }, [depsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [requestKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // место прокрутки — по событиям прокрутки: к моменту ухода со страницы браузер уже укоротил документ под новую страницу
   const lastY = useRef(window.scrollY);
@@ -92,15 +101,19 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
     return () => window.removeEventListener("scroll", on);
   }, []);
   useEffect(() => () => {                                               // уходим со страницы: запоминаем строки и место прокрутки
-    memory.set(key, { deps: depsKey, items: state.current.items, total: state.current.total, extra: extraRef.current, scrollY: lastY.current });
-  }, [key, depsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (dataKey.current === requestKey)
+      memory.set(key, { deps: depsKey, items: state.current.items, total: state.current.total, extra: extraRef.current, scrollY: lastY.current });
+  }, [key, depsKey, requestKey]);
 
   const loadMore = useCallback(() => {
     const s = state.current;
-    if (!s.loading && s.items.length < s.total) load(s.items.length, false);
-  }, [load]);
+    if (dataKey.current === requestKey && !s.loading && s.items.length < s.total) load(s.items.length, false);
+  }, [load, requestKey]);
   const reload = useCallback(() => { restoreY.current = null; load(0, true); }, [load]);
-  return { items, total, extra, loading, refreshing, error, done: !initial && items.length >= total, initial, loadMore, reload, key, restoreY: restoreY.current };
+  const switching = loadedFor.current !== requestKey;
+  return { items: switching ? [] : items, total: switching ? 0 : total, extra: switching ? null : extra,
+    loading: switching || loading, refreshing, error: switching ? "" : error, done: !switching && !initial && items.length >= total,
+    initial: switching || initial, loadMore, reload, key, restoreY: switching ? null : restoreY.current };
 }
 
 /** Строки таблицы с виртуализацией: в DOM только видимые строки; при подходе к концу — следующая порция.

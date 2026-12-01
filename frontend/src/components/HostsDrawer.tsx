@@ -35,6 +35,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
   useEffect(() => { const t = window.setTimeout(() => setApplied(q.trim()), 300); return () => window.clearTimeout(t); }, [q]);
   const query = { q: applied, sort, desc };
   const list = useInfinite<DrawerHost>(listKey, [...deps, applied, sort, desc], (offset, limit) => fetchPage(offset, limit, query), 100);
+  const sourceErrors = list.extra?.sourceErrors as string[] | undefined;
   useEffect(() => { scroll.current?.focus(); }, []);
   const vers = (h: DrawerHost) => (h.versions ?? (h.app_name ? [{ app_name: h.app_name, app_version: h.app_version ?? "" }] : []));
   const withVersions = showVersions ?? list.items.some((h) => vers(h).length > 0);
@@ -52,6 +53,8 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
           title={report.title ?? "Сформировать отчёт по устройствам этого списка"} />}
       </div>
       {list.error && list.initial && <div className="alert error" role="alert"><div className="alert-body">{list.error}</div></div>}
+      {!!sourceErrors?.length && <div className="alert warn" role="status"><div className="alert-body">Данные получены не из всех источников.
+        <ul>{sourceErrors.map((reason) => <li key={reason}>{reason}</li>)}</ul></div></div>}
       {list.initial ? <SkelRows rows={8} cols={5} /> : !list.items.length ? <Empty icon="monitor" title="Устройств нет">{applied ? "По этому запросу в списке ничего не найдено." : "По этим условиям устройств не найдено."}</Empty> : (
         <table className="table compact virt">
           <thead><tr>{th("name", "Компьютер")}{hasState && <th>Состояние</th>}{withVersions && <th>Установленная версия</th>}{th("os", "ОС", "hide-sm")}{th("group", multiSource ? "Группа и зоны" : "Группа KSC", "hide-sm")}
