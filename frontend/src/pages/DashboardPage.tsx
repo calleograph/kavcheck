@@ -28,7 +28,7 @@ function KpiRow({ r, onOpen, big, loading }: { r: Row; onOpen: (m: OvMetric, lab
       <span className={`kpi-v ${r.tone ? `t-${r.tone}` : ""} ${r.value === 0 && r.tone ? "zero" : ""}`}>{val === null ? (loading ? <span className="skel skel-v" /> : NO_DATA) : val}</span>
     </>
   );
-  if (r.metric && r.value) return <li><button type="button" className={`kpi ${big ? "kpi-big" : ""}`} onClick={() => onOpen(r.metric!, r.label)} aria-label={`${r.label}: ${val}. Показать устройства`}>{body}</button></li>;
+  if (r.metric && (r.value || (r.metric === "kes_patch" && !loading))) return <li><button type="button" className={`kpi ${big ? "kpi-big" : ""}`} onClick={() => onOpen(r.metric!, r.label)} aria-label={`${r.label}: ${val ?? "Нет данных"}. Показать устройства`} aria-description={r.hint}>{body}</button></li>;
   if (r.to && r.value !== null) return <li><Link className={`kpi ${big ? "kpi-big" : ""}`} to={r.to}>{body}</Link></li>;
   return <li><div className={`kpi static ${big ? "kpi-big" : ""}`}>{body}</div></li>;
 }
@@ -45,6 +45,19 @@ function KpiCard({ title, sub, rows, onOpen, children, big, loading }: { title: 
 
 const STATE_RU: Record<OvLicenseGroup["state"], string> = { active: "действует", expiring: "скоро истекает", expired: "истекла", unknown: "срок не указан", perpetual: "бессрочная" };
 
+function KesPatchHelp() {
+  return <details className="ov-method">
+    <summary className="row"><Icon name="info" size={14} />Проверка конфликта KES</summary>
+    <div className="ov-method-body">
+      <p>Показатель учитывает события KSC за выбранный период. В группе Defender показываются события несовместимости, в которых назван этот продукт. Проверьте результат последней установки на устройстве и список приложений в журнале KES.</p>
+      <p>Проверьте режим Defender в PowerShell <code>Get-MpComputerStatus | Select-Object AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled</code>.</p>
+      <p><b>Windows 10 и 11.</b> Проверьте регистрацию KES в «Безопасности Windows» и режим Defender. Параметр <code>DisableAntiSpyware</code> устарел для современных систем. <a href="https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/security-malware-windows-defender-disableantispyware" target="_blank" rel="noopener noreferrer">Документация Microsoft</a></p>
+      <p><b>Windows Server.</b> Для серверов под управлением Defender for Endpoint проверьте возможность пассивного режима. Если конфликт подтверждён, KES работает и удаление согласовано, на Windows Server 2019 и новее доступна команда <code>Uninstall-WindowsFeature -Name Windows-Defender</code>. После удаления требуется перезагрузка.</p>
+      <p><a href="https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility" target="_blank" rel="noopener noreferrer">Совместимость антивирусов по документации Microsoft</a></p>
+    </div>
+  </details>;
+}
+
 export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClose, onReport }: {
   ctx: Ctx; days: number; metric: OvMetric; title: string; canReport: boolean; onClose: () => void; onReport?: (q: PanelQuery) => void;
 }) {
@@ -60,7 +73,11 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
       fetchPage={async (offset, limit, q) => {
         const r = await api.overviewHosts(metric, days, offset, limit, q.q, q.sort, q.desc, scope);
         return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: ctx.all ? h.source_id : undefined,
-          days_since_connection: h.days_since_connection ?? undefined })), total: r.total,
+          days_since_connection: h.days_since_connection ?? undefined,
+          hostNote: h.patch_issue && <span className="sub" title={h.patch_issue.evidence}>
+            {h.patch_issue.classification === "confirmed" ? "Конфликт с Defender" : "Причина требует проверки"}
+            {h.patch_issue.at && <span className="sub">Событие {fmt(h.patch_issue.at)}</span>}
+          </span> })), total: r.total,
           sourceErrors: r.errors?.map(({ name, error }) => error ? `${name} — ${error}` : name) } as Chunk<DrawerHost>;
       }}
       report={canReport ? { onClick: onReport ?? setReport } : null} onClose={onClose} />
@@ -105,6 +122,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const sec = d?.security;
   const lic = d?.licenses.totals;
   const eol = sec?.eol;
+  const kesPatch = sec?.kes_patch;
 
   const infra: Row[] = useMemo(() => [
     { key: "active", label: `Активные за ${days} сут`, value: t ? t.active : null, metric: "active", hint: "Агент выходил на связь с KSC" },
@@ -125,6 +143,10 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
     { key: "stale", label: "Давно нет сведений", value: t ? t.stale_info : null, metric: "stale_info", tone: "warn" },
   ];
   const secRows: Row[] = [
+    { key: "kes-patch", label: "Ошибки обновления KES", metric: "kes_patch",
+      value: kesPatch ? kesPatch.confirmed + kesPatch.possible : null,
+      hint: kesPatch ? `Defender ${num(kesPatch.confirmed)} · Без уточнения ${num(kesPatch.possible)}` : undefined,
+      tone: "warn" },
     { key: "vulns", label: "Критические уязвимости", value: sec?.vulns ?? null, to: "/vulnerabilities", tone: sec?.vulns ? "bad" : undefined, hint: "найдены KSC" },
     { key: "vhosts", label: "Устройства с критическими", value: sec?.hosts_crit ?? null, metric: "crit_vuln", tone: sec?.hosts_crit ? "bad" : undefined, hint: sec?.ext_crit_hosts ? `+${num(sec.ext_crit_hosts)} по внешним базам` : undefined },
     { key: "eolos", label: "Устаревшие ОС (EOL)", value: eol && !eol.excluded && eol.os_devices !== undefined ? eol.os_devices : null, metric: "eol_os", tone: eol?.os_devices ? "bad" : undefined, hint: eol?.os_items ? `версий ОС: ${num(eol.os_items)}` : undefined },
@@ -199,6 +221,8 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
             </>)}
         </section>
         <KpiCard title="Безопасность" rows={secRows} onOpen={open} loading={!d}>
+          {kesPatch?.incomplete && <p className="ov-note" role="status">Данные об ошибках обновления получены не из всех источников.</p>}
+          <KesPatchHelp />
           {sec && sec.vulns === null && <p className="ov-note">Данные об уязвимостях появятся после первого расчёта зон (ночью или в «Зонах ответственности»).</p>}
           {eol?.excluded && <p className="ov-note">EOL исключён из аналитики в настройках.</p>}
         </KpiCard>

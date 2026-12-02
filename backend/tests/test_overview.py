@@ -1,4 +1,6 @@
 """Главная: методика активности (7/30/60/90 сут), серверы и станции, защита, лицензии без двойного счёта, чтение лицензий KSC по найденным столбцам, API и боковая панель."""
+import csv
+import io
 import uuid
 
 import pytest
@@ -343,6 +345,80 @@ async def test_overview_report_matches_page_and_respects_detail(client, app, mon
     assert (await client.post("/api/v1/quick/preview", json={**body, "params": {"days": 30, "metric": "zzz"}})).status_code == 422
     job = await client.post("/api/v1/reports", json={**body, "title": ""})
     assert job.status_code == 201 and job.json()["kind"] == "quick_overview"
+
+
+async def test_kes_patch_counter_drawer_and_report_use_same_history(client, app, monkeypatch):
+    from openpyxl import load_workbook
+
+    from app.models import AppSetting, KesPatchEvent, ReportJob, utcnow
+    from app.overview.kes_patch import state_key
+    from app.reports.runner import Runner
+
+    (sid,) = await _setup(client, app, monkeypatch)
+    source_id, now = uuid.UUID(sid), utcnow()
+    request = {"kind": "quick_overview", "params": {"days": 7, "metric": "kes_patch"}}
+    unavailable = await client.post("/api/v1/quick/preview", json=request)
+    assert unavailable.status_code == 200 and unavailable.json()["doc"]["metrics"][0]["value"] == "нет данных"
+    async with app.state.session_maker() as db:
+        db.add(AppSetting(group=state_key(source_id), value={"ready_at": now.isoformat(), "error": ""}, updated_at=now))
+        for i in range(1, 25):
+            db.add(KesPatchEvent(source_id=source_id, at=now - timedelta(days=1), event_id=i, host_id=i,
+                                 confirmed=i == 1, name=f"fixture-{i:02}", os="Windows Server 2022", group_name="Тестовая группа"))
+        db.add(KesPatchEvent(source_id=source_id, at=now - timedelta(hours=4), event_id=25, host_id=1,
+                             confirmed=False, name="fixture-01", os="Windows Server 2022", group_name="Тестовая группа"))
+        db.add(KesPatchEvent(source_id=source_id, at=now - timedelta(days=1), event_id=26, host_id=26,
+                             confirmed=False, name="other-26", os="Windows Server 2022", group_name="Тестовая группа"))
+        db.add(KesPatchEvent(source_id=source_id, at=now - timedelta(days=10), event_id=27, host_id=27,
+                             confirmed=True, name="fixture-27", os="Windows Server 2022", group_name="Тестовая группа"))
+        await db.commit()
+    home = (await client.get("/api/v1/overview", params={"days": 7})).json()
+    assert home["security"]["kes_patch"] == {"confirmed": 1, "possible": 24, "incomplete": False}
+    overview_report = await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "params": {"days": 7}})
+    assert overview_report.status_code == 200
+    counts = {m["key"]: m["value"] for m in overview_report.json()["doc"]["metrics"] if m["key"].startswith("kes_patch")}
+    assert counts == {"kes_patch": 25, "kes_patch_confirmed": 1, "kes_patch_possible": 24}
+    params = {"days": 7, "metric": "kes_patch", "q": "fixture"}
+    page = (await client.get("/api/v1/overview/hosts", params={**params, "limit": 1})).json()
+    assert page["total"] == 24 and page["items"][0]["patch_issue"]["classification"] == "confirmed"
+    response = await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "params": params})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["total"] == 24 and len(report["items"]) == 20
+    assert report["items"][0]["classification"] == "Defender указан в событии"
+    filtered = await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "params": {**params, "q": "fixture-02"}})
+    assert filtered.status_code == 200 and filtered.json()["total"] == 1
+    assert filtered.json()["items"][0]["classification"] == "Несовместимость ПО"
+    empty = await client.post("/api/v1/quick/preview", json={**request, "params": {**params, "q": "missing-device"}})
+    assert empty.status_code == 200 and empty.json()["doc"]["metrics"][0]["value"] == 0
+    created = await client.post("/api/v1/reports", json={
+        "kind": "quick_overview", "source_ids": [sid], "params": {**params, "sort": "name", "desc": True},
+    })
+    assert created.status_code == 201, created.text
+    report_id = uuid.UUID(created.json()["id"])
+    runner = Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal)
+    async with app.state.session_maker() as db:
+        await runner.run_job(await db.get(ReportJob, report_id))
+
+    path = f"/api/v1/reports/{report_id}"
+    result = (await client.get(path)).json()
+    assert result["status"] == "done" and result["rows"] == report["total"], result
+    names = [f"fixture-{i:02}" for i in range(24, 0, -1)]
+    causes = ["Несовместимость ПО"] * 23 + ["Defender указан в событии"]
+    csv_response = await client.get(f"{path}/download/csv")
+    assert csv_response.status_code == 200, csv_response.text
+    csv_rows = list(csv.DictReader(io.StringIO(csv_response.content.decode("utf-8-sig")), delimiter=";"))
+    assert [row["Компьютер"] for row in csv_rows] == names
+    assert [row["Причина по данным KSC"] for row in csv_rows] == causes
+
+    xlsx_response = await client.get(f"{path}/download/xlsx")
+    assert xlsx_response.status_code == 200
+    book = load_workbook(io.BytesIO(xlsx_response.content), read_only=True)
+    try:
+        extracted = [row for sheet in book for row in sheet.values if len(row) >= 6 and row[1] in names]
+        assert [row[1] for row in extracted] == names
+        assert [row[5] for row in extracted] == causes
+    finally:
+        book.close()
 
 
 async def test_security_block_and_db_backed_panel(client, app, monkeypatch):

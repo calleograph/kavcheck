@@ -9,7 +9,7 @@ from ..eol.os_labels import attach_os_labels
 from ..ksc.driver import KscError, SourceClient
 from ..models import KscSource
 from ..services.sources import deduplicate_sources
-from ..overview import calc as C
+from ..overview import calc as C, kes_patch
 from ..overview.service import DB_METRICS, _db_hosts, licenses_block
 from .quick import Ctx, col, metric
 
@@ -24,6 +24,8 @@ PERIOD_COLS = [col("days", "Период, сут", "num"), col("connected", "П�
 LIC_COLS = [col("product", "Продукт"), col("kind", "Тип"), col("limit", "Лимит", "num"), col("used", "Использовано", "num"), col("free", "Свободно", "num"), col("expires", "Срок действия (UTC)", "date"),
             col("state_ru", "Состояние"), col("scope", "Принадлежность"), col("sources", "Источники"), col("basis", "Данные")]
 STATE_RU = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "unknown": "срок не указан", "perpetual": "бессрочная"}
+PATCH_COLS = [*HOST_COLS[:4], col("group", "Группа администрирования"),
+              col("classification", "Причина по данным KSC"), col("evidence", "Основание"), col("at", "Событие (UTC)", "date")]
 
 
 def _lic_rows(groups: list[dict]) -> list[dict]:
@@ -36,19 +38,24 @@ def _lic_rows(groups: list[dict]) -> list[dict]:
 
 
 async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict:
-    if ctx.sm is None or ctx.records_for is None:
+    only = p.get("metric") or ""
+    if ctx.sm is None or (ctx.records_for is None and only != "kes_patch"):
         raise KscError("params", "Сводка недоступна: нет доступа к данным источников")
     days = int(p.get("days") or 30)
-    only = p.get("metric") or ""
     query = p.get("q") or ""
     full = p.get("detail") != "summary"
     overflow = f"Устройств больше предела отчёта ({ctx.max_rows}): уточните поиск или повысьте предел в «Администрирование → Общие настройки»"
     if only and only not in C.METRICS and only not in DB_METRICS:
         raise KscError("params", "Неизвестный показатель главной")
     async with ctx.sm() as db:
+        if only == "kes_patch" and db.bind.dialect.name == "postgresql":
+            await db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         srcs = list((await db.execute(select(KscSource).where(KscSource.id.in_(list(ctx.source_ids or [ctx.source_id])), KscSource.is_active.is_(True)).order_by(KscSource.position, KscSource.name))).scalars())
         scope, skipped = deduplicate_sources(srcs)
+        if only == "kes_patch":
+            return await _patch_report(db, scope, days, query, p, ctx, overflow)
         lic = await licenses_block(db, scope)
+        patch_summary = await kes_patch.summary(db, [s.id for s in scope], days) if not only else None
     tot = {k: 0 for k in C.METRICS}
     rows, hosts, errors = [], [], []
     list_n = 0
@@ -112,6 +119,15 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                metric("lic_free", "Лицензий свободно", lt["free"] if lt["free"] is not None else "нет данных", "считается, только если использование известно по всем действующим"),
                metric("lic_unknown", "Лицензий со сроком «не указан»", lt["unknown_limit"] if lt["unknown_limit"] is not None else lt["unknown"], "лимит; в лимит действующих не входит", "warn" if lt["unknown"] else ""),
                metric("lic_expired", "Истёкших лицензий", lt["expired"], "остаются в списке, в лимит действующих не входят", "warn" if lt["expired"] else "ok")]
+    if not only and patch_summary is None:
+        metrics.append(metric("kes_patch", DB_METRICS["kes_patch"], "нет данных"))
+    elif patch_summary is not None:
+        metrics.extend([
+            metric("kes_patch", DB_METRICS["kes_patch"], patch_summary["confirmed"] + patch_summary["possible"],
+                   f"устройства с событиями за {days} сут"),
+            metric("kes_patch_confirmed", "Defender указан в событии", patch_summary["confirmed"]),
+            metric("kes_patch_possible", "Несовместимость ПО", patch_summary["possible"]),
+        ])
     cond = [{"label": "Источники", "text": ", ".join(s.name for s in scope) or "—"}, {"label": "Период активности", "text": f"{days} сут (Агент подключался к KSC)"}]
     if only:
         cond.append({"label": "Показатель", "text": (C.METRICS.get(only) or (DB_METRICS[only],))[0]})
@@ -121,6 +137,8 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
              "Linux в KSC приходит как «Linux» без редакции, поэтому такие компьютеры показаны отдельно («тип не определён»), а не причислены к серверам или станциям."]
     notes += [f"Источник «{n}» — повторное подключение «{o}», в итоги не входит." for n, o in [(s.name, skipped[str(s.id)]) for s in srcs if str(s.id) in skipped]]
     notes += [f"Нет данных по источнику — {e}" for e in errors]
+    if patch_summary and patch_summary["incomplete"]:
+        notes.append("Данные об ошибках обновления KES получены не из всех источников.")
     if lt["limit"] is None:
         notes.append("Сведений о лицензиях нет: KSC их не передал или они не прочитаны; администратор может внести их вручную («Администрирование → Лицензии»).")
     return {"title": "Сводка инфраструктуры", "subtitle": f"Активные компьютеры за {days} сут, защита и лицензии", "conditions": cond, "metrics": metrics, "severity": None, "notes": notes,
@@ -129,3 +147,42 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                        {"id": "sources", "title": "Источники данных", "columns": SRC_COLS, "rows": rows, "note": "Одна строка — источник KSC."},
                        {"id": "periods", "title": "Активность по периодам", "columns": PERIOD_COLS, "rows": list(periods.values()), "note": "Периоды вложены: подключавшиеся за 7 сут входят в 30 и т. д."},
                        {"id": "licenses", "title": "Лицензии Kaspersky", "columns": LIC_COLS, "rows": _lic_rows(lic["groups"]), "note": "Общий пул считается один раз: лимит общий, использование — сумма по серверам."}]}
+
+
+async def _patch_report(db, scope, days, query, p, ctx, overflow):
+    full = p.get("detail") != "summary"
+    chunk = 20 if ctx.light else 500
+    sort = p.get("sort") or "name"
+    if sort not in ("name", "ip", "os", "group", "last_connected"):
+        sort = "name"
+    load = kes_patch.page
+    view = await load(db, scope, days, query, sort, bool(p.get("desc")), 0, chunk)
+    total = view["total"]
+    if full and not ctx.light and total > ctx.max_rows:
+        raise KscError("too_many_rows", overflow)
+    items = list(view["items"]) if full else []
+    if full and not ctx.light:
+        for offset in range(chunk, total, chunk):
+            if ctx.cancelled():
+                raise KscError("cancelled", "Отчёт отменён")
+            items.extend((await load(db, scope, days, query, sort, bool(p.get("desc")), offset, chunk))["items"])
+    rows = []
+    for h in items:
+        issue = h["patch_issue"]
+        rows.append({**{key: h[key] for key in ("source", "source_id", "host_id", "name", "ip", "os", "group")},
+                     "classification": "Defender указан в событии" if issue["classification"] == "confirmed" else "Несовместимость ПО",
+                     "at": issue["at"], "evidence": issue["evidence"]})
+    notes = ["Список основан на событиях KSC за выбранный период. Событие может относиться к уже устранённой ошибке.",
+             "Причина «Defender» показана, когда он прямо назван в событии несовместимости."]
+    notes += [f"{s['name']}: {s['error']}" for s in view["errors"]]
+    title = DB_METRICS["kes_patch"]
+    filters = [{"label": "Источники", "text": ", ".join(s.name for s in scope) or "—"},
+               {"label": "Период событий", "text": f"{days} сут"}]
+    if query:
+        filters.append({"label": "Поиск по компьютеру", "text": query})
+    value: int | str = total
+    if not total and view["errors"] and await kes_patch.summary(db, [s.id for s in scope], days) is None:
+        value = "нет данных"
+    return {"title": title, "conditions": filters, "metrics": [metric("hosts", "Устройства с событиями", value)],
+            "notes": notes, "selection_total": total,
+            "tables": [{"id": "hosts", "title": title, "columns": PATCH_COLS, "rows": rows, "note": "Одна строка на компьютер в источнике KSC."}]}

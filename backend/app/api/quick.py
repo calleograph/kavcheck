@@ -378,12 +378,19 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             recs, at = await protection_base(request, db, s, refresh=body.refresh, options=options)
             return recs, datetime.fromtimestamp(at, timezone.utc)
 
-        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids, records_for=records_for)
+        patch = params["metric"] == "kes_patch"
+        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id,
+                        source_ids=ids, records_for=records_for, light=patch)
         try:
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
         except KscError as exc:
             raise _ksc(exc) from None
-        return _answer(doc, ctx.now)
+        total = doc.pop("selection_total", None)
+        out = _answer(doc, ctx.now)
+        if total is not None:
+            out.update(total=total, preview_rows=len(out["items"]))
+            out["doc"]["tables"][0]["n"] = total
+        return out
     miss = unsupported(src, FEATURE[body.kind])
     if miss:
         return {"unsupported": miss, "doc": None, "items": [], "total": 0}

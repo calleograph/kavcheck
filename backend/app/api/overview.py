@@ -23,6 +23,7 @@ from ..ksc.driver import KscError
 from ..models import EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, OverviewDaily, ZcDetection, ZcHost, ZcSource, utcnow
 from ..services.sources import deduplicate_sources
 from ..overview import calc as C
+from ..overview import kes_patch
 from ..overview import snapshots as SN
 from ..services.audit import write_audit
 from ..overview.service import DB_METRICS, _db_hosts, eol_security, generation_filter, licenses_block
@@ -193,6 +194,7 @@ async def overview(request: Request, days: int = Query(30, ge=1, le=365), refres
         r["license"] = lic["by_source"].get(r["id"])
     eol_cfg = await request.app.state.settings_svc.get(db, "eol")
     sec = await _security(db, [s.id for s in scope], days, eol_cfg, request.app.state.cache)
+    sec["kes_patch"] = await kes_patch.summary(db, [s.id for s in scope], days)
     key = f"a{days}" if days in C.PERIODS else "a30"
     trend = await _trend(db, [s.id for s in scope], key)
     for sid, recs, at in daily:                                # сегодняшний срез — после чтения динамики; по тем же записям защиты повторно не считается

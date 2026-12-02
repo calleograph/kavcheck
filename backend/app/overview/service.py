@@ -10,8 +10,10 @@ from ..ksc.hosts import ip_str
 from ..models import EolFinding, EolHost, EolOsLabel, EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, ZcHost, ZcSource, utcnow
 from ..search import local_like
 from ..services.sources import deduplicate_sources
+from . import kes_patch
 
-DB_METRICS = {"crit_vuln": "Устройства с критическими уязвимостями", "eol_os": "Устройства с ОС, поддержка которой закончилась", "eol_apps": "Устройства с программами без поддержки"}
+DB_METRICS = {"crit_vuln": "Устройства с критическими уязвимостями", "eol_os": "Устройства с ОС, поддержка которой закончилась", "eol_apps": "Устройства с программами без поддержки",
+              "kes_patch": "Ошибки установки обновлений Kaspersky"}
 
 
 async def licenses_block(db: AsyncSession, srcs: list[KscSource]) -> dict:
@@ -70,6 +72,8 @@ async def eol_security(db, gens, days):
 
 async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: int, q: str, sort: str, desc: bool, offset: int, limit: int, *, known_total: int | None = None) -> dict:
     scope, _ = deduplicate_sources(srcs)
+    if metric == "kes_patch":
+        return {**await kes_patch.page(db, scope, days, q, sort, desc, offset, limit), "title": DB_METRICS[metric]}
     names = {s.id: s.name for s in scope}
     gens = {sid: int(g) for sid, g in (await db.execute(select(ZcSource.source_id, ZcSource.gen).where(ZcSource.source_id.in_(list(names)), ZcSource.gen > 0))).all()}
     if metric != "crit_vuln":

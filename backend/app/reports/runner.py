@@ -233,6 +233,7 @@ class Runner:
             hw = await self._svc.get(db, "hardware")
             hier = await self._svc.get(db, "hier") if job.kind in ("quick_hier", "quick_ad") else None
         prepared_hosts = job.kind == "quick_hosts" and (job.params or {}).get("prepared")
+        prepared_patch = job.kind == "quick_overview" and (job.params or {}).get("metric") == "kes_patch"
         if src is None and job.kind not in quick.NO_KSC and not prepared_hosts:                    # результаты Pentest, BI и администрирования не принадлежат источнику KSC
             await self._set(job.id, status="failed", finished_at=utcnow(), error="Источник удалён")
             return
@@ -240,7 +241,7 @@ class Runner:
             src = KscSource(id=uuid.uuid4(), name=quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
             client = None
         else:
-            client = None if job.kind == "quick_detections" or prepared_hosts else self.sources.client(src)
+            client = None if job.kind == "quick_detections" or prepared_hosts or prepared_patch else self.sources.client(src)
         flag = {"cancel": False}
         loop = asyncio.get_running_loop()
 
@@ -282,7 +283,7 @@ class Runner:
         if job.kind == "quick_sessions":
             ctx.settings = self._svc
             ctx.client_for = self.sources.client
-        if job.kind == "quick_overview":
+        if job.kind == "quick_overview" and not prepared_patch:
             async def records_for(s: KscSource):                                    # у каждого источника своё чтение; ошибка источника попадает в отчёт отдельной строкой
                 from ..ksc import hosts as H  # noqa: PLC0415
                 from ..ksc import protection as P  # noqa: PLC0415

@@ -2305,3 +2305,19 @@ class Detection(Base):
     data: Mapped[dict] = mapped_column(JSONType)
     __table_args__ = (Index("ix_detections_period", "source_id", "found_at"),
                       Index("ix_detections_host_period", "host_id", "source_id", "found_at"))
+
+
+class KesPatchEvent(Base):
+    """Распознанная ошибка совместимости при установке патча KES для Windows."""
+    __tablename__ = "kes_patch_events"
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, primary_key=True)
+    event_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    ip_num: Mapped[int | None] = mapped_column(BigInteger)
+    os: Mapped[str] = mapped_column(String(200), nullable=False)
+    group_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    last_connected: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    online: Mapped[bool | None] = mapped_column(Boolean)

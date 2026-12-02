@@ -265,6 +265,9 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const credits = doc?.notes.map(geoCreditProvider).filter(Boolean) ?? [];
   const previewRows = data?.items.slice(0, PREVIEW_SHOWN) ?? [];
   const hosts = doc?.metrics.find((m) => m.key === "hosts");
+  const kesPatch = kind === "quick_overview" && params.metric === "kes_patch";
+  const kesUnavailable = kesPatch && hosts?.value === "нет данных";
+  const canDownload = !!data && !data.unsupported && (data.total > 0 || kind === "quick_detections" || kesPatch);
   const employeeTotal = kind === "quick_employee_protection" && data ? (params.view === "diagnostics" ?
     plural(data.total, "источник", "источника", "источников") : params.view === "workplaces" ?
     plural(data.total, "связь", "связи", "связей") : params.view === "devices" ?
@@ -276,9 +279,9 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   return (
     <Modal side wide title={title} lede={lede} onClose={onClose}
       footer={canReport ? <div className="qr-actions">
-        {FORMATS.map(([k, l], i) => <button key={k} className={`btn ${i === 0 ? "primary" : ""}`} disabled={!!busy || !data || !!data.unsupported || (data.total === 0 && kind !== "quick_detections")} onClick={() => make(k)}>
+        {FORMATS.map(([k, l], i) => <button key={k} className={`btn ${i === 0 ? "primary" : ""}`} disabled={!!busy || !canDownload} onClick={() => make(k)}>
           {busy === k ? <span className="spin" /> : <Icon name="download" />}{l}</button>)}
-        <button className="btn" disabled={!!busy || !data || !!data.unsupported || (data.total === 0 && kind !== "quick_detections")} onClick={() => make("xlsx", true)} title="Excel и PDF — на адрес вашей учётной записи">
+        <button className="btn" disabled={!!busy || !canDownload} onClick={() => make("xlsx", true)} title="Excel и PDF — на адрес вашей учётной записи">
           {busy === "mail" ? <span className="spin" /> : <Icon name="mail" />}Себе на почту</button>
         {jobId && jobId.key === key && <Link className="btn ghost" to={`/reports/${jobId.id}`} onClick={onClose}>Открыть в «Отчётах»</Link>}
       </div> : <span className="muted small">Выгрузка доступна аналитику и администратору.</span>}>
@@ -299,8 +302,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
         {options.levels && <SeverityLevels value={(params.levels as string[] | undefined) ?? ["critical"]} onChange={(v) => setExtra({ ...extra, levels: v })} />}
         {doc && (<>
           <div className="qr-hero">
-            <span className="qr-big">{hosts && !employeeTotal ? num(Number(hosts.value)) : num(data!.total)}</span>
-            <span className="qr-cap">{employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
+            <span className="qr-big">{kesUnavailable ? "Нет данных" : hosts && !employeeTotal ? num(Number(hosts.value)) : num(data!.total)}</span>
+            <span className="qr-cap">{kesUnavailable ? "по выбранным источникам" : employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
               {hosts?.hint && <span className="muted small"> · {hosts.hint}</span>}</span>
           </div>
           {BUILDABLE.includes(kind) && <Builder kind={kind} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} />}
@@ -318,7 +321,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
           {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
         </>)}
-        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
+        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
         {data && data.total > 0 && (<>
           <h3 className="qr-h">Предпросмотр{data.total > previewRows.length ? `: первые ${previewRows.length} из ${num(data.total)}` : `: ${num(data.total)}`}</h3>
           <div className="table-scroll"><table className="table compact">

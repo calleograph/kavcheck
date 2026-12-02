@@ -261,6 +261,18 @@ WHERE {where} ORDER BY e.tmRiseTime DESC, e.nId DESC OFFSET %(offset)s ROWS FETC
 EVENTS_ALL = EVENTS_PAGE.replace("SELECT e.nId AS event_id", "SELECT TOP (%(cap)s) e.nId AS event_id", 1).split(" OFFSET ")[0]
 EVENTS_COUNT = "SELECT COUNT(*) AS n FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId WHERE {where}"
 
+# KES for Windows, Patch installation failed (KSC event type 00000869).
+KES_PATCH_PAGE = """SELECT TOP (%(limit)s) e.nId AS event_id, e.tmRiseTime AS at, e.nHostId AS host_id,
+  h.wstrDisplayName AS name, h.nIp AS ip_int, h.wstrOSName AS os, h.tmLastNagentConnected AS last_connected,
+  h.nStatus AS status_bits, e.wstrGroupName AS group_name, e.wstrDescription AS description,
+  e.wstrPar1 AS par1, e.wstrPar2 AS par2, e.wstrPar3 AS par3, e.wstrPar4 AS par4, e.wstrPar5 AS par5,
+  e.wstrPar6 AS par6, e.wstrPar7 AS par7, e.wstrPar8 AS par8, e.wstrPar9 AS par9
+FROM dbo.v_akpub_ev_event e JOIN dbo.v_akpub_host h ON h.nId = e.nHostId
+WHERE e.strEventType = '00000869' AND e.wstrProductNameId = N'KES'
+  AND e.tmRiseTime >= %(start)s AND e.tmRiseTime < %(end)s
+  AND (%(first)s = 1 OR e.tmRiseTime > %(cursor)s OR (e.tmRiseTime = %(cursor)s AND e.nId > %(event)s))
+ORDER BY e.tmRiseTime, e.nId"""
+
 # Объекты, необходимые функциям: по ним проверяется совместимость источника при добавлении
 FEATURE_OBJECTS = {
     "hosts": ("v_akpub_host", "v_akpub_adm_group"),

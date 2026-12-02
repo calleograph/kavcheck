@@ -91,7 +91,7 @@ export interface SessionsNow { items: SessionRow[]; total: number; more: boolean
   choices: { id: string; name: string }[] }
 export type QuickKind = "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection" | "quick_detections";
 
-export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps";
+export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps" | "kes_patch";
 export interface OvPeriod { days: number; connected: number; visible: number; av_installed: number; av_running: number; servers: number; workstations: number }
 export interface OvLicenseGroup { key: string; product: string; kind: string; limit: number | null; used: number | null; free: number | null; over: boolean; expires_at: string | null; state: "active" | "expiring" | "expired" | "unknown" | "perpetual"; shared: boolean; basis: string; pool: string; notes: string[]; origin: string[];
   sources: { id: string; name: string; lic_key: string; limit: number | null; used: number | null; origin: string; updated_at: string | null }[] }
@@ -101,7 +101,8 @@ export type OvSource = { id: string; name: string; error: string | null; synced_
 export interface Overview {
   days: number; periods_available: number[]; scope: { all: boolean; sources: number; ok: number; duplicates: Record<string, string> };
   totals: Record<OvMetric, number> | null; periods: OvPeriod[]; extra: { agent_installed: number; av_any: number } | null; sources: OvSource[]; licenses: OvLicenses;
-  security: { vulns: number | null; hosts_crit: number | null; ext_crit_hosts: number | null; snapshot_missing?: number; eol: { excluded?: boolean; os_items?: number; os_devices?: number; app_items?: number; app_devices?: number; not_ready?: number } | null };
+  security: { vulns: number | null; hosts_crit: number | null; ext_crit_hosts: number | null; snapshot_missing?: number; eol: { excluded?: boolean; os_items?: number; os_devices?: number; app_items?: number; app_devices?: number; not_ready?: number } | null;
+    kes_patch?: { confirmed: number; possible: number; incomplete?: boolean } | null };
   trend: { points: { day: string; active: number; total: number }[]; since: string | null }; trend_key: string; pentest: { jobs: number; findings: number; confirmed: number; last_at: string | null } | null;
   stale_days: number; bases_days: number; generated_at: string; labels: Record<string, string> }
 export interface OverviewAttention {
@@ -110,7 +111,8 @@ export interface OverviewAttention {
   scope: Overview["scope"];
   sources: OvSource[];
 }
-export interface OvHostsPage { items: { host_id: number; name: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; online: boolean | null; source_id: string; source: string }[]; total: number; title: string; errors?: Pick<OvSource, "id" | "name" | "error">[] }
+export interface OvHostsPage { items: { host_id: number; name: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; online: boolean | null; source_id: string; source: string;
+  patch_issue?: { classification: "confirmed" | "possible"; at?: string | null; evidence?: string } }[]; total: number; title: string; errors?: Pick<OvSource, "id" | "name" | "error">[] }
 
 // ------------------------------------------------------------------------------------------------ Pentest
 export type PtStatus = "queued" | "running" | "done" | "partial" | "failed" | "cancelled";
