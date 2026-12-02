@@ -20,10 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..ksc import queries as q
 from ..ksc.driver import SourceClient
 from ..db import xact_lock
-from ..models import CatalogProduct, EolFinding, EolHost, EolHostStat, EolMapping, EolProduct, EolRelease, EolState, KscSource, utcnow
+from ..models import CatalogProduct, EolFinding, EolHost, EolHostStat, EolMapping, EolOsLabel, EolProduct, EolRelease, EolState, KscSource, utcnow
 from ..vdb import match as M
 from .classify import classify, pick_release
-from .osmatch import OsHit, OsMiss, display_name, os_release
+from .osmatch import OsHit, OsMiss, display_name, linux_label, os_release
 
 log = logging.getLogger("app.eol")
 CONF_RANK = {"mapped": 0, "high": 1, "name": 2}
@@ -169,7 +169,7 @@ HOST_PAGE = 20000
 
 
 def inputs_hash(idx_sig: str, catalog_sig: str, maps_sig: str, day_sig: str) -> str:
-    return hashlib.sha1(f"{idx_sig}|{catalog_sig}|{maps_sig}|{day_sig}".encode()).hexdigest()[:40]
+    return hashlib.sha1(f"os-labels:1|{idx_sig}|{catalog_sig}|{maps_sig}|{day_sig}".encode()).hexdigest()[:40]
 
 
 _DAY: dict = {}
@@ -263,10 +263,11 @@ async def _release_packages(client, host_ids: list[int]) -> dict[int, list[tuple
     return out
 
 
-async def _os_links(client, rules: dict, where: str, days: int, act: set[int], res=None) -> tuple[dict[tuple, array], dict[tuple, int], dict[tuple, int]]:
-    """Страницами по компьютерам: по каждой отличающейся комбинации (название, версия, сборка) ОС определяется ветка один раз. Возвращает (ключ находки → устройства, активные, счётчик по комбинации)."""
+async def _os_links(client, resolve, where: str, days: int, act: set[int], res=None):
+    """Порциями собирает ссылки на находки и подписи дистрибутивов Linux."""
     links: dict[tuple, array] = {}
     active: dict[tuple, int] = {}
+    labels: dict[str, array] = {}
     after = 0
     while True:
         rows = await client.run(q.EOL_OS_HOSTS.format(where=where), {"n": HOST_PAGE, "after": after, "days": days}, max_rows=HOST_PAGE + 10)
@@ -274,14 +275,16 @@ async def _os_links(client, rules: dict, where: str, days: int, act: set[int], r
             break
         pk = await _release_packages(client, [int(r["host_id"]) for r in rows if _needs_packages(r)])
         for r in rows:
+            hid = int(r["host_id"])
             if r["active"]:
-                act.add(int(r["host_id"]))
+                act.add(hid)
             if pk:
-                r["pkgs"] = pk.get(int(r["host_id"]))
-            key = rules["resolve"](r)
+                r["pkgs"] = pk.get(hid)
+            key, label = resolve(r)
+            if label:
+                labels.setdefault(label, array("q")).append(hid)
             if key is None:
                 continue
-            hid = int(r["host_id"])
             links.setdefault(key, array("q")).append(hid)
             if r["active"]:
                 active[key] = active.get(key, 0) + 1
@@ -290,7 +293,7 @@ async def _os_links(client, rules: dict, where: str, days: int, act: set[int], r
             break
         if res is not None:
             await res.breathe("EOL: операционные системы")
-    return links, active, {}
+    return links, active, labels
 
 
 def merge_versions(versions: list[dict]) -> list[dict]:
@@ -435,6 +438,7 @@ async def compute_source(sm: async_sessionmaker[AsyncSession], client: SourceCli
     inputs, idx, win, out = await catalog_findings(sm, src, today, soon_days, res, step)
 
     links: dict[tuple, array] = {}
+    labels: dict[str, array] = {}
     act: set[int] = set()                                    # устройства со связью за период активности (по ответам KSC)
     if client is not None:
         step("устройства: программы")
@@ -445,20 +449,22 @@ async def compute_source(sm: async_sessionmaker[AsyncSession], client: SourceCli
             if k in app_links:
                 f.hosts_all, f.hosts_active = len(app_links[k]), app_active.get(k, 0)         # по данным реестра на момент расчёта, а не по каталогу
         step("устройства: операционные системы")
-        cache: dict[tuple, tuple | None] = {}
+        cache: dict[tuple, tuple[tuple | None, str]] = {}
         made: dict[tuple, EolFinding] = {}
 
         def resolve(r: dict):
             pkgs = tuple(sorted((str(n).lower(), str(v)) for n, v in r.get("pkgs") or ()))
             ck = (r.get("os_name"), r.get("os_major"), r.get("os_minor"), r.get("os_build"), r.get("platform"), pkgs)
             if ck not in cache:
-                f = os_finding(src.id, r, os_release(r.get("os_name") or "", r.get("os_major"), r.get("os_minor"), r.get("os_build"), platform=r.get("platform"), packages=pkgs, releases=win), idx, today, soon_days)
-                cache[ck] = (f.kind, f.subject, f.version) if f else None
+                hit = os_release(r.get("os_name") or "", r.get("os_major"), r.get("os_minor"), r.get("os_build"), platform=r.get("platform"), packages=pkgs, releases=win)
+                f = os_finding(src.id, r, hit, idx, today, soon_days)
+                key = (f.kind, f.subject, f.version) if f else None
+                cache[ck] = key, linux_label(hit)
                 if f:
-                    made[cache[ck]] = f
+                    made[key] = f
             return cache[ck]
 
-        os_l, os_active, _ = await _os_links(client, {"resolve": resolve}, where, activity_days, act, res)
+        os_l, os_active, labels = await _os_links(client, resolve, where, activity_days, act, res)
         for k, f in made.items():
             f.hosts_all, f.hosts_active, f.installs_active = len(os_l.get(k, ())), os_active.get(k, 0), os_active.get(k, 0)
             out.append(f)
@@ -496,6 +502,14 @@ async def compute_source(sm: async_sessionmaker[AsyncSession], client: SourceCli
                     batch = []
         if batch:
             await db.execute(insert(EolHost), batch)
+        if client is not None:
+            await db.execute(delete(EolOsLabel).where(EolOsLabel.source_id == src.id))
+            for label, hids in labels.items():
+                for start in range(0, len(hids), 5000):
+                    await db.execute(insert(EolOsLabel), [
+                        {"source_id": src.id, "host_id": hid, "label": label}
+                        for hid in hids[start:start + 5000]
+                    ])
         await db.flush()
         problem = ("eol", "extended", "upcoming")                  # итоги по устройствам: одним запросом в самой базе, без выгрузки связей в Python
         agg = (select(EolHost.source_id, EolHost.host_id, func.count(), func.sum(case((EolFinding.kind == "os", 1), else_=0)), func.sum(case((EolFinding.severity == "critical", 1), else_=0)),

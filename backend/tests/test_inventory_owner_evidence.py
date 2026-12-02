@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from app.devices.users import record_verified_observations
-from app.inventory.owner_evidence import session_candidates, workplace_candidates
+from app.inventory.owner_evidence import session_candidates, sid_digest, workplace_candidates
 from app.models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, EmployeeWorkplaceDecision, InvAsset,
                         KscSource, LdapConnection, ZcHost, ZcSource)
 
@@ -90,6 +90,12 @@ async def test_dominant_candidate_needs_a_full_exclusive_and_current_history(app
         best.verified_observations = observation(sid, "alpha", [0, 5, 10, 15, 20]).verified_observations
         await db.flush()
         assert (await candidate()).span_days == 20 and not (await candidate()).automatic
+        older = observation(sid, "bravo", [23])
+        db.add(older)
+        best.verified_observations = observation(sid, "alpha", [0, 5, 11, 16, 21]).verified_observations
+        await db.flush()
+        assert (await candidate()).span_days == 21 and (await candidate()).automatic
+        await db.delete(older)
         best.verified_observations = observation(sid, "alpha", [0, 2, 20, 30]).verified_observations
         await db.flush()
         assert not (await candidate()).automatic
@@ -105,6 +111,31 @@ async def test_dominant_candidate_needs_a_full_exclusive_and_current_history(app
         run.domain = f"Example directory (OU=Staff,{DN})"
         await db.flush()
         assert not (await candidate()).automatic
+        run.coverage = {"privileged_groups_complete": True}
+        await db.flush()
+        assert (await candidate()).automatic
+
+
+async def test_sid_attests_short_domain_login_and_admin_without_upn(app):
+    async with app.state.session_maker() as db:
+        _, (alpha, _bravo, admin) = await directory(db)
+        sid, asset, _ = await source(db)
+        alpha.sid = "S-1-5-21-1001-1002-1003-1100"
+        admin.sid = "S-1-5-21-1001-1002-1003-1101"
+        a = observation(sid, alpha.login, [0, 5, 11, 16, 21], domain="", verified=False)
+        b = observation(sid, admin.login, [0], domain="", verified=False)
+        a.verified_observations = {"sid_hash": sid_digest(alpha.sid), "sid_stamps": [
+            (POLL - timedelta(days=day)).isoformat() for day in (0, 5, 11, 16, 21)]}
+        b.verified_observations = {"sid_hash": sid_digest(admin.sid), "sid_stamps": [POLL.isoformat()]}
+        local_system = observation(sid, "unknown", [0], domain="", verified=False, resolved=False)
+        local_system.verified_observations = {"sid_hash": sid_digest("S-1-5-18")}
+        db.add_all([a, b, local_system])
+        await db.flush()
+        result = (await session_candidates(db, sid, [asset], NOW))[asset.id]
+        assert result.guid == alpha.guid and result.automatic
+        a.verified_observations = {**a.verified_observations, "sid_hash": sid_digest("S-1-5-21-1001-1002-1003-1102")}
+        await db.flush()
+        assert not await session_candidates(db, sid, [asset], NOW)
 
 
 async def test_unqualified_inactive_and_conflicting_aliases_are_never_suggestions(app):

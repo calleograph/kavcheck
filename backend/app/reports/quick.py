@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
+from ..eol.os_labels import attach_os_labels
 from ..ksc import events as EV
 from ..ksc import hosts as H
 from ..ksc import protection as P
@@ -352,6 +353,9 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             raise KscError("no_data", "По условиям не найдено ни одного компьютера")
     groups = await H.groups_map(client)
     recs = await _host_protection(client, ids, groups, ctx)
+    if ctx.sm is not None and ctx.source_id is not None:
+        async with ctx.sm() as db:
+            await attach_os_labels(db, ctx.source_id, recs.values())
     secs = set(p.get("sections") or (["protection"] if by_filter else HOST_SECTIONS))
     if by_filter and len(ids) > 500 and secs & {"software", "vulns", "eol", "events", "hardware"}:
         raise KscError("too_many_rows", f"Под условия подходит {len(ids)} компьютеров: разделы, кроме защиты, формируются не более чем для 500 — отключите их или сузьте условия")

@@ -2,13 +2,16 @@
 смена и сброс пароля по событиям 4723/4724 без ложных выводов при отсутствии журналов, снимки проверок, решения, перенос замечаний, отчёты и права. Все данные вымышленные."""
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from app.ad import client as C
 from app.ad import filters as F
 from app.adaudit import checks as K
+from app.adaudit import collect as COL
 from app.adaudit import events as EV
 from app.adaudit import service as AS
 from app.auth.ldap import LdapConfig
@@ -86,6 +89,44 @@ def dirfake(monkeypatch):
 
 
 CFG = LdapConfig(id="c1", name="Домен", host="dc1.corp.example.local", base_dn=BASE, domain_dns="corp.example.local")
+
+
+def test_ldap_nonzero_result_with_rows_is_partial(monkeypatch):
+    row = {"type": "searchResEntry", "dn": DN("Example")}
+    paged_search = lambda *a, **k: iter([row])  # noqa: E731
+    conn = SimpleNamespace(extend=SimpleNamespace(standard=SimpleNamespace(paged_search=paged_search)), result={"result": 3})
+    monkeypatch.setattr(C.L, "_service", lambda cfg: conn)
+    monkeypatch.setattr(C.L, "_close", lambda conn: None)
+    assert C.run_search(CFG, BASE, "(objectClass=user)", ["cn"]) == ([row], True)
+
+
+def test_scoped_audit_discovers_privileged_groups_at_domain_root(monkeypatch, dirfake):
+    base = f"OU=Users,{BASE}"
+    outside = user("Example outside scope", "outside", "outside@corp.example.local")
+    outside["dn"] = f"CN=Example outside scope,OU=Other,{BASE}"
+    dirfake.e[outside["dn"].lower()] = outside
+    run_search = C.run_search
+    scopes = []
+    truncated = False
+
+    def search(cfg, search_base, flt, attrs, **kwargs):
+        scopes.append((search_base, attrs))
+        rows, partial = run_search(cfg, search_base, flt, attrs, **kwargs)
+        return rows, partial or (truncated and "memberOf:" in flt)
+
+    monkeypatch.setattr(C, "run_search", search)
+    cfg = replace(CFG, base_dn=base)
+    got = COL.read_domain(cfg, per_dc=False)
+    assert got.privileged_groups_complete
+    assert {a["login"] for a in got.accounts} == set(U)
+    assert set(next(a["privileged"] for a in got.accounts if a["login"] == "adm.sidorov")) == {"Domain Admins", "Administrators"}
+    assert {search_base for search_base, attrs in scopes if attrs == ["cn", "objectSid"]} == {BASE}
+    assert {search_base for search_base, attrs in scopes if attrs == ["distinguishedName"]} == {base}
+
+    truncated = True
+    got = COL.read_domain(cfg, per_dc=False)
+    assert not got.privileged_groups_complete and any("прочитана не полностью" in note for note in got.notes)
+    assert next(a["privileged"] for a in got.accounts if a["login"] == "adm.sidorov")
 
 
 def events_doc(covered_dcs=("dc1.corp.example.local", "dc2.corp.example.local"), since=60) -> bytes:
@@ -181,6 +222,7 @@ async def test_full_audit_run_findings_decisions_reports_and_access(client, app,
     st = (await client.get("/api/v1/adaudit/state")).json()
     s = st["latest"]["stats"]
     assert s["accounts"] == len(U) - 1 and not s.get("disabled") and st["latest"]["coverage"]["dc_logon_ok"] == list(DC_LAST)
+    assert st["latest"]["coverage"]["privileged_groups_complete"]
     accs = {a["login"]: a for a in (await client.get("/api/v1/adaudit/accounts", params={"limit": 100})).json()["items"]}
     assert accs["adm.sidorov"]["category"] == "admin" and accs["svc_backup"]["category"] == "service" and accs["svc_lonely"]["category"] == "undefined"
     assert accs["podr.kuzmin"]["category"] == "contractor"

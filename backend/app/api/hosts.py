@@ -7,6 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, is_all, require_user, source_scope
+from ..eol.os_labels import GENERIC_LINUX, attach_os_labels, update_host
+from ..eol.osmatch import linux_label, linux_release
 from ..ksc import hosts as H
 from ..ksc import protection as P
 from ..ksc import queries as q
@@ -95,6 +97,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
 
     await zone_labels(db, src, items)
     await people_of(db, src.id, items, pd=su.is_analyst)
+    await attach_os_labels(db, src.id, items)
     return {"items": items, "total": total, "hidden": hidden, "offset": offset, "limit": limit, "activity_days": active_days, "fetched_at": now}
 
 
@@ -114,6 +117,11 @@ async def host(host_id: int, request: Request, su: SessionUser = Depends(require
         raise _ksc(exc) from None
     now = datetime.now(timezone.utc)
     h = H.host_row(rows[0], groups, now)
+    if h["os"].strip().casefold() == GENERIC_LINUX:
+        if label := linux_label(linux_release((p.get("name") or "", p.get("version")) for p in software)):
+            update_host(h, label)
+        else:
+            await attach_os_labels(db, src.id, [h])
     h["rtp_state_label"] = P.RTP.get(h.get("rtp_state"), "")
     st = status[0] if status else None
     h["ksc_status"] = {"status": P.KSC_STATUS.get(st["status"], str(st["status"])), "reasons": [t for b, t in P.STATUS_MASK.items() if int(st["mask"] or 0) & b]} if st else None

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from ..eol.os_labels import attach_os_labels
 from ..ksc.driver import KscError, SourceClient
 from ..models import KscSource
 from ..services.sources import deduplicate_sources
@@ -73,9 +74,12 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
         selected = [] if only in DB_METRICS else C.pick(recs, only or "active", days, at, q=query)
         list_n += len(selected)
         if full:
+            selected = [{**r, "kind_ru": KIND_RU[C.kind_of(r)]} for r in selected]
+            async with ctx.sm() as db:
+                await attach_os_labels(db, s.id, selected)
             for r in selected:
                 av = r.get("av") or {}
-                hosts.append({"source": s.name, "name": r["name"], "ip": r["ip"], "os": r["os"], "kind_ru": KIND_RU[C.kind_of(r)], "group": r["group"], "last_connected": r["last_connected"],
+                hosts.append({"source": s.name, "name": r["name"], "ip": r["ip"], "os": r["os"], "kind_ru": r["kind_ru"], "group": r["group"], "last_connected": r["last_connected"],
                               "days": r["days_since_connection"], "av_ru": av.get("product") or "нет", "rtp_ru": r.get("rtp_label") or "", "bases": av.get("bases"), "info": r.get("last_info_update")})
         if len(hosts) > ctx.max_rows:
             raise KscError("too_many_rows", overflow)

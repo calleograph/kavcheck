@@ -1,4 +1,5 @@
 """Сопоставление каталога и ОС источника с жизненным циклом: находки, устройства, неоднозначность, решения администратора (SQLite, подставной KSC; данные endoflife.date — срез из fixtures)."""
+import hashlib
 import json
 import uuid
 from datetime import date
@@ -105,13 +106,18 @@ async def test_mapping_exclude_and_manual_choice_are_kept_on_recompute(app):
     assert ("app", "mystery") not in f
 
 
-async def test_due_follows_inputs_and_manual_request(app):
+async def test_due_follows_inputs_and_manual_request(app, monkeypatch):
     sid = await seed(app)
     sm = app.state.session_maker
     svc = EolService(sm, app.state.settings_svc, app.state.sources)
     assert await svc.due(TODAY) == [sid]
     async with sm() as db:
         src = await db.get(KscSource, sid)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(C, "inputs_hash", lambda *parts: hashlib.sha1("|".join(parts).encode()).hexdigest())
+        await C.compute_source(sm, FakeKsc({}, []), src, activity_days=30, today=TODAY)
+        assert await svc.due(TODAY) == []
+    assert await svc.due(TODAY) == [sid]                                                     # обновление со старого формата запускает расчёт с подписями
     await C.compute_source(sm, FakeKsc({11: [(1, 1)]}, []), src, activity_days=30, today=TODAY)
     assert await svc.due(TODAY) == []                                                        # данные не менялись
     async with sm() as db:
@@ -213,6 +219,45 @@ async def test_quick_eol_report_previews_and_exports_full_device_list(client, ap
     assert sum(lv.values()) == 3 and lv["critical"] == 3                                                       # у устройства — наивысшая критичность: сумма уровней равна числу устройств
     bad = await client.post("/api/v1/quick/preview", json={"kind": "quick_eol", "params": {"statuses": ["bogus"]}}, headers={"X-Source-Id": str(sid)})
     assert bad.status_code == 422
+
+
+async def test_linux_display_uses_package_release_in_lists_and_reports(app):
+    from app.eol.os_labels import UNKNOWN_RELEASE, attach_os_labels
+    from app.eol.read import finding_hosts
+    from app.ksc.hosts_all import page
+    from app.models import EolOsLabel, ZcHost, ZcSource
+    from app.overview.service import _db_hosts
+    from app.reports.quick import Ctx
+    from app.reports.quick_eol import build_eol
+
+    sid = await seed(app)
+    sm = app.state.session_maker
+    async with sm() as db:
+        src = await db.get(KscSource, sid)
+        db.add(ZcSource(source_id=sid, gen=1, status="ready"))
+        for hid, os in [(1, "Microsoft Windows Server 2012 R2 Standard"), (2, "Linux"), (3, "Linux"), (4, "Linux"), (5, "Linux")]:
+            db.add(ZcHost(source_id=sid, host_id=hid, gen=1, name=f"fixture-{hid}", active=True, os=os,
+                          days_since=1, data={"os_version": "5.10" if os == "Linux" else "6.3", "ip": f"192.0.2.{hid}"}))
+        await db.commit()
+    fixtures = [hosts()[0], *[{"host_id": hid, "os_name": "Linux", "os_major": 5, "os_minor": 10, "platform": 6, "active": True} for hid in (2, 3, 4, 5)]]
+    packages = {2: [("base-files", "8+deb8u11")], 3: [("base-files", "12ubuntu4.7")], 5: [("astra-version", "1.7.5-1")]}
+    await C.compute_source(sm, FakeKsc({}, fixtures, packages), src, activity_days=30, today=TODAY)
+    async with sm() as db:
+        labels = dict((await db.execute(select(EolOsLabel.host_id, EolOsLabel.label))).all())
+        assert labels == {2: "Debian 8", 3: "Ubuntu 22.04", 5: "Astra Linux 1.7.5"}
+        matrix = await page(db, {sid: src.name}, activity="all", sort="os")
+        assert [r["os"] for r in matrix["items"]] == ["Astra Linux 1.7.5", "Debian 8", UNKNOWN_RELEASE, fixtures[0]["os_name"], "Ubuntu 22.04"]
+        assert [r["os_version"] for r in matrix["items"]] == ["", "", "", "6.3", ""]
+        assert (await page(db, {sid: src.name}, activity="all", os="22.04"))["items"][0]["host_id"] == 3
+        drawer = await _db_hosts(db, [src], "eol_os", 30, "", "os", False, 0, 20)
+        assert [r["os"] for r in drawer["items"]] == ["Debian 8", fixtures[0]["os_name"]]
+        finding = await finding_hosts(db, sid, "os", "Debian 8", "8", sort="os")
+        assert finding["items"][0]["os"] == "Debian 8"
+        live = [{"host_id": 2, "os": "Linux", "os_version": "5.10"}]
+        await attach_os_labels(db, sid, live)
+        assert live == [{"host_id": 2, "os": "Debian 8", "os_version": "", "linux_release": "Debian 8"}]
+    report = await build_eol(None, {"statuses": ["eol"], "kinds": ["os"]}, Ctx(source_name=src.name, activity_days=30, source_id=sid, sm=sm))
+    assert {r["os"] for r in next(t for t in report["tables"] if t["id"] == "devices")["rows"]} == {fixtures[0]["os_name"], "Debian 8"}
 
 
 async def test_failed_recalculation_keeps_previous_results_and_reports_the_error(app):

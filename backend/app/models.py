@@ -1096,6 +1096,14 @@ class EolState(Base):
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)                       # расчёт идёт сейчас (очищается по завершении; после падения worker сбрасывается при запуске)
 
 
+class EolOsLabel(Base):
+    """Распознанный выпуск Linux, независимо от состояния его поддержки."""
+    __tablename__ = "eol_os_labels"
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    label: Mapped[str] = mapped_column(String(300), nullable=False)
+
+
 class EolHost(Base):
     """Устройство, на котором найдена программа или ОС из `eol_findings` (по записи реестра ПО либо по ОС компьютера). Строится вместе с находками; страницы EOL и дашборды зон читают готовое."""
     __tablename__ = "eol_hosts"

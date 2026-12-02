@@ -4,9 +4,10 @@ from __future__ import annotations
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..eol.os_labels import label_join, os_display
 from ..licensing import pools as LP
 from ..ksc.hosts import ip_str
-from ..models import EolFinding, EolHost, EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, ZcHost, ZcSource, utcnow
+from ..models import EolFinding, EolHost, EolOsLabel, EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, ZcHost, ZcSource, utcnow
 from ..search import local_like
 from ..services.sources import deduplicate_sources
 
@@ -80,14 +81,16 @@ async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: 
         return {"items": [], "total": 0, **meta}
     H = ZcHost
     cond = [generation_filter(H, gens), H.days_since <= days]
-    cols = (H.source_id, H.host_id, H.name, H.ip_num, H.os, H.last_connected, H.days_since, H.online, H.data)
+    display = os_display(H)
+    cols = (H.source_id, H.host_id, H.name, H.ip_num, display.label("os"), H.last_connected, H.days_since, H.online, H.data)
+    joined = H.__table__.outerjoin(EolOsLabel, label_join(H))
     if metric == "crit_vuln":
-        base = select(*cols).where(H.k_crit > 0)
+        base = select(*cols).select_from(joined).where(H.k_crit > 0)
     else:
         kind = "os" if metric == "eol_os" else "app"
         matches = eol_matches(gens, days).where(EolHost.kind == kind).subquery()
         sub = select(matches.c.source_id, matches.c.host_id).distinct().subquery()
-        base = select(*cols).select_from(H.__table__.join(sub, and_(H.source_id == sub.c.source_id, H.host_id == sub.c.host_id)))
+        base = select(*cols).select_from(joined.join(sub, and_(H.source_id == sub.c.source_id, H.host_id == sub.c.host_id)))
     cond_all = cond
     if q:
         needle = local_like(q)                       # «web_01» ищется как есть (а не «web01»), «*» — маска; общие правила search.py
@@ -95,7 +98,7 @@ async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: 
             cond_all = cond + [or_(func.lower(H.name).like(needle, escape="\\"), H.search.like(needle, escape="\\"))]
     if known_total is None:
         known_total = int(await db.scalar(select(func.count()).select_from(base.where(*cond_all).subquery())))
-    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(H.os), "last_connected": H.last_connected,
+    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(display), "last_connected": H.last_connected,
              "group": func.lower(H.data["group"].as_string())}[sort]
     rows = (await db.execute(base.where(*cond_all).order_by(order.desc() if desc else order.asc(), H.host_id, H.source_id).offset(offset).limit(limit))).all()
     items = [{"host_id": r.host_id, "name": r.name, "ip": ip_str(r.ip_num), "os": r.os, "group": (r.data or {}).get("group", ""), "last_connected": r.last_connected, "days_since_connection": r.days_since,

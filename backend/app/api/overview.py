@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, is_all, require_admin, require_user, source_scope
+from ..eol.os_labels import attach_os_labels
 from ..ksc.driver import KscError
 from ..models import EolState, KscSource, LicenseOverride, LicenseRecord, LicenseState, OverviewDaily, ZcDetection, ZcHost, ZcSource, utcnow
 from ..services.sources import deduplicate_sources
@@ -268,6 +269,8 @@ async def overview_hosts(request: Request, metric: str = Query(..., max_length=2
     items.sort(key=C.sort_key(sort), reverse=desc)
     page = [{"host_id": r["host_id"], "name": r["name"], "ip": r["ip"], "os": r["os"], "group": r["group"], "last_connected": r["last_connected"], "days_since_connection": r["days_since_connection"],
              "online": r.get("online"), "source_id": r["source_id"], "source": r["source"]} for r in items[offset:offset + limit]]
+    for src in scope:
+        await attach_os_labels(db, src.id, [row for row in page if row["source_id"] == str(src.id)])
     await attach_owners(db, page, pd=su.is_analyst)                  # владелец по BI: к кому обращаться (например, по «Защита не работает»)
     return {"items": page, "total": len(items), "offset": offset, "limit": limit, "title": C.METRICS[metric][0], "errors": errors}
 

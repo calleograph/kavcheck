@@ -7,9 +7,10 @@ from datetime import date
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import EolFinding, EolHost, EolHostStat, EolProduct, ZcHost, ZcHostZone, ZcSource
+from ..models import EolFinding, EolHost, EolHostStat, EolOsLabel, EolProduct, ZcHost, ZcHostZone, ZcSource
 from ..search import any_of, column_like
 from .classify import STATUS_RU
+from .os_labels import label_join, os_display
 
 SEV_RU = {"critical": "Критическая", "high": "Высокая", "warning": "Предупреждение", "": ""}
 KIND_RU = {"app": "Программа", "os": "Операционная система"}
@@ -131,10 +132,13 @@ async def finding_hosts(db: AsyncSession, sid: uuid.UUID, kind: str, subject: st
         if q:
             j = j.join(ZcHost.__table__, and_(ZcHost.source_id == E.source_id, ZcHost.host_id == E.host_id, ZcHost.gen == gen))
             cond.append(any_of(q, ZcHost.name, ZcHost.search))
-    order = {"name": func.lower(ZcHost.name), "os": func.lower(ZcHost.os), "last_connected": ZcHost.last_connected}.get(sort)
+    display = os_display(ZcHost)
+    order = {"name": func.lower(ZcHost.name), "os": func.lower(display), "last_connected": ZcHost.last_connected}.get(sort)
     if order is not None and gen:
         if not q:                                           # данные устройств нужны для порядка: присоединяются без потери устройств, которых в подготовленных данных ещё нет
             j = j.outerjoin(ZcHost.__table__, and_(ZcHost.source_id == E.source_id, ZcHost.host_id == E.host_id, ZcHost.gen == gen))
+        if sort == "os":
+            j = j.outerjoin(EolOsLabel, label_join(E))
     else:
         order = E.host_id
     order_by = [order.desc() if desc else order.asc(), E.host_id]
@@ -142,8 +146,8 @@ async def finding_hosts(db: AsyncSession, sid: uuid.UUID, kind: str, subject: st
     ids = [int(h) for (h,) in (await db.execute(select(E.host_id).select_from(j).where(*cond).order_by(*order_by).offset(offset).limit(limit))).all()]
     det = {}
     if ids and gen:
-        det = {int(r.host_id): r for r in (await db.execute(select(ZcHost.host_id, ZcHost.name, ZcHost.os, ZcHost.last_connected, ZcHost.active, ZcHost.online, ZcHost.data).where(
-            ZcHost.source_id == sid, ZcHost.gen == gen, ZcHost.host_id.in_(ids)))).all()}
+        det = {int(r.host_id): r for r in (await db.execute(select(ZcHost.host_id, ZcHost.name, display.label("os"), ZcHost.last_connected, ZcHost.active, ZcHost.online, ZcHost.data)
+            .outerjoin(EolOsLabel, label_join(ZcHost)).where(ZcHost.source_id == sid, ZcHost.gen == gen, ZcHost.host_id.in_(ids)))).all()}
     items = []
     for hid in ids:
         r = det.get(hid)

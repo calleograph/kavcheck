@@ -146,6 +146,80 @@ async def test_only_completed_polls_record_verified_days(app, monkeypatch):
         assert account.verified_observations["stamps"] == [(start + timedelta(days=21)).isoformat()]
 
 
+async def test_sid_observations_use_completed_polls_for_unqualified_and_unresolved_users(app, monkeypatch):
+    sm = app.state.session_maker
+    src = await _src(app)
+    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    hours = (0, 3, 24, 48, 72)
+    times = iter(start + timedelta(hours=h) for h in hours)
+    monkeypatch.setattr(U, "utcnow", lambda: next(times))
+    monkeypatch.setattr(U, "PAGE", 6)
+    sid_hash = "0x" + "AB" * 16
+    unknown_sid = "0x" + "CD" * 16
+    rows = [vrow(1, 1, "alex", True, sid=sid_hash), vrow(2, 1, "", True, sid=unknown_sid),
+            {**vrow(3, 1, "local-example", True, sid="EF" * 16), "local_host": 1},
+            vrow(4, 1, "svc_example", True, sid="A1" * 16),
+            vrow(5, 1, "SYSTEM", True, sid="A2" * 16), vrow(6, 1, "past-example", False, sid="A3" * 16)]
+
+    class InterruptedPoll(FakeUsers):
+        async def run(self, sql, params=None, *, max_rows=0):
+            if params["after"]:
+                raise RuntimeError("Опрос прерван")
+            return await super().run(sql, params, max_rows=max_rows)
+
+    await U.poll_source(sm, FakeUsers(rows), src, MASKS)
+    await U.poll_source(sm, FakeUsers(rows), src, MASKS)
+    with pytest.raises(RuntimeError, match="Опрос прерван"):
+        await U.poll_source(sm, InterruptedPoll(rows), src, MASKS)
+    # KSC начал возвращать UPN для той же записи. Дни, подтверждённые SID, сохраняются.
+    rows[0]["upn"] = "alex@example.local"
+    await U.poll_source(sm, FakeUsers(rows), src, MASKS)
+    rows[0]["sid_hash"] = "C9" * 16
+    async with sm() as db:
+        accounts = {u.login: u for u in await db.scalars(select(DeviceUser))}
+        expected = [start.isoformat(), (start + timedelta(days=2)).isoformat()]
+        assert accounts["alex"].verified_observations["sid_hash"] == "ab" * 16
+        assert accounts["alex"].verified_observations["sid_stamps"] == expected
+        assert accounts["alex"].identity_verified
+        unknown = accounts[""]
+        assert not unknown.identity_verified and not unknown.resolved
+        assert unknown.verified_observations == {"sid_hash": "cd" * 16, "sid_stamps": expected}
+        assert not any((accounts[login].verified_observations or {}).get("sid_hash")
+                       for login in ("local-example", "svc_example", "SYSTEM", "past-example"))
+    await U.poll_source(sm, FakeUsers(rows), src, MASKS)
+    async with sm() as db:
+        alex = await db.get(DeviceUser, (src.id, 1, "alex"))
+        start_new = (start + timedelta(days=3)).isoformat()
+        assert alex.verified_observations["sid_hash"] == "c9" * 16
+        assert alex.verified_observations["sid_stamps"] == alex.verified_observations["stamps"] == [start_new]
+
+
+@pytest.mark.parametrize("page", [1, 10])
+async def test_conflicting_sids_for_one_short_login_clear_history(app, monkeypatch, page):
+    sm = app.state.session_maker
+    src = await _src(app)
+    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    times = iter(start + timedelta(days=d) for d in range(3))
+    monkeypatch.setattr(U, "utcnow", lambda: next(times))
+    monkeypatch.setattr(U, "PAGE", page)
+    alex = vrow(1, 1, "alex", True, sid="0x" + "AB" * 16)
+    other = vrow(2, 1, "alex", True, sid="0x" + "CD" * 16)
+    await U.poll_source(sm, FakeUsers([alex]), src, MASKS)
+    async with sm() as db:
+        account = await db.get(DeviceUser, (src.id, 1, "alex"))
+        assert not account.identity_verified
+        assert account.verified_observations == {"sid_hash": "ab" * 16, "sid_stamps": [start.isoformat()]}
+    await U.poll_source(sm, FakeUsers([alex, other]), src, MASKS)
+    async with sm() as db:
+        account = await db.get(DeviceUser, (src.id, 1, "alex"))
+        assert not account.identity_verified
+        assert account.verified_observations == {"uncertain_at": (start + timedelta(days=1)).isoformat()}
+    await U.poll_source(sm, FakeUsers([alex]), src, MASKS)
+    async with sm() as db:
+        account = await db.get(DeviceUser, (src.id, 1, "alex"))
+        assert account.verified_observations["sid_stamps"] == [(start + timedelta(days=2)).isoformat()]
+
+
 async def _zone_data(app, src, hosts):
     async with app.state.session_maker() as db:
         db.add(ZcSource(source_id=src.id, gen=1, status="ready"))

@@ -74,6 +74,14 @@ def display_name(name) -> str:
     return f"Microsoft {n}" if n.lower().startswith("windows") else n
 
 
+def linux_label(result: OsResult) -> str:
+    if isinstance(result, OsHit):
+        return result.label if not result.product.startswith("windows") else ""
+    if result.code == "vendor_absent" and re.search(r"\b\d+\b", result.label):
+        return result.label
+    return ""
+
+
 def _names(releases: dict | None, product: str) -> list[str]:
     return [r["name"] for r in (releases or {}).get(product, [])]
 
@@ -179,7 +187,9 @@ def linux_release(packages) -> OsResult:
             rel = rel.split(".")[0]                                        # мажорная версия: 7.9 → 7, 9.3 → 9
         return OsHit(prod, rel, "high", "", f"{title} {rel}")
     if "astra-version" in pk:
-        return OsMiss("vendor_absent", "Astra Linux отсутствует в базе endoflife.date: срок поддержки нужно задать вручную", "Astra Linux")
+        version = re.fullmatch(r"(?:\d+:)?(\d+\.\d+(?:\.\d+)*)(?:[-+~][\w.+~-]+)?", pk["astra-version"])
+        label = f"Astra Linux {version.group(1)}" if version else "Astra Linux"
+        return OsMiss("vendor_absent", "Astra Linux отсутствует в базе endoflife.date: срок поддержки нужно задать вручную", label)
     bf = pk.get("base-files")
     if bf is not None:
         m = re.search(r"\+deb(\d+)u", bf)

@@ -1,6 +1,8 @@
 """Подтверждённые доменные наблюдения KSC для назначения владельца."""
 from __future__ import annotations
 
+import hashlib
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -8,15 +10,24 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 
+from ..ad.filters import sid_bytes
 from ..devices.users import VERIFIED_RETENTION_DAYS, qualified_address, split_login
 from ..employee_protection.sources import CENSUS_AGE, dns_from_dn, key, qualified
-from ..employee_protection.workplace import CURRENT_AGE, MIN_USAGE_DAYS, shared_reason
+from ..employee_protection.workplace import ASSIGNMENT_SPAN_DAYS, CURRENT_AGE, MIN_USAGE_DAYS, shared_reason
 from ..models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, EmployeeWorkplaceDecision, InvAsset, LdapConnection, ZcHost, ZcSource)
 from ..services.settings import SettingsService
 
-OWNER_SPAN_DAYS = 30
 MAX_OBSERVATION_GAP = 7  # Опросы должны покрывать весь период, включая рабочие недели между крайними датами.
 LOCAL_DOMAINS = {".", "localhost", "локальная"}
+AD_SID = re.compile(r"S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}", re.IGNORECASE)
+
+
+def sid_digest(sid: str) -> str:
+    # KSC binSidHash is the MD5 digest of the binary SID.
+    return hashlib.md5(sid_bytes(sid), usedforsecurity=False).hexdigest()
+
+
+SYSTEM_SID_HASHES = {sid_digest(f"S-1-5-{rid}") for rid in (18, 19, 20)}
 
 
 @dataclass(frozen=True)
@@ -51,10 +62,10 @@ def aliases_of_observation(u: DeviceUser, host: InvAsset, live_name: str) -> set
     return account_aliases(login, domain, upn)
 
 
-async def directory_accounts(db, rid: UUID, aliases: set[str]) -> dict[str, dict[str, AdAuditAccount]]:
-    if not aliases:
-        return {}
-    sam_names = {a.partition("@")[0] for a in aliases}
+async def directory_accounts(db, rid: UUID, aliases: set[str], sid_logins: set[str]):
+    if not aliases and not sid_logins:
+        return {}, {}
+    sam_names = {a.partition("@")[0] for a in aliases} | sid_logins
     realms = defaultdict(set)
     rows = await db.execute(select(LdapConnection.domain_dns, LdapConnection.netbios, LdapConnection.base_dn)
                             .where(LdapConnection.enabled.is_(True)))
@@ -81,14 +92,21 @@ async def directory_accounts(db, rid: UUID, aliases: set[str]) -> dict[str, dict
     q = select(AdAuditAccount).where(AdAuditAccount.run_id == rid, or_(
         func.lower(AdAuditAccount.login).in_(logins), func.lower(AdAuditAccount.upn).in_(aliases)))
     by_alias = defaultdict(dict)
+    by_sid = defaultdict(dict)
     async for a in (await db.stream_scalars(q.execution_options(yield_per=500))):
         domain = key(dns_from_dn(a.dn))
         sam, login_domain = split_login(a.login, a.upn)
         forms = account_aliases(sam, login_domain, a.upn)
         forms.update(qualified(sam, d) for d in realms[domain] | {domain})
+        identity = a.guid or f"missing:{a.id}"
         for alias in aliases & forms:
-            by_alias[alias][a.guid or f"missing:{a.id}"] = a
-    return by_alias
+            by_alias[alias][identity] = a
+        if AD_SID.fullmatch(a.sid or ""):
+            try:
+                by_sid[sid_digest(a.sid)][identity] = a
+            except (OverflowError, ValueError):
+                continue
+    return by_alias, by_sid
 
 
 def observation_at(stamp, since: datetime, through: datetime) -> datetime | None:
@@ -108,19 +126,24 @@ def candidate_of(a: AdAuditAccount, days: int, span: int, last: datetime, automa
 
 
 def choose_candidate(observed, people, conflicts, poll: datetime, allow_auto: bool) -> OwnerCandidate | None:
-    by_days = sorted(((len({t.date() for t in stamps}), guid) for guid, stamps in observed.items()), reverse=True)
+    window = poll.date() - timedelta(days=ASSIGNMENT_SPAN_DAYS)
+    recent = {guid: [t for t in stamps if t.date() >= window] for guid, stamps in observed.items()}
+    by_days = sorted(((len({t.date() for t in stamps}), guid) for guid, stamps in recent.items() if stamps), reverse=True)
     if not by_days or (len(by_days) > 1 and by_days[0][0] == by_days[1][0]):
         return None
-    days, guid = by_days[0]
-    stamps = sorted(observed[guid])
+    _, guid = by_days[0]
+    # Keep the last observation before the window to measure the span across weekends.
+    anchor = max((t for t in observed[guid] if t.date() < window), default=None)
+    stamps = sorted(recent[guid])
+    if stamps[0].date() > window and anchor is not None and (stamps[0].date() - anchor.date()).days <= MAX_OBSERVATION_GAP:
+        stamps.insert(0, anchor)
     start, last = stamps[0], stamps[-1]
-    span = (last.date() - start.date()).days
-    if last < poll - timedelta(days=OWNER_SPAN_DAYS):
-        return None
-    automatic = (allow_auto and days >= MIN_USAGE_DAYS and span >= OWNER_SPAN_DAYS and last >= poll - CURRENT_AGE
-                 and len(by_days) == 1 and not any(t >= start for t in conflicts)
+    automatic = (allow_auto and len({t.date() for t in stamps}) >= MIN_USAGE_DAYS
+                 and (last.date() - start.date()).days >= ASSIGNMENT_SPAN_DAYS and last >= poll - CURRENT_AGE
+                 and len(by_days) == 1 and not any(t.date() >= window for t in conflicts)
                  and all((after.date() - before.date()).days <= MAX_OBSERVATION_GAP for before, after in zip(stamps, stamps[1:])))
-    return candidate_of(people[guid], days, span, last, automatic)
+    days = {t.date() for t in observed[guid]}
+    return candidate_of(people[guid], len(days), (max(days) - min(days)).days, last, automatic)
 
 
 async def directory_run(db, now: datetime) -> AdAuditRun | None:
@@ -154,9 +177,10 @@ async def session_candidates(db, source_id: UUID, assets: list[InvAsset], now: d
     current_policy = set(ad_cfg.admin_groups) == set((run.policy or {}).get("admin_groups", ()))
     # Аудит ищет привилегированные группы в Base DN подключения. При ограничении веткой часть групп может не попасть в снимок.
     base_dn = run.domain.rpartition(" (")[2].removesuffix(")")
-    groups_ready = (not base_dn or key(base_dn).startswith("dc=")) and not any(
+    legacy_group_scope = not base_dn or key(base_dn).startswith("dc=")
+    groups_ready = (run.coverage or {}).get("privileged_groups_complete", legacy_group_scope) and not any(
         note.startswith(("Группа «", "Группа правила «", "Каталог вернул больше")) for note in run.notes or ())
-    ready = (device_cfg.enabled and device_cfg.retention_days >= VERIFIED_RETENTION_DAYS
+    ready = (device_cfg.enabled and device_cfg.retention_days > ASSIGNMENT_SPAN_DAYS
              and current_policy and groups_ready and not state.error and poll >= now - CURRENT_AGE)
     snapshot = await db.get(ZcSource, source_id)
     host_info = {}
@@ -168,28 +192,42 @@ async def session_candidates(db, source_id: UUID, assets: list[InvAsset], now: d
     q = select(DeviceUser).where(DeviceUser.source_id == source_id, DeviceUser.host_id.in_(hosts),
                                  DeviceUser.last_session_at >= since)
     observations = []
-    aliases = set()
+    aliases, sid_logins = set(), set()
+    conflicts = defaultdict(list)
     async for u in (await db.stream_scalars(q.execution_options(yield_per=500))):
+        history = u.verified_observations or {}
+        if uncertain := observation_at(history.get("uncertain_at"), since, poll):
+            conflicts[u.host_id].append(uncertain)
         name = host_info.get(u.host_id, ("", "", False))[0]
         possible = aliases_of_observation(u, hosts[u.host_id], name)
         if possible is not None:
-            observations.append((u, possible))
+            stored_hash = history.get("sid_hash", "")
+            if stored_hash in SYSTEM_SID_HASHES:
+                continue
+            short = key(split_login(u.login, "")[0]) if u.resolved and u.login else ""
+            observations.append((u, possible, stored_hash, short))
             aliases.update(possible)
-    by_alias = await directory_accounts(db, run.id, aliases)
+            if stored_hash and short:
+                sid_logins.add(short)
+    by_alias, by_sid = await directory_accounts(db, run.id, aliases, sid_logins)
 
     people = {}
     observed = defaultdict(lambda: defaultdict(set))
-    conflicts = defaultdict(list)
-    for u, possible in observations:
+    for u, possible, stored_hash, short in observations:
         accounts = {guid: a for alias in possible for guid, a in by_alias.get(alias, {}).items()}
+        exact_sid = {guid: a for guid, a in by_sid.get(stored_hash, {}).items()
+                     if short and key(split_login(a.login, a.upn)[0]) == short}
+        if exact_sid:
+            accounts.update(exact_sid)
         a = next(iter(accounts.values())) if len(accounts) == 1 else None
-        if not a or not a.guid:
+        if not a or not a.guid or (stored_hash and AD_SID.fullmatch(a.sid or "") and not exact_sid):
             conflicts[u.host_id].append(u.last_session_at)
             continue
         history = u.verified_observations or {}
-        stamps = {t for stamp in history.get("stamps", ()) if (t := observation_at(stamp, since, poll))}
-        if uncertain := observation_at(history.get("uncertain_at"), since, poll):
-            conflicts[u.host_id].append(uncertain)
+        recorded = history.get("stamps", ())
+        if exact_sid:
+            recorded = [*recorded, *history.get("sid_stamps", ())]
+        stamps = {t for stamp in recorded if (t := observation_at(stamp, since, poll))}
         exact = u.last_seen_at <= poll and u.identity_verified and u.last_session_at <= poll
         if (exact or stamps) and (a.privileged or a.category in {"admin", "service"} or a.spn):
             continue
@@ -198,7 +236,7 @@ async def session_candidates(db, source_id: UUID, assets: list[InvAsset], now: d
             continue
         if exact:
             stamps.add(u.last_session_at)
-        else:
+        elif not exact_sid or not stamps:
             conflicts[u.host_id].append(u.last_session_at)
         if stamps:
             people[a.guid] = a

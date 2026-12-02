@@ -10,6 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
+from ldap3.core.exceptions import LDAPInvalidDnError
+from ldap3.utils.dn import parse_dn
+
 from ..ad import client as C
 from ..ad import filters as F
 from ..auth.ldap import LdapConfig, LdapError, escape_filter
@@ -32,20 +35,35 @@ class Collected:
     notes: list[str] = field(default_factory=list)
     truncated: bool = False
     domain: str = ""
+    privileged_groups_complete: bool = False
 
 
 def _dt(iso: str | None) -> datetime | None:
     return datetime.fromisoformat(iso) if iso else None
 
 
-def _members(cfg: LdapConfig, dn: str) -> set[str]:
-    ents, _t = C.run_search(cfg, cfg.base_dn, f"(&(objectClass=user)(memberOf:{CHAIN}:={escape_filter(dn)}))", ["distinguishedName"], max_n=MAX_USERS, page=1000, time_limit=120)
-    return {str(e.get("dn") or "").lower() for e in ents}
+def _domain_base(base_dn: str) -> str:
+    try:
+        parts = parse_dn(base_dn, strip=True)
+    except LDAPInvalidDnError:
+        return ""
+    start = len(parts)
+    while start and parts[start - 1][0].casefold() == "dc" and parts[start - 1][2] != "+":
+        start -= 1
+    if start == len(parts) or (start and parts[start - 1][2] == "+"):
+        return ""
+    return "".join(f"{attr}={value}{sep}" for attr, value, sep in parts[start:])
 
 
-def _groups(cfg: LdapConfig, flt: str) -> list[tuple[str, str]]:
-    ents, _t = C.run_search(cfg, cfg.base_dn, f"(&(objectClass=group){flt})", ["cn", "objectSid"], max_n=50)
-    return [(str(e.get("dn") or ""), F.first(F.values(e), "cn") or F.cn_of(str(e.get("dn") or ""))) for e in ents]
+def _members(cfg: LdapConfig, dn: str) -> tuple[set[str], bool]:
+    ents, truncated = C.run_search(cfg, cfg.base_dn, f"(&(objectClass=user)(memberOf:{CHAIN}:={escape_filter(dn)}))",
+                                  ["distinguishedName"], max_n=MAX_USERS, page=1000, time_limit=120)
+    return {str(e.get("dn") or "").lower() for e in ents}, truncated
+
+
+def _groups(cfg: LdapConfig, base: str, flt: str) -> tuple[list[tuple[str, str]], bool]:
+    ents, truncated = C.run_search(cfg, base, f"(&(objectClass=group){flt})", ["cn", "objectSid"], max_n=50)
+    return [(str(e.get("dn") or ""), F.first(F.values(e), "cn") or F.cn_of(str(e.get("dn") or ""))) for e in ents], truncated
 
 
 def account(e: dict, login_attr: str, priv: dict[str, set[str]], protected: set[str] | None, special: dict[str, set[str]], attr_names: list[str]) -> dict:
@@ -84,41 +102,49 @@ def read_domain(cfg: LdapConfig, *, extra_filter: str = "", admin_groups: list[s
         out.notes.append(f"Каталог вернул больше {MAX_USERS} учётных записей: проверены первые {MAX_USERS}. Сузьте фильтр в настройках раздела.")
     dom_sid = next((F.domain_sid(F.first(F.values(e), "objectSid")) for e in ents if F.first(F.values(e), "objectSid")), "")
     progress("привилегированные группы")
+    domain_base = _domain_base(cfg.base_dn)
+    group_base = domain_base or cfg.base_dn
+    out.privileged_groups_complete = bool(domain_base and dom_sid and not out.truncated)
+
+    def read_members(target, name, flt, *, configured=False, required=False):
+        prefix = f"Группа «{name}»"
+        try:
+            found, truncated = _groups(cfg, group_base, flt)
+            for dn, cn in found:
+                members, partial = _members(cfg, dn)
+                target.setdefault(cn if configured else name, set()).update(members)
+                truncated |= partial
+            if required and not found:
+                out.notes.append(f"{prefix} не найдена в каталоге")
+                out.privileged_groups_complete = False
+            if truncated:
+                out.notes.append(f"{prefix} прочитана не полностью")
+                out.privileged_groups_complete = False
+        except LdapError as exc:
+            out.notes.append(f"{prefix} не прочитана: {exc.message}")
+            out.privileged_groups_complete = False
+
     priv: dict[str, set[str]] = {}
     wanted = [(f"{dom_sid}-{rid}", name) for rid, name in PRIV_RIDS.items()] if dom_sid else []
     wanted += list(PRIV_BUILTIN.items())
     for sid, name in wanted:
-        try:
-            for dn, _cn in _groups(cfg, f"(objectSid={F.esc_bytes(F.sid_bytes(sid))})"):
-                priv[name] = _members(cfg, dn)
-        except LdapError as exc:
-            out.notes.append(f"Группа «{name}» не прочитана: {exc.message}")
+        read_members(priv, name, f"(objectSid={F.esc_bytes(F.sid_bytes(sid))})", required=name in {"Domain Admins", "Administrators"})
     for g in admin_groups:
-        try:
-            found = _groups(cfg, f"(|(cn={escape_filter(g)})(distinguishedName={escape_filter(g)}))")
-        except LdapError as exc:
-            out.notes.append(f"Группа «{g}» из настроек не прочитана: {exc.message}")
-            continue
-        if not found:
-            out.notes.append(f"Группа «{g}» из настроек не найдена в каталоге")
-        for dn, cn in found:
-            priv[cn] = _members(cfg, dn)
+        read_members(priv, g, f"(|(cn={escape_filter(g)})(distinguishedName={escape_filter(g)}))", configured=True, required=True)
     protected: set[str] | None = None
     if dom_sid:
         try:
-            pg = _groups(cfg, f"(objectSid={F.esc_bytes(F.sid_bytes(f'{dom_sid}-{PROTECTED_RID}'))})")
-            protected = _members(cfg, pg[0][0]) if pg else None
+            pg, truncated = _groups(cfg, group_base, f"(objectSid={F.esc_bytes(F.sid_bytes(f'{dom_sid}-{PROTECTED_RID}'))})")
+            if len(pg) == 1 and not truncated:
+                members, partial = _members(cfg, pg[0][0])
+                protected = None if partial else members
         except LdapError:
             protected = None
     if protected is None:
         out.notes.append("Группа Protected Users не найдена или недоступна: проверка членства административных учётных записей не выполнялась.")
     special: dict[str, set[str]] = {}
     for g in rule_groups:                                                     # группы из правил классификации: членство с учётом вложенности
-        try:
-            for dn, cn in _groups(cfg, f"(|(cn={escape_filter(g)})(distinguishedName={escape_filter(g)}))"):
-                special[cn] = _members(cfg, dn)
-        except LdapError as exc:
-            out.notes.append(f"Группа правила «{g}» не прочитана: {exc.message}")
+        read_members(special, g, f"(|(cn={escape_filter(g)})(distinguishedName={escape_filter(g)}))", configured=True, required=True)
     out.accounts = [account(e, cfg.login_attribute, priv, protected, special, list(attr_names)) for e in ents]
     progress("контроллеры домена")
     try:

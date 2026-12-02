@@ -7,8 +7,9 @@ import uuid
 from sqlalchemy import and_, case, func, or_, select
 
 from ..eol import read as R
+from ..eol.os_labels import label_join, os_display
 from ..ksc.driver import KscError, SourceClient
-from ..models import EolFinding, EolHost, KscSource, ZcHost, ZcHostZone, ZcSource
+from ..models import EolFinding, EolHost, EolOsLabel, KscSource, ZcHost, ZcHostZone, ZcSource
 from ..search import any_of
 from .quick import Ctx, col, metric
 
@@ -84,8 +85,9 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         if p.get("devices", True):
             # одним потоковым запросом
             q = (select(EolHost.source_id, EolHost.host_id, EolFinding.severity, EolFinding.kind, EolFinding.title, EolFinding.version, EolFinding.status, EolFinding.eol_from, ZcHost.host_id.label("zh"), ZcHost.name,
-                        ZcHost.os, ZcHost.last_connected, ZcHost.active, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
-                 .select_from(J).where(*dcond).order_by(R.SEV_ORDER.desc(), func.lower(ZcHost.name), EolFinding.title, EolHost.host_id))
+                        os_display(ZcHost).label("os"), ZcHost.last_connected, ZcHost.active, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
+                 .select_from(J.outerjoin(EolOsLabel, label_join(EolHost))).where(*dcond)
+                 .order_by(R.SEV_ORDER.desc(), func.lower(ZcHost.name), EolFinding.title, EolHost.host_id))
             async for r in await db.stream(q.execution_options(yield_per=5000)):
                 hid, known = int(r.host_id), r.zh is not None
                 devices.append({"severity": r.severity, "severity_ru": R.SEV_RU.get(r.severity, ""), "source": names.get(r.source_id, ""), "name": (r.name if known else f"#{hid}"), "ip": r.ip or "",

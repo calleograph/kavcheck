@@ -170,7 +170,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const sw = d.software.filter((s) => !hit || hit(s.name, s.version, s.publisher));
   const swList = staticList(`host-sw:${h.host_id}:${filter}`, sw);
   const asset = inventory.d?.asset;
-  const facts: [string, React.ReactNode][] = [["FQDN", h.fqdn || "—"], ["IP-адрес", <span className="mono">{h.ip || "—"}</span>], ["Операционная система", `${h.os} ${h.os_version}`.trim() || "—"], ["Дистрибутив Linux", h.linux_release ? <span className="mono">{h.linux_release}</span> : "—"],
+  const facts: [string, React.ReactNode][] = [["FQDN", h.fqdn || "—"], ["IP-адрес", <span className="mono">{h.ip || "—"}</span>], ["Операционная система", `${h.os} ${h.os_version}`.trim() || "—"],
     ["Аппаратная часть", hwq.d ? (hwq.d.hw.known ? <span className={hwq.d.problems.length ? "warn-text" : ""}>{hwq.d.hw.line}{hwq.d.hw.virtual ? " (ВМ)" : ""}</span> : <span className="muted">Нет данных</span>) : hwq.err ? <span className="muted">Нет данных</span> : <span className="muted">…</span>],
     ["Сейчас в системе", <>{people ? (people.current.length ? people.current.map((u, i) => <span key={i} className="block"><UserChip u={u} /></span>)
       : people.last_user ? <span>никого · последний: <UserChip u={people.last_user} /> <span className="muted small">{fmt(people.last_user.last_session_at)}</span></span> : <span className="muted">нет наблюдений</span>)

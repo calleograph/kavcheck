@@ -35,9 +35,9 @@ def run_search(cfg: LdapConfig, base: str, flt: str, attrs: list[str], scope: st
             out.append(e)
         res = conn.result or {}
         code = res.get("result")
-        if code == 4:
+        if code == 4 or (code not in (0, None) and out):
             truncated = True
-        elif code not in (0, None) and not out:
+        elif code not in (0, None):
             raise LdapError("search_error", {10: "Base DN обслуживает другой сервер", 32: "объект не найден", 50: "недостаточно прав на чтение"}.get(code, str(res.get("description") or code)))
     except LdapError:
         raise
