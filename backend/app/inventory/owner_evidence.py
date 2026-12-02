@@ -18,7 +18,7 @@ from ..models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, Empl
 from ..services.settings import SettingsService
 
 MAX_OBSERVATION_GAP = 7  # Опросы должны покрывать весь период, включая рабочие недели между крайними датами.
-LOCAL_DOMAINS = {".", "localhost", "локальная"}
+LOCAL_DOMAINS = {".", "localhost", "локальная", "workgroup", "builtin", "nt authority", "nt service"}
 AD_SID = re.compile(r"S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}", re.IGNORECASE)
 
 
@@ -51,12 +51,12 @@ def account_aliases(login, domain, upn) -> set[str]:
 def aliases_of_observation(u: DeviceUser, host: InvAsset, live_name: str) -> set[str] | None:
     login, login_domain = split_login(u.login, "")
     domain = key(u.domain or login_domain)
-    if domain in LOCAL_DOMAINS or u.kind in {"system", "service"}:
+    hostnames = {key(n).rstrip(".") for n in (host.hostname, host.ksc_name, live_name) if n}
+    local = LOCAL_DOMAINS | hostnames | {n.partition(".")[0] for n in hostnames}
+    scopes = {d.rstrip(".") or d for d in (domain, login_domain)}
+    if scopes & local or u.kind in {"system", "service"}:
         return None  # Подтверждённая служебная, системная или локальная запись.
     upn = (u.verified_observations or {}).get("upn")
-    hostnames = {key(n).split(".", 1)[0] for n in (host.hostname, host.ksc_name, live_name) if n}
-    if not u.identity_verified and not upn and domain and domain in hostnames | {"workgroup"}:
-        return None
     if not u.resolved or (login_domain and u.domain and key(login_domain) != key(u.domain)):
         return set()
     return account_aliases(login, domain, upn)
@@ -153,8 +153,15 @@ async def directory_run(db, now: datetime) -> AdAuditRun | None:
 
 
 def active_human(a: AdAuditAccount, now: datetime) -> bool:
-    return bool(a.enabled and not a.locked and a.category == "user" and not a.privileged and not a.spn
+    return bool(a.guid and a.login and dns_from_dn(a.dn) and a.enabled and not a.locked
+                and a.category == "user" and not a.privileged and not a.spn
                 and (a.expires is None or a.expires > now))
+
+
+def personal_profile(a: AdAuditAccount) -> bool:
+    words = [word for word in a.name.split() if any(ch.isalpha() for ch in word)]
+    return len(words) >= 2 or bool(a.department.strip() and a.title.strip()) or any(
+        reason.startswith("решение администратора") for reason in a.category_basis or ())
 
 
 async def session_candidates(db, source_id: UUID, assets: list[InvAsset], now: datetime) -> dict[int, OwnerCandidate]:
@@ -231,7 +238,7 @@ async def session_candidates(db, source_id: UUID, assets: list[InvAsset], now: d
         exact = u.last_seen_at <= poll and u.identity_verified and u.last_session_at <= poll
         if (exact or stamps) and (a.privileged or a.category in {"admin", "service"} or a.spn):
             continue
-        if not active_human(a, now):
+        if not active_human(a, now) or not personal_profile(a):
             conflicts[u.host_id].append(u.last_session_at)
             continue
         if exact:

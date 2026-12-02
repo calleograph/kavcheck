@@ -17,6 +17,7 @@ from ..services.resources import RES
 from . import core as C, model as M, owner_bi, owner_evidence
 
 KIND = "inv_owners"
+POLICY = 2
 INTERVAL = timedelta(minutes=30)
 BATCH = 100
 ACTOR = "KAV Checker (закрепление владельца)"
@@ -27,7 +28,7 @@ log = logging.getLogger(__name__)
 def eligible():
     open_doc = exists(select(1).select_from(InvDocItem).join(InvDoc, InvDoc.id == InvDocItem.doc_id)
                       .where(InvDocItem.asset_id == InvAsset.id, InvDoc.status.not_in(("done", "cancelled"))))
-    return (InvAsset.owner_id.is_(None), InvAsset.st_cls.in_(M.ST_ACTIVE), InvAsset.cls.in_(M.COMPUTERS),
+    return (InvAsset.st_cls.in_(M.ST_ACTIVE), InvAsset.cls.in_(M.COMPUTERS),
             InvAsset.ksc_link == "confirmed", InvAsset.ksc_host_id.is_not(None), InvAsset.transit_doc_id.is_(None),
             InvAsset.ksc_source_id.in_(select(KscSource.id).where(KscSource.is_active.is_(True))), ~open_doc)
 
@@ -39,7 +40,7 @@ async def candidate_rows(db, assets):
     rows = await db.scalars(select(InvOwnerCandidate).join(InvAsset, InvAsset.id == InvOwnerCandidate.asset_id)
                            .where(InvOwnerCandidate.asset_id.in_(versions), InvOwnerCandidate.expires_at > utcnow(),
                                   InvOwnerCandidate.asset_version == InvAsset.version, *eligible()))
-    return {r.asset_id: r for r in rows if r.asset_version == versions[r.asset_id]}
+    return {r.asset_id: r for r in rows if r.asset_version == versions[r.asset_id] and r.data.get("policy") == POLICY}
 
 
 async def public_candidates(db, assets, can_use_source):
@@ -67,7 +68,10 @@ async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
     """Call under an asset row lock. Return the assigned person or leave the card unchanged."""
     await xact_lock(db, "inventory:ad-owner")
     person, conflict = await find_person(db, data["key"], data["login"], data["email"])
-    if conflict or asset.owner_id is not None or (
+    domain_assignment = not manual and data["via"] == "ksc_history"
+    if conflict or (asset.owner_id is not None and (
+        not domain_assignment or asset.resp_id is not None or person is None or asset.owner_id != person.id
+    )) or (
         asset.user_id is not None and (person is None or person.id != asset.user_id) and not manual
     ):
         return None
@@ -78,14 +82,19 @@ async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
         person.search = C.person_search(person)
         db.add(person)
         await db.flush()
-    changes = await C.apply_changes(db, asset, {"owner_id": person.id}, access, infer_manufacturer=False)
+    patch = {}
+    if asset.owner_id is None:
+        patch["owner_id"] = person.id
+    if domain_assignment and asset.resp_id is None:
+        patch["resp_id"] = person.id
+    changes = await C.apply_changes(db, asset, patch, access, infer_manufacturer=False)
     basis = data["basis"]
     if data["days"]:
         basis += f". Дней наблюдений: {data['days']}, период: {data['span_days']} дн."
     await C.record(db, asset, C.kind_of(changes), changes, by, basis=basis)
     write_audit(db, actor_user_id=actor_id, actor=by, action="inv.asset.owner", target_type="inventory",
                 target_id=str(asset.id), source_id=asset.ksc_source_id,
-                details={"id": asset.id, "person_id": person.id, "via": data["via"]})
+                details={"id": asset.id, "person_id": person.id, "via": data["via"], "fields": list(patch)})
     return person
 
 
@@ -105,10 +114,12 @@ def bi_data(e):
 
 async def prepare(db, source_id, assets, now):
     reviewed, disputed, rejected = await owner_evidence.workplace_candidates(db, source_id, assets, now)
-    bi, blocked = await owner_bi.candidates(db, source_id, [a.ksc_host_id for a in assets], now=now)
+    unowned = [a for a in assets if a.owner_id is None]
+    unowned_ids = {a.id for a in unowned}
+    bi, blocked = await owner_bi.candidates(db, source_id, [a.ksc_host_id for a in unowned], now=now)
     result = {i: {**session_data(e), "via": "workplace_review", "basis": "Подтверждённое рабочее место"}
-              for i, e in reviewed.items()}
-    for a in assets:
+              for i, e in reviewed.items() if i in unowned_ids}
+    for a in unowned:
         if a.id in disputed or rejected.get(a.id) or a.ksc_host_id not in bi:
             continue
         data = bi_data(bi[a.ksc_host_id])
@@ -135,7 +146,9 @@ async def collect(sm, lease, source_id):
         async with sm() as db:
             await xact_lock(db, "employee_workplace_decisions")
             assets = list(await db.scalars(select(InvAsset).where(
-                InvAsset.ksc_source_id == source_id, InvAsset.id > cursor, *eligible()
+                InvAsset.ksc_source_id == source_id, InvAsset.id > cursor, *eligible(),
+                or_(InvAsset.owner_id.is_(None),
+                    InvAsset.cls.in_(("workstation", "laptop")) & InvAsset.resp_id.is_(None)),
             ).order_by(InvAsset.id).limit(BATCH).with_for_update()))
             if not assets:
                 break
@@ -151,8 +164,10 @@ async def collect(sm, lease, source_id):
                 person = await apply(db, asset, data, access, ACTOR) if data and data["automatic"] else None
                 if person:
                     changed += 1
-                if data and not person and data["login"]:
-                    data["automatic"] = False
+                if data and not person and asset.owner_id is None and data["login"] and not (
+                    data["via"] == "ksc_history" and data["automatic"]
+                ):
+                    data = {**data, "automatic": False, "policy": POLICY}
                     expires = now + INTERVAL * 4
                     if previous:
                         previous.asset_version, previous.expires_at, previous.data = asset.version, expires, data
@@ -180,19 +195,19 @@ async def tick(sm, journal):
         try:
             async with sm() as db:
                 row = await db.get(AppSetting, key)
-                if row and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
+                if row and row.value.get("policy") == POLICY and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
                     continue
             async with JOBS.run_heavy(KIND, str(source_id), task="закрепление владельцев") as lease:
                 if lease is None:
                     continue
                 async with sm() as db:
                     row = await db.get(AppSetting, key)
-                    if row and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
+                    if row and row.value.get("policy") == POLICY and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
                         continue
                 totals = await collect(sm, lease, source_id)
                 async with sm() as db:
                     row = await db.get(AppSetting, key)
-                    state = {"at": utcnow().isoformat(), **totals}
+                    state = {"at": utcnow().isoformat(), "policy": POLICY, **totals}
                     if row:
                         row.value = state
                     else:

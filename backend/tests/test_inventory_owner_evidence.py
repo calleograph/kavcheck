@@ -156,6 +156,37 @@ async def test_unqualified_inactive_and_conflicting_aliases_are_never_suggestion
         assert await session_candidates(db, sid, [asset], NOW) == {}
 
 
+async def test_local_alias_and_generic_directory_record_are_never_suggestions(app):
+    async with app.state.session_maker() as db:
+        _, (alpha, bravo, _administrator) = await directory(db)
+        sid, asset, _ = await source(db, hostname="pc-example.example.local")
+        local = observation(sid, "alpha", FULL_MONTH, domain="PC-EXAMPLE.EXAMPLE.LOCAL")
+        local.verified_observations = {**local.verified_observations, "upn": alpha.upn}
+        generic = observation(sid, "bravo", FULL_MONTH)
+        bravo.name = "Reception"
+        db.add_all([local, generic])
+        await db.flush()
+        assert await session_candidates(db, sid, [asset], NOW) == {}
+
+        # A domain-shaped UPN by itself does not attest a record outside the directory domain.
+        local.domain = "EXAMPLE"
+        alpha.dn = "CN=Alpha"
+        await db.flush()
+        assert await session_candidates(db, sid, [asset], NOW) == {}
+
+        alpha.dn = f"CN=Alpha,{DN}"
+        await db.flush()
+        found = (await session_candidates(db, sid, [asset], NOW))[asset.id]
+        assert found.guid == alpha.guid and not found.automatic
+
+        # A genuinely personal account with a short display name can have a personnel profile.
+        bravo.department, bravo.title = "Operations", "Coordinator"
+        await db.delete(local)
+        await db.flush()
+        found = (await session_candidates(db, sid, [asset], NOW))[asset.id]
+        assert found.guid == bravo.guid and found.automatic
+
+
 async def test_completed_ambiguous_poll_blocks_assignment_after_identity_recovers(app):
     async with app.state.session_maker() as db:
         await directory(db)
