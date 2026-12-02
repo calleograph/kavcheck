@@ -2,6 +2,7 @@
 import asyncio
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import select, update
 
 from app.models import JobLease, JobRun, utcnow
 from app.services.jobs import Jobs, LeaseLost
+from app.services.resources import RES
 
 PG = bool(os.environ.get("TEST_PG_URL"))
 
@@ -33,6 +35,34 @@ async def test_only_one_executor_and_release_writes_history(app):
     await la.finish("success")
     assert not await a.is_live("catalog", "s1") and [r.status for r in await a.runs("catalog", "s1")] == ["success"]
     assert await b.acquire("catalog", "s1") is not None                                                                       # после завершения задание свободно
+
+
+async def test_two_local_requests_cannot_reserve_the_same_slot(monkeypatch):
+    jobs = Jobs()
+    probes = 0
+    ready = asyncio.Event()
+
+    async def no_existing_lease(*args):
+        nonlocal probes
+        probes += 1
+        if probes == 2:
+            ready.set()
+        await ready.wait()
+        return False
+
+    @asynccontextmanager
+    async def available(*args, **kwargs):
+        yield
+
+    async def reserve():
+        async with jobs.slot("eol", "example") as allowed:
+            await asyncio.sleep(0)
+            return allowed
+
+    monkeypatch.setattr(jobs, "is_live", no_existing_lease)
+    monkeypatch.setattr(RES, "heavy", available)
+    assert sorted(await asyncio.gather(reserve(), reserve())) == [False, True]
+    assert not jobs.busy_here("eol", "example")
 
 
 async def test_expired_lease_is_taken_over_and_late_result_is_fenced(app):

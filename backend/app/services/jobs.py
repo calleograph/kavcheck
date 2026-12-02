@@ -124,7 +124,7 @@ class Jobs:
         self.owner = f"{socket.gethostname()}/{os.getpid()}/{uuid.uuid4().hex[:6]}"
         self.held: dict[uuid.UUID, Lease] = {}
         self.waiting: dict[tuple[str, str], dict] = {}          # (вид, область) → {с какого момента, этап}: ждут места у ограничителя, аренды ещё нет
-        self.queued: dict[tuple[str, str], object] = {}         # место получено, аренда ещё не захвачена: с какого момента задание ждало (для queued_at и waited_ms)
+        self.queued: dict[tuple[str, str], datetime] = {}       # место получено: держим локальное резервирование до выхода из slot
         self.stall_s, self.stall_hard_s = 900, 21600
         self.journal = None
         self._stop = asyncio.Event()
@@ -140,7 +140,8 @@ class Jobs:
 
     def busy_here(self, kind: str, scope: str = "") -> bool:
         """Задание уже ждёт места или выполняется в этом процессе: повторно не ставится (такт планировщика не плодит ожидающие копии)."""
-        return (kind, scope) in self.waiting or any(le.kind == kind and le.scope == scope for le in self.held.values())
+        key = (kind, scope)
+        return key in self.waiting or key in self.queued or any(le.kind == kind and le.scope == scope for le in self.held.values())
 
     @property
     def host(self) -> str:
@@ -151,7 +152,7 @@ class Jobs:
         """Захватить задание или None, если его уже выполняет живой исполнитель. Истёкшая аренда перехватывается, прежний заход помечается «прервано»."""
         now = utcnow()
         run_id = uuid.uuid4()
-        queued = self.queued.pop((kind, scope), None)
+        queued = self.queued.get((kind, scope))
         async with self.sm() as db:
             dead = (await db.execute(delete(JobLease).where(JobLease.kind == kind, JobLease.scope == scope, JobLease.lease_until < now)
                                      .returning(JobLease.run_id, JobLease.owner, JobLease.started_at, JobLease.stage, JobLease.app_version))).all()
@@ -206,6 +207,10 @@ class Jobs:
 
         key = (kind, scope)
         if self.busy_here(kind, scope) or await self.is_live(kind, scope):
+            yield False
+            return
+        # A concurrent local caller may have reserved the slot during the database check.
+        if self.busy_here(kind, scope):
             yield False
             return
         self.waiting[key] = {"since": utcnow(), "stage": stage, "lane": lane, "task": task or f"{kind} {scope}".strip()}
