@@ -9,7 +9,7 @@ from app.bi.match import RULE
 from app.devices import users as ksc_users
 from app.employee_protection import service
 from app.employee_protection.sources import BI_ASSIGNMENT, INVENTORY_OWNER, INVENTORY_USER, devices, employees
-from app.employee_protection.workplace import (CURRENT_SESSION, EXACT_ACCOUNT, HISTORY, OBSERVED_ASSIGNMENT, REGULAR, SERVER,
+from app.employee_protection.workplace import (CURRENT_SESSION, EXACT_ACCOUNT, HISTORY, REGULAR, SERVER,
                                                SESSION, SHARED, SHORT_ACCOUNT, UNVERIFIED_ACCOUNT)
 from app.models import (AdAuditAccount, AdAuditRun, BiDevice, BiMatch, BiOwner, BiPerson, BiSource, DevicesState, DeviceSession, DeviceUser, HierSnapshot,
                         EmployeeWorkplaceDecision, InvAsset, InvPerson, KscSource, LdapConnection, ZcHost, ZcHostZone, ZcSource, Zone, utcnow)
@@ -112,7 +112,7 @@ async def test_verified_session_counts_immediately_only_on_fresh_single_workstat
 
 
 @pytest.mark.asyncio
-async def test_assignment_uses_a_recent_span_of_over_three_weeks_and_preserves_explicit_choices(client, app):
+async def test_regular_polls_can_select_primary_but_assignment_requires_declared_links(client, app):
     await login(client, "admin", "Admin-Passw0rd-123")
     sm = app.state.session_maker
     now = utcnow() - timedelta(minutes=1)
@@ -128,7 +128,7 @@ async def test_assignment_uses_a_recent_span_of_over_three_weeks_and_preserves_e
         db.add_all([account(run.id, "alpha"), account(run.id, "bravo"),
                     DevicesState(source_id=sid, polled_at=now),
                     DevicesState(source_id=degraded.id, polled_at=now, error="No successful latest poll"),
-                    InvAsset(inv_no="EXAMPLE-ASSIGNMENT", cls="workstation", st_cls="use", user_id=user.id,
+                    InvAsset(inv_no="EXAMPLE-ASSIGNMENT", cls="workstation", st_cls="use", owner_id=user.id, resp_id=user.id,
                              ksc_source_id=sid, ksc_host_id=7, ksc_link="confirmed")])
         for ksc, host_ids in ((source, [*range(1, 10), 11, 12]), (degraded, [10])):
             db.add(ZcSource(source_id=ksc.id, gen=1, built_at=now))
@@ -175,11 +175,11 @@ async def test_assignment_uses_a_recent_span_of_over_three_weeks_and_preserves_e
     url = "/api/v1/employee-protection"
     pairs = {(r["device"]["host_id"], r["employee"]["id"]): r for r in (await client.get(f"{url}/workplaces")).json()["items"]}
     assigned = {pair: row["assignment_basis"] for pair, row in pairs.items() if row.get("assignment_basis")}
-    assert assigned == {(1, "alpha"): "observed", (7, "bravo"): "inventory", (8, "bravo"): "manual", (11, "bravo"): "bi"}
+    assert assigned == {(7, "bravo"): "inventory", (8, "bravo"): "manual", (11, "bravo"): "bi"}
     row = pairs[1, "alpha"]
-    assert row["device"]["assignment"] == {"employee_id": "alpha", "employee_name": "ALPHA", "basis": "observed",
-                                           "observed_days": 4, "span_days": 24}
-    assert OBSERVED_ASSIGNMENT in row["evidence"] and row["counted"] and row["primary"] and row["employee"]["login_verified"]
+    assert row["device"]["assignment"] is None and row["observed_days"] == 4 and row["span_days"] == 24
+    assert REGULAR in row["evidence"] and row["counted"] and row["primary"] and row["employee"]["login_verified"]
+    assert pairs[7, "bravo"]["device"]["assignment"]["employee_id"] == "bravo"
     assert row["last_verified_at"] == (now - timedelta(days=1)).isoformat()
     assert pairs[2, "alpha"]["span_days"] == 21 and pairs[2, "alpha"]["device"]["assignment"] is None
     assert pairs[5, "alpha"]["counted"] is False and pairs[9, "alpha"]["counted"] is True

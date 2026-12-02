@@ -25,7 +25,6 @@ SHARED = "Есть основания связи с несколькими со�
 BI_ASSIGNMENT = "Закрепление по выгрузке BI"
 INVENTORY_USER = "Назначенный пользователь по учёту"
 INVENTORY_OWNER = "Владелец по учёту"
-OBSERVED_ASSIGNMENT = "Закреплено по подтверждённым доменным наблюдениям за период более трёх недель"
 
 
 @dataclass(frozen=True)
@@ -48,7 +47,7 @@ class Usage:
         return (self.account == EXACT_ACCOUNT and self.days >= MIN_USAGE_DAYS
                 and self.span_days >= MIN_USAGE_SPAN_DAYS)
 
-    def assignment_eligible(self, now: datetime) -> bool:
+    def primary_eligible(self, now: datetime) -> bool:
         return (self.regular and self.span_days > ASSIGNMENT_SPAN_DAYS
                 and now - CURRENT_AGE <= self.recent[-1] <= now)
 
@@ -90,12 +89,9 @@ def assignment_for(pairs: dict, shared: str) -> tuple[str, str] | None:
     if shared:
         return None
     confirmed = [pid for pid, pair in accepted.items() if pair["confidence"] == "confirmed"]
-    if confirmed:
-        if len(confirmed) == 1 and accepted[confirmed[0]].get("decision") == "confirmed":
-            return confirmed[0], "manual"
-        return None
-    stable = [pid for pid, pair in accepted.items() if pair.get("_stable_assignment")]
-    return (stable[0], "observed") if len(stable) == 1 else None
+    if len(confirmed) == 1 and accepted[confirmed[0]].get("decision") == "confirmed":
+        return confirmed[0], "manual"
+    return None
 
 
 def shared_reason(asset, os: str, participants=()) -> str:

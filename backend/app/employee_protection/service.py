@@ -18,13 +18,13 @@ from ..models import (AdAuditRun, AppSetting, DevicesState, EmployeeProtectionDe
 from ..services.jobs import JOBS
 from ..services.resources import RES
 from . import classify, sources
-from .workplace import OBSERVED_ASSIGNMENT, SERVER, SHARED, assignment_for
+from .workplace import SERVER, SHARED, assignment_for
 
 log = logging.getLogger(__name__)
 KIND = "employee_protection"
 STATE = "employee_protection_state"
 REQUEST = "employee_protection_request"
-POLICY_VERSION = 4
+POLICY_VERSION = 5
 BATCH = 500
 INTERVAL = timedelta(hours=6)
 CENSUS_MAX_AGE = timedelta(days=45)
@@ -210,8 +210,6 @@ async def build(sm, ids, now, activity_days, bases_days, previous, common, lease
                 pid, basis = chosen
                 chosen_pair = pairs[pid]
                 chosen_pair["assignment_basis"] = basis
-                if basis == "observed":
-                    chosen_pair["evidence"] = [OBSERVED_ASSIGNMENT, *chosen_pair["evidence"]]
                 assignment = {"employee_id": pid, "employee_name": known[pid], "basis": basis,
                               "observed_days": chosen_pair.get("observed_days", 0), "span_days": chosen_pair.get("span_days", 0)}
             row = _row(DEVICE_FIELDS, device, **status, zones=zones, assignment=assignment, shared_reason=shared,
@@ -222,14 +220,16 @@ async def build(sm, ids, now, activity_days, bases_days, previous, common, lease
             counted_host, review_host = False, False
             for pid, info in pairs.items():
                 evidence = list(dict.fromkeys(info.pop("evidence")))
-                info.pop("_stable_assignment", None)
+                primary_candidate = info.pop("_primary_candidate", False)
                 counted = info["confidence"] == "confirmed" or (info["confidence"] == "likely" and shared != SERVER)
                 if counted:
                     counted_host = True
                     per_person[pid].append(summary)
                     if (basis := info.get("assignment_basis")) and shared != SERVER:
-                        rank = {"manual": 3, "inventory": 2, "bi": 2, "observed": 1}[basis]
-                        primary[pid].append(((rank, info["observed_days"] if basis == "observed" else 0), key))
+                        rank = 3 if basis == "manual" else 2
+                        primary[pid].append(((rank, 0), key))
+                    elif primary_candidate and assignment is None and not shared:
+                        primary[pid].append(((1, info["observed_days"]), key))
                     elif info.get("regular") and not info.get("shared") and not shared and row["shared_count"] == 1:
                         primary[pid].append(((0, info["observed_days"]), key))
                 elif info["confidence"] != "rejected":

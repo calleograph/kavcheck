@@ -1,5 +1,5 @@
 /** Клиент раздела «Инвентаризация»: типы и вызовы /api/v1/inv/*. Отдельно от api.ts — раздел изолирован по маршрутам, компонентам и логике. */
-import { ApiError, csrfToken, qs, req } from "../../api";
+import { ApiError, csrfToken, qs, rawPost, req } from "../../api";
 
 export type Q = Record<string, string | number | boolean | undefined | null>;
 export type Perm = "view" | "create" | "edit" | "location" | "people" | "docs" | "repair" | "writeoff" | "count" | "import" | "refs" | "keys" | "templates";
@@ -13,6 +13,7 @@ export interface Meta {
 }
 export type Role = "user" | "owner" | "resp" | "mol" | "it";
 export interface OwnerCandidate { name: string; login: string; basis: string; days: number; span_days: number; automatic: boolean }
+export interface LogonImportResult { events: number; hosts: number; unmatched: number; skipped: number }
 export interface Asset {
   id: number; uid: string; inv_no: string; acc_no: string; serial: string; name: string; hostname: string; label: string; type_id: number | null; type: string; cls: string; cls_ru: string;
   ownership: "corporate" | "personal" | null; ownership_ru: string;
@@ -142,6 +143,8 @@ export const inv = {
   byHost: (source: string, host: number) => req<{ asset: Asset | null; candidates: Asset[]; can_link: boolean; can_create: boolean; can_people?: boolean; hidden?: boolean; host_name?: string }>("GET", `/inv/by-host${qs({ source, host })}`),
   kscHosts: (p: Q) => req<Page<KscHost> & { note?: string; hidden_old?: number | null }>("GET", `/inv/ksc/hosts${qs(p)}`),
   kscImport: (hosts: { source_id: string; host_id: number }[], status_id?: number | null, location_id?: number | null) => req<{ created: number; skipped: number; ids: number[] }>("POST", "/inv/ksc/import", { hosts, status_id, location_id }),
+  logonImport: (source_id: string, from_at: string, to_at: string, file: File) =>
+    rawPost<LogonImportResult>(`/inv/logons/import${qs({ source_id, from_at, to_at, complete: true })}`, file),
   views: (page: string) => req<{ items: View[] }>("GET", `/inv/views${qs({ page })}`),
   addView: (page: string, name: string, params: Record<string, string>, shared: boolean) => req<{ id: number }>("POST", "/inv/views", { page, name, params, shared }),
   delView: (id: number) => req<{ ok: boolean }>("DELETE", `/inv/views/${id}`),

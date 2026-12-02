@@ -394,14 +394,14 @@ async def devices(db, source_ids, people, now, manual=None, *, diagnostics=None,
                     {"os": os, "platform": (raw or {}).get("platform")}) == "workstation"
                 fresh_workstation = bool(is_workstation and fresh_snapshot and connected is not None
                                          and now - CURRENT_AGE <= connected <= now)
-                can_assign = (reliable_poll and fresh_workstation and not shared and hid not in unexplained and not infos
-                              and not (asset and (asset.user_id or asset.owner_id)))
+                can_rank_primary = (reliable_poll and fresh_workstation and not shared and hid not in unexplained and not infos
+                                    and not (asset and (asset.user_id or asset.owner_id)))
                 pairs = {}
                 for pid in sorted(assigned.keys() | observed.keys()):
                     seen = observed.get(pid)
                     info = assess(assigned.get(pid, ()), seen, shared, fresh_workstation=fresh_workstation)
-                    if can_assign and seen and seen.assignment_eligible(now):
-                        info["_stable_assignment"] = True
+                    if can_rank_primary and seen and seen.primary_eligible(now):
+                        info["_primary_candidate"] = True
                     pairs[pid] = info
                 yield device_row(f"ksc:{sid}:{hid}", name=name, source_id=sid, host_id=hid, asset=asset, asset_id=ref.id if ref else None,
                                  kind=typ if asset else None, raw=raw,

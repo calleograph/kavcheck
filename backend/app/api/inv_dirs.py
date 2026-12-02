@@ -2,13 +2,15 @@
 типы лицензий, категории программ), дополнительные свойства, сотрудники учёта (свои и перенесённые из BI и адресной книги)."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from collections import defaultdict
-from datetime import timedelta
+from datetime import timedelta, timezone
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,13 +23,41 @@ from ..devices.users import qualified_address
 from ..employee_protection import service as protection
 from ..inventory import core as C
 from ..inventory import model as M
-from ..inventory import owners
-from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
+from ..inventory import logon_import, owners
+from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource, utcnow
 from ..search import column_like
 from .ad import _run as read_ad, ad_user
 from .inv import Ix, audit, bad, get_asset, inv_ctx, prop_out
 
 router = APIRouter(prefix="/inv", tags=["inventory"])
+
+
+@router.post("/logons/import")
+async def import_logons(request: Request, source_id: UUID, from_at: AwareDatetime, to_at: AwareDatetime, complete: bool,
+                        ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    """Загрузить полный за указанный интервал XML событий 4624 для компьютеров выбранного источника."""
+    if not ix.su.is_admin or not ix.su.can_use_source(source_id):
+        raise HTTPException(status_code=403, detail="Импорт журнала доступен администратору")
+    ix.acc.need("people")
+    src = await db.get(KscSource, source_id)
+    if src is None or not src.is_active:
+        raise HTTPException(status_code=404, detail="Действующий источник KSC не найден")
+    start, end = from_at.astimezone(timezone.utc), to_at.astimezone(timezone.utc)
+    if not complete or start >= end or end > utcnow():
+        raise HTTPException(status_code=422, detail="Укажите завершённый интервал и подтвердите полноту выгрузки событий 4624 без фильтра по пользователям")
+    payload = bytearray()
+    async for chunk in request.stream():
+        if len(payload) + len(chunk) > logon_import.MAX_BYTES:
+            raise HTTPException(status_code=413, detail="XML журнала больше 8 МБ. Разделите выгрузку на смежные интервалы")
+        payload.extend(chunk)
+    try:
+        records, events = await asyncio.to_thread(logon_import.parse, payload, start, end)
+    except logon_import.InvalidLogons as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result = {"events": events, **await logon_import.store(db, source_id, start, end, records)}
+    audit(db, ix, "logons.import", str(source_id), result)
+    await db.commit()
+    return result
 
 
 # ------------------------------------------------------------------------------------------------ местоположения

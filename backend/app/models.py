@@ -1970,6 +1970,16 @@ class InvGeoRule(Base):
     data: Mapped[dict] = mapped_column(JSONType, nullable=False)
 
 
+class InvLogonHistory(Base):
+    """Подтверждённый интервал журнала Windows и наблюдения учётных записей по компьютеру KSC."""
+    __tablename__ = "inv_logon_history"
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    from_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    to_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    observations: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+
+
 class InvOwnerCandidate(Base):
     """Подготовленное предложение для конкретной версии карточки без владельца."""
     __tablename__ = "inv_owner_candidates"

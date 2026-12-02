@@ -52,8 +52,13 @@ async def test_worker_owner_and_candidate_workflow(client, app, monkeypatch):
         return {}, {disputed}, {}
 
     async def sessions(db, source_id, assets, at):
-        assert all(a.id != disputed for a in assets)
-        return {a.id: observation(a.id, a.id != manual) for a in assets}
+        assert {a.id for a in assets} == {manual}
+        return {manual: observation(manual, False)}
+
+    async def logons(db, source_id, assets, at):
+        assert disputed not in {a.id for a in assets}
+        confirmed = {a.id: observation(a.id) for a in assets if a.id != manual}
+        return confirmed, set(confirmed)
 
     async def bi_links(db, source_id, host_ids, *, now):
         assert source_id == sid and already not in host_ids
@@ -61,6 +66,7 @@ async def test_worker_owner_and_candidate_workflow(client, app, monkeypatch):
 
     monkeypatch.setattr(owner_evidence, "workplace_candidates", reviews)
     monkeypatch.setattr(owner_evidence, "session_candidates", sessions)
+    monkeypatch.setattr(owner_evidence, "logon_candidates", logons)
     monkeypatch.setattr(owner_bi, "candidates", bi_links)
     assert await owners.collect(app.state.session_maker, Lease(), sid) == {"checked": 7, "assigned": 4, "suggested": 1}
 

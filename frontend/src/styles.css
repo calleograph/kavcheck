@@ -321,6 +321,7 @@ button.sp-seg { cursor: pointer; }
 .btn.ghost.danger { --b-fg: var(--danger-text); color: var(--danger-text); }
 .btn.ghost.danger:hover:not(:disabled) { --b-bg: var(--danger-bg); }
 .btn.mini { min-height: 26px; padding: 2px 8px; font-size: var(--fs-sm); border-radius: var(--radius-sm); gap: 5px; }
+.btn.wrap { max-width: 100%; text-align: left; white-space: normal; }
 .owner-actions { display: grid; justify-items: start; gap: 6px; min-width: 0; max-width: 100%; }
 .kv dd .owner-actions { margin-top: 10px; }
 .owner-suggestion { max-inline-size: min(100%, 36ch); }

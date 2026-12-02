@@ -458,7 +458,7 @@ export async function req<T>(method: string, path: string, body?: unknown, opts:
 }
 export const qs = (o: Record<string, string | number | boolean | undefined | null>) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v)); const s = p.toString(); return s ? `?${s}` : ""; };
 
-async function rawPost<T>(path: string, data: ArrayBuffer): Promise<T> {
+export async function rawPost<T>(path: string, data: ArrayBuffer | Blob): Promise<T> {
   const r = await fetch(`/api/v1${path}`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream", ...(sourceId ? { "X-Source-Id": sourceId } : {}) }, body: data, credentials: "same-origin" });
   if (!r.ok) {
     let msg = `Ошибка ${r.status}`; let detail: unknown = null;

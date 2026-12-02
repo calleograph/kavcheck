@@ -14,6 +14,7 @@ import { Dock, Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmtDate, num, plural } from "../../util";
 import { InvZoneSelect, KscBadge, LocCell, LocationPicker, PersonPicker, RefSelect, StBadge, refsOf, shortLabel, useInv } from "./InvBits";
 import { InvBulkEdit, filtersForBulk, toggleAssetMarks, type BulkMode } from "./InvBulkEdit";
+import { InvLogonImport } from "./InvLogonImport";
 import { useInvReport } from "./InvReport";
 import { FILTER_KEYS, inv, type Asset, type BulkSelection, type Group, type KscHost, type View } from "./invApi";
 
@@ -70,6 +71,9 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const [bulk, setBulk] = useState<{ selection: BulkSelection; count: number; mode?: BulkMode } | null>(null);
   const closeBulk = useCallback(() => setBulk(null), []);
   const [kscOpen, setKscOpen] = useState(sp.get("ksc_import") === "1");
+  const [logonOpen, setLogonOpen] = useState(false);
+  const logonSources = ctx.sources.filter((s) => s.is_active);
+  const closeLogon = useCallback(() => setLogonOpen(false), []);
   const rep = useInvReport();
   const [toast, show] = useToast();
   const listProps = meta.props.filter((p) => p.active && p.in_list);
@@ -115,6 +119,8 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <div className="row wrap">
           {views.length > 0 && <label className="field inline"><span className="sr-only">Сохранённые фильтры</span><select value="" onChange={(e) => { const v = views.find((x) => String(x.id) === e.target.value); if (v) setSp(new URLSearchParams(v.params), { replace: true }); }}>
             <option value="">Сохранённые фильтры…</option>{views.map((v) => <option key={v.id} value={v.id}>{v.name}{v.shared ? " (общий)" : ""}</option>)}</select></label>}
+          {ownerQueue && ctx.me.user.is_admin && can("people") && logonSources.length > 0 &&
+            <button type="button" className="btn" onClick={() => setLogonOpen(true)}><Icon name="upload" size={16} />Загрузить журнал входов</button>}
           {can("create") && <button className="btn" onClick={() => setKscOpen(true)}><Icon name="monitor" size={16} />Из KSC</button>}
           {can("create") && <Link className="btn primary" to="/inventory/assets/new"><Icon name="plus" size={16} />Добавить</Link>}
         </div>
@@ -156,7 +162,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         count={{ n: list.initial ? null : list.total, noun: ["единица", "единицы", "единиц"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
         extra={<>
           <label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>
-          {ownerQueue && can("people") && <button type="button" className="btn mini" disabled={!selectable || !list.total}
+          {ownerQueue && can("people") && <button type="button" className="btn mini wrap" disabled={!selectable || !list.total}
             onClick={() => ownerBulk("owner_from_user", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
         </>}
         report={{ onClick: openReport, disabled: reportDisabled, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
@@ -216,6 +222,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <button className="btn mini icon" onClick={clear} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
       </Dock>}
       {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} />}
+      {logonOpen && <InvLogonImport sources={logonSources} preferred={f.ksc_source_id || (ctx.all ? undefined : ctx.current?.id)} onClose={closeLogon} />}
       {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); show(`Создано карточек: ${n}`); }} />}
       {rep.node}
       {toast}

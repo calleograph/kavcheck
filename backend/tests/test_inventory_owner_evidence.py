@@ -1,11 +1,18 @@
-"""Подтверждённый пользователь за 30 дней и решения администратора из рабочих мест."""
+"""Журнал входов Windows, наблюдения KSC и решения администратора из рабочих мест."""
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy import select
+
+from app.api import inv_dirs
 from app.devices.users import record_verified_observations
+from app.inventory import owners
 from app.inventory.owner_evidence import session_candidates, sid_digest, workplace_candidates
 from app.models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, EmployeeWorkplaceDecision, InvAsset,
-                        KscSource, LdapConnection, ZcHost, ZcSource)
+                        InvHistory, InvLogonHistory, KscSource, LdapConnection, ZcHost, ZcSource)
+from tests.conftest import login
+from tests.test_inventory_logon_import import PATH, event, events
+from tests.test_inventory_owners import Lease
 
 NOW = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 POLL = NOW - timedelta(hours=2)
@@ -50,6 +57,74 @@ def observation(sid, login, days, *, domain="EXAMPLE", kind="user", verified=Tru
                       verified_observations={"stamps": [t.isoformat() for t in stamps]} if verified else None)
 
 
+def logon(sid, day, login="alpha", domain="EXAMPLE"):
+    return {"at": (POLL - timedelta(days=day)).isoformat(), "sid": sid, "domain": domain, "login": login}
+
+
+async def test_archive_assigns_owner_and_responsible_on_first_pass_without_polling(app, client, monkeypatch):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    monkeypatch.setattr(owners, "utcnow", lambda: NOW)
+    monkeypatch.setattr(inv_dirs, "utcnow", lambda: NOW)
+    async with app.state.session_maker() as db:
+        _, (alpha, _bravo, admin) = await directory(db)
+        sid, asset, state = await source(db)
+        asset_id, host = asset.id, asset.hostname
+        alpha.sid = "S-1-5-21-1001-1002-1003-1100"
+        admin.sid = "S-1-5-21-1001-1002-1003-1101"
+        alpha_sid, admin_sid = alpha.sid, admin.sid
+        await db.delete(state)
+        await db.commit()
+    start, end = POLL - timedelta(days=21), POLL + timedelta(minutes=1)
+    payload = events(
+        *(event(POLL - timedelta(days=day), host=host, user="alpha", sid=alpha_sid) for day in (0, 5, 11, 16, 21)),
+        event(POLL - timedelta(days=2), host=host, user="example-admin", sid=admin_sid),
+        event(POLL - timedelta(days=1), host=host, user="alpha", sid="S-1-5-21-1004-1005-1006-1100", domain=host),
+    )
+    upload = await client.post(PATH, params={"source_id": str(sid), "from_at": start.isoformat(),
+                                            "to_at": end.isoformat(), "complete": "true"}, content=payload)
+    assert upload.status_code == 200 and upload.json()["hosts"] == 1
+    assert await owners.collect(app.state.session_maker, Lease(), sid) == {"checked": 1, "assigned": 1, "suggested": 0}
+    async with app.state.session_maker() as db:
+        asset = await db.get(InvAsset, asset_id)
+        assert asset.owner_id and asset.resp_id == asset.owner_id
+        record = await db.scalar(select(InvHistory).where(InvHistory.asset_id == asset.id))
+        assert record.changes and "4624" in record.basis and "21 дн." in record.basis
+
+
+async def test_archive_conflicts_and_short_coverage_cannot_be_overridden_by_same_ksc_session(app):
+    async with app.state.session_maker() as db:
+        run, (alpha, bravo, _admin) = await directory(db)
+        sid, asset, _state = await source(db)
+        alpha.sid = "S-1-5-21-1001-1002-1003-1100"
+        bravo.sid = "S-1-5-21-1001-1002-1003-1102"
+        full = [logon(alpha.sid, day) for day in (0, 5, 11, 16, 21)]
+        archive = InvLogonHistory(source_id=sid, host_id=21, from_at=POLL - timedelta(days=22),
+                                  to_at=POLL + timedelta(minutes=1), observations=full)
+        db.add_all([archive, observation(sid, "alpha", FULL_MONTH)])
+        await db.flush()
+
+        async def prepared():
+            return (await owners.prepare(db, sid, [asset], NOW)).get(asset.id)
+
+        assert (await prepared())["automatic"]
+        for competitor in (bravo.sid, "S-1-5-21-1004-1005-1006-1100"):
+            archive.observations = [*full, logon(competitor, 16, "bravo")]
+            await db.flush()
+            proposal = await prepared()
+            assert proposal["via"] == owners.DOMAIN_HISTORY and not proposal["automatic"]
+        archive.observations = [logon(bravo.sid, 0, "bravo"), full[0]]
+        await db.flush()
+        assert await prepared() is None
+        archive.observations = full
+        archive.from_at = POLL - timedelta(days=20)
+        await db.flush()
+        assert not (await prepared())["automatic"]
+        archive.from_at = POLL - timedelta(days=22)
+        run.coverage = {"privileged_groups_complete": False}
+        await db.flush()
+        assert not (await prepared())["automatic"]
+
+
 async def test_exclusive_month_excludes_transitive_admin_local_service_and_other_ksc_source(app):
     async with app.state.session_maker() as db:
         _, (alpha, *_others) = await directory(db)
@@ -63,13 +138,13 @@ async def test_exclusive_month_excludes_transitive_admin_local_service_and_other
         assert found.guid == alpha.guid
         assert found.full_name == "Alpha Example" and found.login == f"alpha@{DOMAIN}"
         assert found.department == "Engineering" and found.email == f"staff-alpha@{DOMAIN}"
-        assert found.automatic and found.observed_days == 8 and found.span_days == 30
+        assert not found.automatic and found.observed_days == 8 and found.span_days == 30
 
 
-async def test_dominant_candidate_needs_a_full_exclusive_and_current_history(app):
+async def test_ongoing_polled_session_suggests_but_never_assigns(app):
     async with app.state.session_maker() as db:
-        run, (alpha, *_others) = await directory(db)
-        sid, asset, state = await source(db)
+        _, (alpha, *_others) = await directory(db)
+        sid, asset, _ = await source(db)
         best = observation(sid, "alpha", FULL_MONTH)
         second = observation(sid, "bravo", [14])
         db.add_all([best, second])
@@ -94,26 +169,11 @@ async def test_dominant_candidate_needs_a_full_exclusive_and_current_history(app
         db.add(older)
         best.verified_observations = observation(sid, "alpha", [0, 5, 11, 16, 21]).verified_observations
         await db.flush()
-        assert (await candidate()).span_days == 21 and (await candidate()).automatic
+        assert (await candidate()).span_days == 21 and not (await candidate()).automatic
         await db.delete(older)
         best.verified_observations = observation(sid, "alpha", [0, 2, 20, 30]).verified_observations
         await db.flush()
         assert not (await candidate()).automatic
-        best.verified_observations = observation(sid, "alpha", FULL_MONTH).verified_observations
-        state.error = "Temporary example error"
-        await db.flush()
-        assert not (await candidate()).automatic
-        state.error = None
-        run.notes = ["Группа «Administrators» не прочитана: ошибка примера"]
-        await db.flush()
-        assert not (await candidate()).automatic
-        run.notes = []
-        run.domain = f"Example directory (OU=Staff,{DN})"
-        await db.flush()
-        assert not (await candidate()).automatic
-        run.coverage = {"privileged_groups_complete": True}
-        await db.flush()
-        assert (await candidate()).automatic
 
 
 async def test_sid_attests_short_domain_login_and_admin_without_upn(app):
@@ -132,7 +192,7 @@ async def test_sid_attests_short_domain_login_and_admin_without_upn(app):
         db.add_all([a, b, local_system])
         await db.flush()
         result = (await session_candidates(db, sid, [asset], NOW))[asset.id]
-        assert result.guid == alpha.guid and result.automatic
+        assert result.guid == alpha.guid and not result.automatic
         a.verified_observations = {**a.verified_observations, "sid_hash": sid_digest("S-1-5-21-1001-1002-1003-1102")}
         await db.flush()
         assert not await session_candidates(db, sid, [asset], NOW)
@@ -184,7 +244,7 @@ async def test_local_alias_and_generic_directory_record_are_never_suggestions(ap
         await db.delete(local)
         await db.flush()
         found = (await session_candidates(db, sid, [asset], NOW))[asset.id]
-        assert found.guid == bravo.guid and found.automatic
+        assert found.guid == bravo.guid and not found.automatic
 
 
 async def test_completed_ambiguous_poll_blocks_assignment_after_identity_recovers(app):

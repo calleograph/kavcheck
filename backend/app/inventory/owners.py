@@ -17,11 +17,12 @@ from ..services.resources import RES
 from . import core as C, model as M, owner_bi, owner_evidence
 
 KIND = "inv_owners"
-POLICY = 2
+POLICY = 3
 INTERVAL = timedelta(minutes=30)
 BATCH = 100
 ACTOR = "KAV Checker (закрепление владельца)"
 PUBLIC_FIELDS = ("name", "login", "basis", "days", "span_days", "automatic")
+DOMAIN_HISTORY = "windows_logon"
 log = logging.getLogger(__name__)
 
 
@@ -68,7 +69,7 @@ async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
     """Call under an asset row lock. Return the assigned person or leave the card unchanged."""
     await xact_lock(db, "inventory:ad-owner")
     person, conflict = await find_person(db, data["key"], data["login"], data["email"])
-    domain_assignment = not manual and data["via"] == "ksc_history"
+    domain_assignment = not manual and data["via"] == DOMAIN_HISTORY
     if conflict or (asset.owner_id is not None and (
         not domain_assignment or asset.resp_id is not None or person is None or asset.owner_id != person.id
     )) or (
@@ -129,9 +130,14 @@ async def prepare(db, source_id, assets, now):
     fallback = [a for a in assets if not result.get(a.id, {}).get("automatic") and a.id not in disputed
                 and a.cls in ("workstation", "laptop")]
     by_id = {a.id: a for a in fallback}
-    for i, e in (await owner_evidence.session_candidates(db, source_id, fallback, now)).items():
+    logons, covered = await owner_evidence.logon_candidates(db, source_id, fallback, now)
+    observed = await owner_evidence.session_candidates(
+        db, source_id, [a for a in fallback if a.id not in covered and a.owner_id is None], now)
+    for i, e in (logons | observed).items():
         if e.guid not in rejected.get(i, ()):
             data = session_data(e)
+            if i in logons:
+                data.update(via=DOMAIN_HISTORY, basis="Журнал входов Windows (событие 4624)")
             data["automatic"] &= by_id[i].ksc_host_id not in blocked and not rejected.get(i)
             known = result.get(i)
             if not known or (data["key"] == known["key"] and (data["automatic"] or data["days"])):
@@ -144,6 +150,7 @@ async def collect(sm, lease, source_id):
     access = C.Access(frozenset({"people"}))
     while True:
         async with sm() as db:
+            await xact_lock(db, f"inventory:logons:{source_id}")
             await xact_lock(db, "employee_workplace_decisions")
             assets = list(await db.scalars(select(InvAsset).where(
                 InvAsset.ksc_source_id == source_id, InvAsset.id > cursor, *eligible(),
@@ -165,7 +172,7 @@ async def collect(sm, lease, source_id):
                 if person:
                     changed += 1
                 if data and not person and asset.owner_id is None and data["login"] and not (
-                    data["via"] == "ksc_history" and data["automatic"]
+                    data["via"] == DOMAIN_HISTORY and data["automatic"]
                 ):
                     data = {**data, "automatic": False, "policy": POLICY}
                     expires = now + INTERVAL * 4
