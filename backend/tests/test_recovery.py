@@ -3,7 +3,7 @@
 import asyncio
 import os
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select, update
@@ -250,7 +250,13 @@ async def test_a_job_led_by_another_worker_is_not_hijacked_on_restart(app):
 
 
 # ---- 9, 10. сбой процесса посреди расчёта EOL и повторный запуск
-async def test_killed_eol_calculation_resumes_and_keeps_previous_result(app):
+async def test_killed_eol_calculation_resumes_and_keeps_previous_result(app, monkeypatch):
+    class FixtureDate(date):
+        @classmethod
+        def today(cls):
+            return TODAY
+
+    monkeypatch.setattr(C, "date", FixtureDate)
     a, b = await seed_many(app, 2)
     sm = app.state.session_maker
     from tests.test_eol_multisource import run
