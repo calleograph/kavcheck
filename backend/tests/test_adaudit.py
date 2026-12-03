@@ -41,7 +41,7 @@ U = {
     "petrov": dict(cn="Петров Пётр", pwd=200, llt=200, created=900),                                                  # обычная: старый пароль, давно не входила (по llt), но DC знает свежий вход
     "adm.sidorov": dict(cn="Сидоров (адм.)", pwd=45, llt=2, created=300, uac=512 | 0x10000),                         # в Domain Admins: административная, бессрочный пароль, пароль старше 30 дн.
     "svc_backup": dict(cn="svc_backup", pwd=100, llt=1, created=800, uac=512 | 0x10000, servicePrincipalName="MSSQLSvc/db1.example.local", description="Служба резервного копирования"),
-    "svc_old": dict(cn="svc_old", pwd=220, llt=1, created=800, uac=512 | 0x10000, servicePrincipalName="HTTP/app.example.local"),
+    "svc_old": dict(cn="svc_old", pwd=220, llt=1, created=800, uac=512 | 0x10000 | 0x80000, servicePrincipalName="HTTP/app.example.local"),
     "svc_lonely": dict(cn="svc_lonely", pwd=10, llt=1, created=100),                                                  # только по имени похожа на сервисную — «не определено»
     "podr.kuzmin": dict(cn="Кузьмин (подрядчик)", pwd=10, llt=1, created=60, employeeType="contractor"),            # подрядчик без срока действия
     "new.user": dict(cn="Новый Сотрудник", pwd=None, llt=None, created=5),                                          # новая: пароль выдан, ещё не входила — без замечаний
@@ -89,6 +89,18 @@ def dirfake(monkeypatch):
 
 
 CFG = LdapConfig(id="c1", name="Домен", host="dc1.corp.example.local", base_dn=BASE, domain_dns="corp.example.local")
+
+
+def test_unconstrained_kerberos_delegation_uses_exact_uac_flag():
+    policy = K.Policy(pwd_days={"user": 90})
+    base = {"enabled": True, "pwd_last_set": ago(10), "last_logon": ago(1)}
+
+    def codes(**account):
+        return {f["code"]: f["severity"] for f in K.evaluate({**base, **account}, "user", policy, NOW)}
+
+    assert codes(uac=0x200 | 0x80000)["unconstrained_delegation"] == "high"
+    assert "unconstrained_delegation" not in codes(uac=0x200 | 0x1000000)
+    assert "unconstrained_delegation" not in codes(uac=0x202 | 0x80000, enabled=False)
 
 
 def test_ldap_nonzero_result_with_rows_is_partial(monkeypatch):
@@ -240,6 +252,10 @@ async def test_full_audit_run_findings_decisions_reports_and_access(client, app,
     sv = next(f for f in (await client.get("/api/v1/adaudit/findings", params={"q": "svc_backup", "code": "pne"})).json()["items"])
     assert sv["status"] == "review"
     assert {"pne", "service_no_owner"} <= codes["svc_old"] and next(f for f in (await client.get("/api/v1/adaudit/findings", params={"q": "svc_old", "code": "pne"})).json()["items"])["status"] == "violation"
+    delegation = (await client.get("/api/v1/adaudit/findings", params={"code": "unconstrained_delegation"})).json()
+    assert delegation["total"] == 1 and delegation["items"][0]["login"] == "svc_old"
+    exported = await client.post("/api/v1/quick/preview", json={"kind": "quick_adaudit", "params": {"code": "unconstrained_delegation"}})
+    assert exported.status_code == 200 and [f["login"] for f in exported.json()["items"]] == ["svc_old"]
     assert "pwd_age" in codes["petrov"] and "inactive" not in codes["petrov"]
     assert "undefined" in codes["svc_lonely"] and "no_expiry" in codes["podr.kuzmin"]
     assert "new.user" not in codes                                                                                        # новой учётной записи даётся срок

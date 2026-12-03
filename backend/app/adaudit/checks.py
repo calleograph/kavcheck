@@ -28,6 +28,7 @@ CHECK_RU = {
     "pwd_not_required": "Пароль не обязателен (PASSWD_NOTREQD)",
     "reversible": "Пароль хранится с обратимым шифрованием",
     "no_preauth": "Отключена предварительная проверка Kerberos",
+    "unconstrained_delegation": "Неограниченное делегирование Kerberos",
     "not_protected": "Административная учётная запись вне группы Protected Users",
     "logon_restrict": "Ограничение интерактивного входа не подтверждено",
     "service_no_desc": "Сервисная учётная запись без описания назначения",
@@ -192,6 +193,9 @@ def evaluate(acc: dict, category: str, pol: Policy, now: datetime, op: dict | No
         out.append(_f("reversible", "high", "в userAccountControl установлен флаг ENCRYPTED_TEXT_PWD_ALLOWED"))
     if uac & 0x400000:
         out.append(_f("no_preauth", "high", "флаг DONT_REQ_PREAUTH: хеш пароля можно получить без аутентификации (AS-REP)"))
+    if uac & 0x80000:
+        out.append(_f("unconstrained_delegation", "high",
+                      "флаг TRUSTED_FOR_DELEGATION в userAccountControl разрешает неограниченное делегирование Kerberos"))
     limit = pol.pwd_days.get(category if category in pol.pwd_days else "user", 90)
     since = f"пароль не менялся с {pls:%d.%m.%Y} ({age} дн.)" if pls else "дата смены пароля неизвестна"
     if acc.get("pne"):

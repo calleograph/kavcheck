@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, ValidationInfo, field_validator, model_validator
 
+from ..adaudit.group_scope import GroupKey, MAX_EXCLUDED_GROUPS
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..inventory.geography import GeoFilters, RulePreview
 from ..roles import ROLE_PATTERN
@@ -405,13 +406,14 @@ class QuickHier(Params):
 
 class QuickAdAudit(Params):
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
-    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|unused|privileged|findings|audit|summary|groups|changes)$")
+    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
     run: str = Field(default="", max_length=40)
     q: str = Field(default="", max_length=200)
     category: str = Field(default="", pattern=r"^(|user|admin|service|temp|contractor|undefined)$")
     code: str = Field(default="", max_length=24)
     severity: str = Field(default="", pattern=r"^(|critical|high|medium|low|high_or_critical)$")
     ou: str = Field(default="", max_length=200)
+    exclude_group: list[GroupKey] = Field(default_factory=list, max_length=MAX_EXCLUDED_GROUPS)
     state: str = Field(default="", pattern=r"^(|enabled|disabled)$")
     include_inactive: bool = False
     account_view: str = Field(default="", pattern=r"^(|enabled|disabled|locked|must_change|expired|new|pne|privileged|inactive|never|with_findings|reset|no_logs_op)$")

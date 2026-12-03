@@ -16,8 +16,11 @@ from ldap3.utils.dn import parse_dn
 from ..ad import client as C
 from ..ad import filters as F
 from ..auth.ldap import LdapConfig, LdapError, escape_filter
+from . import group_scope as G
+from . import krbtgt
 
 MAX_USERS = 300_000
+MAX_GROUPS = 100_000
 CHAIN = "1.2.840.113556.1.4.1941"
 ATTRS = ["sAMAccountName", "displayName", "cn", "userPrincipalName", "mail", "description", "title", "department", "company", "manager", "info", "userAccountControl",
          "msDS-User-Account-Control-Computed", "pwdLastSet", "accountExpires", "lastLogonTimestamp", "whenCreated", "whenChanged", "lockoutTime", "memberOf", "primaryGroupID",
@@ -36,6 +39,9 @@ class Collected:
     truncated: bool = False
     domain: str = ""
     privileged_groups_complete: bool = False
+    krbtgt_password_set_at: str | None = None
+    group_catalog: dict = field(default_factory=dict)
+    group_membership: str = "partial"
 
 
 def _dt(iso: str | None) -> datetime | None:
@@ -77,7 +83,7 @@ def account(e: dict, login_attr: str, priv: dict[str, set[str]], protected: set[
     privileged = sorted(g for g, members in priv.items() if low in members)
     if F.int_of(v, "primaryGroupID") == 512 and "Domain Admins" not in privileged:
         privileged.append("Domain Admins")
-    member_of = F.many(v, "memberOf")
+    member_of = G.member_of(v)
     return {"guid": F.first(v, "objectGUID")[:40], "sid": F.first(v, "objectSid")[:190], "dn": dn, "ou": F.ou_path(dn)[:1000],
             "login": (F.first(v, login_attr) or F.first(v, "sAMAccountName"))[:256], "name": (F.first(v, "displayName") or F.first(v, "cn"))[:300], "upn": F.first(v, "userPrincipalName")[:300],
             "mail": F.first(v, "mail")[:300], "description": F.first(v, "description")[:500], "title": F.first(v, "title")[:300], "department": F.first(v, "department")[:300], "company": F.first(v, "company")[:300],
@@ -85,7 +91,9 @@ def account(e: dict, login_attr: str, priv: dict[str, set[str]], protected: set[
             "uac": uac, "enabled": not uac & F.UAC_DISABLED, "locked": locked, "pne": bool(uac & F.UAC_NO_EXPIRE), "pwd_expired": bool(comp is not None and comp & F.UAC_PWD_EXPIRED),
             "must_change": pwd_raw == "0", "pwd_last_set": _dt(F.filetime(pwd_raw)), "expires": _dt(F.filetime(F.first(v, "accountExpires"))),
             "llt": _dt(F.filetime(F.first(v, "lastLogonTimestamp"))), "created": _dt(F.gen_time(F.first(v, "whenCreated"))), "changed": _dt(F.gen_time(F.first(v, "whenChanged"))),
-            "groups": [F.cn_of(d) for d in member_of][:200], "group_dns": [d.lower() for d in member_of][:500], "privileged": privileged,
+            "groups": [F.cn_of(d) for d in member_of][:200], "group_dns": [d.casefold() for d in member_of], "privileged": privileged,
+            "primary_group_id": F.int_of(v, "primaryGroupID"),
+            "group_range_partial": any(name.startswith("memberof;range=") for name in v),
             "protected": None if protected is None else low in protected, "special": sorted(k for k, m in special.items() if low in m),
             "spn": bool(F.many(v, "servicePrincipalName")), "workstations": F.first(v, "userWorkstations")[:300], "admin_count": F.int_of(v, "adminCount") or 0,
             "attrs": {a.lower(): F.many(v, a) for a in attr_names}}
@@ -103,6 +111,7 @@ def read_domain(cfg: LdapConfig, *, extra_filter: str = "", admin_groups: list[s
     dom_sid = next((F.domain_sid(F.first(F.values(e), "objectSid")) for e in ents if F.first(F.values(e), "objectSid")), "")
     progress("привилегированные группы")
     domain_base = _domain_base(cfg.base_dn)
+    out.krbtgt_password_set_at = krbtgt.read_password_set_at(cfg, domain_base)
     group_base = domain_base or cfg.base_dn
     out.privileged_groups_complete = bool(domain_base and dom_sid and not out.truncated)
 
@@ -146,6 +155,16 @@ def read_domain(cfg: LdapConfig, *, extra_filter: str = "", admin_groups: list[s
     for g in rule_groups:                                                     # группы из правил классификации: членство с учётом вложенности
         read_members(special, g, f"(|(cn={escape_filter(g)})(distinguishedName={escape_filter(g)}))", configured=True, required=True)
     out.accounts = [account(e, cfg.login_attribute, priv, protected, special, list(attr_names)) for e in ents]
+    progress("членство в группах для фильтров")
+    try:
+        groups, partial = C.run_search(cfg, group_base, "(objectClass=group)", ["cn", "objectSid", "memberOf"],
+                                       max_n=MAX_GROUPS, page=1000, time_limit=180)
+    except LdapError:
+        groups, partial = [], True
+    out.group_catalog, incomplete = G.catalog(groups, out.accounts)
+    out.group_membership = "partial" if partial or incomplete or out.truncated or not domain_base else "complete"
+    if out.group_membership == "partial":
+        out.notes.append("Каталог групп прочитан не полностью. Фильтр исключает только подтверждённое членство.")
     progress("контроллеры домена")
     try:
         dcs, _t = C.run_search(cfg, cfg.base_dn, "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))", ["dNSHostName", "cn"], max_n=200)

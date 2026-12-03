@@ -1992,6 +1992,18 @@ tr[aria-current="true"] > td { background: var(--accent-soft); }
 .zone-top p { margin: 0; }
 
 /* ------------------------------------------------------------------ аудит домена */
+.ada-group-picker { min-width: 0; display: grid; gap: 8px; }
+.ada-group-picker p { margin: 0; }
+.ada-group-picker input[type="search"] { max-width: 32rem; }
+.ada-group-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 2px 12px; max-height: 14rem; overflow: auto; margin: 0; padding: 2px; list-style: none; }
+.ada-group-options li { min-width: 0; }
+.ada-group-options .check { min-height: 40px; margin: 0; padding: 6px; border-radius: var(--radius-xs); overflow-wrap: anywhere; }
+.ada-group-options .check:hover, .ada-group-options .check:focus-within { background: var(--surface); }
+.ada-group-options .check input { flex: 0 0 auto; }
+.ada-krbtgt { margin: 12px 0; }
+.ada-krbtgt-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 8px 16px; margin: 8px 0 0; }
+.ada-krbtgt-values dt { color: var(--muted); font-size: var(--fs-sm); }
+.ada-krbtgt-values dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ada-runline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 12px; font-size: var(--fs-sm); }
 .ada-runline > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .ada-fail { flex-basis: 100%; }

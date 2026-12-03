@@ -36,15 +36,18 @@ def _priv(t):
     return cast(t.privileged, String) != "[]"
 
 
-async def groups(db, run: AdAuditRun, *, include_inactive=False) -> dict:
+async def groups(db, run: AdAuditRun, *, include_inactive=False, exclude_group=()) -> dict:
     """Привилегированные группы проверки: участники (с учётом вложенности и первичной группы), добавленные и исключённые с предыдущей проверки."""
     prev = await prev_run(db, run)
-    cur = (await db.execute(Q.accounts(run, include_inactive=include_inactive).where(_priv(A)).order_by(A.login))).scalars().all()
-    old_q = Q.accounts(prev, include_inactive=True).where(_priv(A)) if prev else None
+    cur = (await db.execute(Q.accounts(run, include_inactive=include_inactive, exclude_group=exclude_group).where(_priv(A)).order_by(A.login))).scalars().all()
+    old_q = Q.accounts(prev, include_inactive=True, exclude_group=exclude_group).where(_priv(A)) if prev else None
+    current = aliased(A)
+    same = (current.run_id == run.id, current.guid == A.guid)
     if old_q is not None and not include_inactive:
-        current = aliased(A)
         old_q = old_q.where(Q.active(A, prev.started_at),
-                            select(1).where(current.run_id == run.id, current.guid == A.guid, Q.active(current, run.started_at)).exists())
+                            select(1).where(*same, Q.active(current, run.started_at), *Q.without_groups(current, exclude_group)).exists())
+    elif old_q is not None and exclude_group:
+        old_q = old_q.where(~select(1).where(*same, ~and_(*Q.without_groups(current, exclude_group))).exists())
     old = (await db.execute(old_q.order_by(A.login))).scalars().all() if old_q is not None else []
     was = {(g, a.guid) for a in old for g in a.privileged}
     now = {(g, a.guid) for a in cur for g in a.privileged}
@@ -61,7 +64,7 @@ async def groups(db, run: AdAuditRun, *, include_inactive=False) -> dict:
     return {"prev": _iso(prev.started_at) if prev else None, "items": items}
 
 
-async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT) -> dict:
+async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, exclude_group=()) -> dict:
     """Изменения с предыдущей проверки: новые и удалённые учётные записи, отключение и включение, категория, подразделение, привилегированные группы."""
     prev = await prev_run(db, run)
     if prev is None:
@@ -69,18 +72,18 @@ async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT) -
     P = aliased(A)
     counts: dict[str, int] = {}
     items: list[dict] = []
-    scope = Q.account_scope(A, run.started_at, include_inactive)
-    new_w = (A.run_id == run.id, scope, ~exists().where(P.run_id == prev.id, P.guid == A.guid))
+    scope = (Q.account_scope(A, run.started_at, include_inactive), *Q.without_groups(A, exclude_group))
+    new_w = (A.run_id == run.id, *scope, ~exists().where(P.run_id == prev.id, P.guid == A.guid))
     counts["new"] = (await db.execute(select(func.count()).select_from(A).where(*new_w))).scalar_one()
     for a in (await db.execute(select(A).where(*new_w).order_by(A.created.desc().nulls_last(), A.login).limit(limit))).scalars():
         items.append({**mini(a, run.started_at), "kind": "new", "before": "", "after": f"категория «{K.CATEGORY_RU.get(a.category, a.category)}»"})
     if include_inactive:
-        gone_w = (P.run_id == prev.id, ~exists().where(A.run_id == run.id, A.guid == P.guid))
+        gone_w = (P.run_id == prev.id, *Q.without_groups(P, exclude_group), ~exists().where(A.run_id == run.id, A.guid == P.guid))
         counts["removed"] = (await db.execute(select(func.count()).select_from(P).where(*gone_w))).scalar_one()
         for a in (await db.execute(select(P).where(*gone_w).order_by(P.login).limit(limit))).scalars():
             m = mini(a, prev.started_at)
             items.append({**m, "kind": "removed", "before": m["state"], "after": ""})
-    chg = (await db.execute(select(A, P).join(P, and_(P.run_id == prev.id, P.guid == A.guid)).where(A.run_id == run.id, scope, or_(A.enabled != P.enabled, A.category != P.category, A.ou != P.ou,
+    chg = (await db.execute(select(A, P).join(P, and_(P.run_id == prev.id, P.guid == A.guid)).where(A.run_id == run.id, *scope, or_(A.enabled != P.enabled, A.category != P.category, A.ou != P.ou,
                                                                                                                                cast(A.privileged, String) != cast(P.privileged, String)))
                             .order_by(A.login).limit(limit))).all()
     truncated = len(chg) >= limit or counts["new"] > limit or counts.get("removed", 0) > limit

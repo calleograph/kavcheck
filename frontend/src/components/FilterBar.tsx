@@ -16,10 +16,11 @@ export function ReportButton({ onClick, disabled, title, count }: { onClick: () 
 
 /** Единая панель фильтрации: поиск и основные фильтры в одной строке, остальное — в «Все фильтры», активные условия — компактными чипами,
  *  справа — число найденных записей и предсказуемый набор кнопок (Сбросить, Обновить, Сформировать отчёт). На узком экране строка перестраивается, без горизонтальной прокрутки. */
-export function FilterBar({ search, primary, more, moreActive = 0, chips = [], onReset, count, onRefresh, refreshing, report, extra }: {
+export function FilterBar({ search, primary, more, moreLabel = "Все фильтры", moreActive = 0, chips = [], onReset, count, onRefresh, refreshing, report, extra }: {
   search?: { value: string; onChange: (v: string) => void; placeholder: string; label?: string; mask?: boolean };
   primary?: ReactNode;                                   // основные фильтры: выпадающие списки, переключатели
   more?: ReactNode;                                      // «Все фильтры»: дополнительные поля
+  moreLabel?: string;
   moreActive?: number;                                   // сколько условий внутри «Все фильтры» включено (число на кнопке)
   chips?: FilterChip[];                                  // применённые условия: у каждого свой крестик
   onReset?: () => void;
@@ -41,7 +42,7 @@ export function FilterBar({ search, primary, more, moreActive = 0, chips = [], o
         {primary}
         {more && (
           <button type="button" className={`btn ghost mini fbar-more ${open ? "on" : ""}`} aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
-            <Icon name="sliders" size={15} />Все фильтры{moreActive > 0 && <span className="fbar-badge" aria-label={`включено условий: ${moreActive}`}>{moreActive}</span>}
+            <Icon name="sliders" size={15} />{moreLabel}{moreActive > 0 && <span className="fbar-badge" aria-label={`включено условий: ${moreActive}`}>{moreActive}</span>}
           </button>)}
         <div className="fbar-actions">
           {count && <span className="fbar-count" role="status" aria-live="polite">{count.n === null ? "…" : <><b>{num(count.n)}</b> <span className="muted">{plural(count.n, ...count.noun)}</span></>}{count.hint}</span>}

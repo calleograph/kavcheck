@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Annotated
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..adaudit import checks as K
 from ..adaudit import diff as DF
 from ..adaudit import events as EV
+from ..adaudit import group_scope as G
+from ..adaudit import krbtgt as KR
 from ..adaudit import query as Q
 from ..adaudit import service as AS
 from ..auth.deps import SessionUser, get_db, require_admin, require_security
@@ -27,6 +30,7 @@ from ..services.settings import SettingsError
 
 router = APIRouter(prefix="/adaudit", tags=["adaudit"])
 DECISION_RU = {"open": "Открыто", "in_progress": "В работе", "fixed": "Отмечено устранённым", "exception": "Согласованное исключение"}
+GroupFilters = Annotated[list[G.GroupKey] | None, Query(max_length=G.MAX_EXCLUDED_GROUPS)]
 
 
 def _iso(d) -> str | None:
@@ -60,7 +64,8 @@ def _active_exception():
 
 
 @router.get("/state")
-async def state(request: Request, run: str | None = None, include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+async def state(request: Request, run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None,
+                su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Сводка раздела: последняя успешная проверка и предыдущая (для динамики), идущая или запрошенная проверка, расписание, журналы событий, открытые замечания."""
     latest = await _run(db, None)
     current = await _run(db, run) if run else latest
@@ -72,7 +77,7 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
     open_n = exc_n = None
     by_code: list[dict] = []
     if current is not None:
-        scoped = Q.findings(current, include_inactive=include_inactive)
+        scoped = Q.findings(current, include_inactive=include_inactive, exclude_group=exclude_group or ())
         q = scoped.with_only_columns(Fd.code, Fd.severity, Fd.status, D.state, func.count()).group_by(Fd.code, Fd.severity, Fd.status, D.state)
         agg: dict[str, dict] = {}
         open_n = exc_n = 0
@@ -93,13 +98,22 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
     carried = 0
     if current is not None:
         carried = (await db.execute(select(func.count()).select_from(scoped.where(Fd.runs_n > 1).subquery()))).scalar_one()
-    viewed = _run_out(current, await Q.stats(db, current, include_inactive=include_inactive)) if current else None
-    totals = await Q.totals(db, [r for r in (latest, prev) if r and r != current]) if not include_inactive else {}
+    viewed = _run_out(current, await Q.stats(db, current, include_inactive=include_inactive, exclude_group=exclude_group or ())) if current else None
+    totals = await Q.totals(db, [r for r in (latest, prev) if r and r != current], include_inactive=include_inactive,
+                            exclude_group=exclude_group or ()) if exclude_group or not include_inactive else {}
     return {"latest": viewed if current == latest else _run_out(latest, totals.get(latest.id) if latest else None),
             "viewed": viewed, "previous": _run_out(prev, totals.get(prev.id) if prev else None), "last": _run_out(last_any) if last_any is not None and (latest is None or last_any.id != latest.id) else None,
             "requested": bool(st.get("requested")), "next_run": st.get("next_run") if cfg.enabled else None, "schedule": {"enabled": cfg.enabled, "day": cfg.day_of_month, "time": cfg.schedule_time, "timezone": cfg.timezone},
             "import": {"at": _iso(imp.at), "by": imp.by, "file_name": imp.file_name, "events": imp.events, "added": imp.added, "dcs": imp.dcs} if imp else None,
+            "krbtgt": await KR.snapshot(db, current) if current else None,
             "open": open_n, "exceptions": exc_n, "carried": carried, "by_code": by_code, "policy": cfg.model_dump(include=AS.POLICY_FIELDS), "can_admin": su.is_admin}
+
+
+@router.get("/krbtgt")
+async def krbtgt_status(su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+    run = await _run(db, None)
+    return {"krbtgt": await KR.snapshot(db, run) if run else None, "run_id": str(run.id) if run else None,
+            "run_at": _iso(run.finished_at or run.started_at) if run else None, "domain": run.domain if run else ""}
 
 
 class PolicyBody(BaseModel):
@@ -130,17 +144,25 @@ async def put_policy(body: PolicyBody, request: Request, su: SessionUser = Depen
 
 
 @router.get("/groups")
-async def priv_groups(run: str | None = None, include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+async def priv_groups(run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None,
+                     su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Состав привилегированных групп в проверке и изменения с предыдущей (добавленные, исключённые)."""
     r = await _run(db, run)
-    return {"prev": None, "items": []} if r is None else await DF.groups(db, r, include_inactive=include_inactive)
+    return {"prev": None, "items": []} if r is None else await DF.groups(db, r, include_inactive=include_inactive, exclude_group=exclude_group or ())
+
+
+@router.get("/group-options")
+async def group_options(run: str | None = None, q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200), key: GroupFilters = None,
+                        su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+    return await G.available(db, await _run(db, run), key or (), q=q, limit=limit)
 
 
 @router.get("/changes")
-async def changes(run: str | None = None, include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+async def changes(run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None,
+                  su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Изменения учётных записей с предыдущей проверки."""
     r = await _run(db, run)
-    return {"prev": None, "counts": {}, "items": [], "truncated": False} if r is None else await DF.changes(db, r, include_inactive=include_inactive)
+    return {"prev": None, "counts": {}, "items": [], "truncated": False} if r is None else await DF.changes(db, r, include_inactive=include_inactive, exclude_group=exclude_group or ())
 
 
 @router.get("/policies")
@@ -184,16 +206,16 @@ def _acc_out(a: A, at: datetime) -> dict:
 async def accounts(run: str | None = None, q: str = Query("", max_length=200), category: str = Query("", pattern=r"^(|user|admin|service|temp|contractor|undefined)$"),
                    view: str = Query("", pattern=r"^(|" + "|".join(Q.ACCOUNT_VIEWS) + ")$"), include_inactive: bool = False, bucket: str = Query("", pattern=r"^(|le30|le90|le180|gt180|unknown)$"), ou: str = Query("", max_length=200),
                    sort: str = Query("risk", pattern=r"^(name|login|pwd_age|idle|created|risk|findings)$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
-                   su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+                   exclude_group: GroupFilters = None, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     r = await _run(db, run)
     if r is None:
         return {"items": [], "total": 0, "offset": offset, "limit": limit, "run": None}
-    stmt = Q.accounts(r, include_inactive=include_inactive, q=q, category=category, view=view, bucket=bucket, ou=ou)
+    stmt = Q.accounts(r, include_inactive=include_inactive, q=q, category=category, view=view, bucket=bucket, ou=ou, exclude_group=exclude_group or ())
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     col = ACC_SORT[sort]
     order = [col.desc().nulls_last() if desc else col.asc().nulls_last(), A.login]
     rows = (await db.execute(stmt.order_by(*order).offset(offset).limit(limit))).scalars().all()
-    stats = (await Q.totals(db, [r]))[r.id] if not include_inactive and view not in ("disabled", "locked", "expired") else None
+    stats = (await Q.totals(db, [r], include_inactive=include_inactive, exclude_group=exclude_group or ()))[r.id] if exclude_group or (not include_inactive and view not in ("disabled", "locked", "expired")) else None
     return {"items": [_acc_out(a, r.started_at) for a in rows], "total": total, "offset": offset, "limit": limit, "run": _run_out(r, stats) | {"notes": None}}
 
 
@@ -205,12 +227,13 @@ def _dec_out(d: D | None) -> dict | None:
 
 
 @router.get("/accounts/{guid}")
-async def account_card(guid: str, run: str | None = None, include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+async def account_card(guid: str, run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None,
+                       su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Карточка учётной записи: состояние в проверке, категория и основания, замечания с решениями, события паролей, история по проверкам."""
     r = await _run(db, run)
     if r is None:
         raise HTTPException(status_code=404, detail="Проверок ещё не было")
-    a = (await db.execute(Q.accounts(r, include_inactive=include_inactive).where(A.guid == guid))).scalar_one_or_none()
+    a = (await db.execute(Q.accounts(r, include_inactive=include_inactive, exclude_group=exclude_group or ()).where(A.guid == guid))).scalar_one_or_none()
     if a is None:
         raise HTTPException(status_code=404, detail="Учётная запись не найдена в проверке")
     fs = (await db.execute(select(Fd, D).outerjoin(D, D.key == Fd.key).where(Fd.run_id == r.id, Fd.guid == guid).order_by(Fd.sev_rank.desc()))).all()
@@ -235,7 +258,8 @@ async def findings(run: str | None = None, q: str = Query("", max_length=200), c
                    status: str = Query("", pattern=r"^(|violation|review)$"), category: str = Query("", pattern=r"^(|user|admin|service|temp|contractor|undefined)$"),
                    decision: str = Query("", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$"), carried: bool = False, gone: bool = False,
                    ou: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|enabled|disabled)$"), include_inactive: bool = False,
-                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), exclude_group: GroupFilters = None,
+                   su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Замечания проверки. decision=unresolved — без решения, «в работе» и «отмечено устранённым», но обнаруженные снова (исключения не входят); carried — остались с прошлых проверок;
     gone — были в предыдущей проверке и в этой не обнаружены (устранены). ou — подразделение (часть пути или маска), state — состояние учётной записи."""
     r = await _run(db, run)
@@ -245,9 +269,9 @@ async def findings(run: str | None = None, q: str = Query("", max_length=200), c
     if snapshot is None:
         return {"items": [], "total": 0, "offset": offset, "limit": limit}
     stmt = Q.findings(snapshot, include_inactive=include_inactive, q=q, ou=ou, code=code, severity=severity, status=status,
-                      category=category, decision=decision, carried=carried, state=state)
+                      category=category, decision=decision, carried=carried, state=state, exclude_group=exclude_group or ())
     if gone:
-        stmt = Q.resolved(stmt, r, include_inactive=include_inactive, state=state)
+        stmt = Q.resolved(stmt, r, include_inactive=include_inactive, state=state, exclude_group=exclude_group or ())
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(Fd.sev_rank.desc(), Fd.runs_n.desc(), Fd.login).offset(offset).limit(limit))).all()
     return {"items": [{**_find_out(f, o, en, Q.account_state(en, lk, exp, snapshot.started_at)), "decision": _dec_out(d)} for f, d, o, en, lk, exp in rows],
@@ -255,15 +279,16 @@ async def findings(run: str | None = None, q: str = Query("", max_length=200), c
 
 
 @router.get("/ous")
-async def ous(run: str | None = None, include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+async def ous(run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None,
+              su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Подразделения (OU) проверки: учётных записей, активных, замечаний, требующих внимания (в т. ч. критических и высоких) — для отбора и обзора «где больше всего проблем»."""
     r = await _run(db, run)
     if r is None:
         return {"items": []}
-    scope = Q.account_scope(A, r.started_at, include_inactive)
-    acc = {o: (n, en) for o, n, en in (await db.execute(select(A.ou, func.count(), func.sum(func.cast(Q.active(A, r.started_at), Integer))).where(A.run_id == r.id, scope).group_by(A.ou))).all()}
+    scope = (Q.account_scope(A, r.started_at, include_inactive), *G.without_groups(A, exclude_group or ()))
+    acc = {o: (n, en) for o, n, en in (await db.execute(select(A.ou, func.count(), func.sum(func.cast(Q.active(A, r.started_at), Integer))).where(A.run_id == r.id, *scope).group_by(A.ou))).all()}
     fq = (select(A.ou, func.count(), func.sum(func.cast(Fd.sev_rank >= 3, Integer)), func.count(func.distinct(Fd.guid)))
-          .select_from(Fd).join(A, and_(A.run_id == Fd.run_id, A.guid == Fd.guid)).outerjoin(D, D.key == Fd.key).where(Fd.run_id == r.id, scope, Q.unresolved()).group_by(A.ou))
+          .select_from(Fd).join(A, and_(A.run_id == Fd.run_id, A.guid == Fd.guid)).outerjoin(D, D.key == Fd.key).where(Fd.run_id == r.id, *scope, Q.unresolved()).group_by(A.ou))
     fnd = {o: (n, hi or 0, g) for o, n, hi, g in (await db.execute(fq)).all()}
     items = [{"ou": o, "accounts": n, "enabled": int(en or 0), "open": fnd.get(o, (0, 0, 0))[0], "high": fnd.get(o, (0, 0, 0))[1], "with_findings": fnd.get(o, (0, 0, 0))[2]} for o, (n, en) in acc.items()]
     items.sort(key=lambda x: (-x["high"], -x["open"], -x["accounts"], x["ou"]))
@@ -327,9 +352,9 @@ async def set_category(guid: str, body: CategoryBody, su: SessionUser = Depends(
 
 @router.get("/events")
 async def events(run: str | None = None, include_inactive: bool = False, kind: str = Query("", pattern=r"^(|change|reset)$"), success: bool | None = None, q: str = Query("", max_length=200), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
-                 su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+                 exclude_group: GroupFilters = None, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     latest = await _run(db, run)
-    stmt = Q.event_query(latest, include_inactive=include_inactive, kind=kind, success=success, q=q)
+    stmt = Q.event_query(latest, include_inactive=include_inactive, kind=kind, success=success, q=q, exclude_group=exclude_group or ())
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(AdPwdEvent.at.desc()).offset(offset).limit(limit))).scalars().all()
     names: dict[str, tuple[str, str]] = {}

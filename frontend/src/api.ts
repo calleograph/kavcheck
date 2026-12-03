@@ -221,9 +221,12 @@ export interface AdRun { id: string; started_at: string; finished_at: string | n
   stats: Record<string, number | string | null>; coverage?: { dcs: string[]; dc_logon_ok: string[]; logs: Record<string, [string, string]>; logs_missing: string[]; window: [string, string] | null }; notes?: string[] | null;
   policy: { pwd_days?: Record<string, number>; inactive_days?: number; new_days?: number; grace_days?: number } }
 export interface AdCodeAgg { code: string; title: string; severity: AdSev; status: "violation" | "review"; total: number; open: number; exception: number; in_progress: number }
+export interface AdKrbtgt { password_set_at: string | null; age_days: number | null; threshold_days: number; status: "ok" | "overdue" | "unknown" }
+export interface AdGroupOption { key: string; name: string; dn: string; missing?: boolean }
+export interface AdGroupOptions { items: AdGroupOption[]; selected: AdGroupOption[]; total: number; membership: "complete" | "partial" | "legacy" }
 export interface AdState { latest: AdRun | null; viewed: AdRun | null; previous: AdRun | null; last: AdRun | null; requested: boolean; next_run: string | null; schedule: { enabled: boolean; day: number; time: string; timezone: string };
   import: { at: string; by: string; file_name: string; events: number; added: number; dcs: { name: string; log_from: string | null; log_to: string | null; error: string }[] } | null;
-  open: number | null; exceptions: number | null; carried: number; by_code: AdCodeAgg[]; policy: AdPolicy; can_admin: boolean }
+  open: number | null; exceptions: number | null; carried: number; by_code: AdCodeAgg[]; policy: AdPolicy; can_admin: boolean; krbtgt?: AdKrbtgt | null }
 /** Политика проверки домена: сроки паролей по категориям, пороги, основание; у каждой проверки сохраняется своя. */
 export interface AdPolicy { pwd_days: Record<string, number>; inactive_days: number; new_days: number; grace_days: number; protected_users?: boolean; policy_note?: string; admin_groups?: string[]; per_dc_logon?: boolean; ldap_filter?: string }
 export interface AdAuditMember { guid: string; login: string; name: string; ou: string; enabled: boolean; locked: boolean; state: string; category: AdCategory; category_ru: string; last_logon: string | null; idle_days: number | null;
@@ -456,7 +459,15 @@ export async function req<T>(method: string, path: string, body?: unknown, opts:
   if (r.status === 204 || opts.raw) return undefined as T;
   return r.json() as Promise<T>;
 }
-export const qs = (o: Record<string, string | number | boolean | undefined | null>) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v)); const s = p.toString(); return s ? `?${s}` : ""; };
+type QueryValue = string | number | boolean | undefined | null | readonly string[];
+export function qs(values: Record<string, QueryValue>) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) {
+    if (Array.isArray(value)) value.forEach((entry) => params.append(key, entry));
+    else if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  return params.size ? `?${params}` : "";
+}
 
 export async function rawPost<T>(path: string, data: ArrayBuffer | Blob): Promise<T> {
   const r = await fetch(`/api/v1${path}`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream", ...(sourceId ? { "X-Source-Id": sourceId } : {}) }, body: data, credentials: "same-origin" });
@@ -706,20 +717,22 @@ export const api = {
     card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
   },
   adaudit: {
-    state: (run?: string, include_inactive = false) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive })}`),
+    state: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive, exclude_group })}`),
+    krbtgt: () => req<{ krbtgt: AdKrbtgt | null; run_at: string | null; run_id: string | null; domain?: string }>("GET", "/adaudit/krbtgt"),
+    groupOptions: (run?: string, q?: string, key?: readonly string[], limit = 100) => req<AdGroupOptions>("GET", `/adaudit/group-options${qs({ run, q, key, limit })}`),
     run: (kind: "manual" | "quarterly") => req<{ queued: boolean }>("POST", "/adaudit/run", { kind }),
     runs: (include_inactive = false) => req<{ items: AdRun[] }>("GET", `/adaudit/runs${qs({ include_inactive })}`),
-    accounts: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<AdAccount> & { run: AdRun | null }>("GET", `/adaudit/accounts${qs(p)}`),
+    accounts: (p: Record<string, QueryValue>) => req<Page<AdAccount> & { run: AdRun | null }>("GET", `/adaudit/accounts${qs(p)}`),
     account: (guid: string, run?: string, include_inactive = false) => req<AdAccountCard>("GET", `/adaudit/accounts/${encodeURIComponent(guid)}${qs({ run, include_inactive })}`),
-    findings: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<AdFinding>>("GET", `/adaudit/findings${qs(p)}`),
-    ous: (run?: string, include_inactive = false) => req<{ items: AdOu[] }>("GET", `/adaudit/ous${qs({ run, include_inactive })}`),
-    groups: (run?: string, include_inactive = false) => req<{ prev: string | null; items: AdGroupMembers[] }>("GET", `/adaudit/groups${qs({ run, include_inactive })}`),
-    changes: (run?: string, include_inactive = false) => req<{ prev: string | null; counts: Partial<Record<AdChangeKind, number>>; items: AdChange[]; truncated: boolean }>("GET", `/adaudit/changes${qs({ run, include_inactive })}`),
+    findings: (p: Record<string, QueryValue>) => req<Page<AdFinding>>("GET", `/adaudit/findings${qs(p)}`),
+    ous: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ items: AdOu[] }>("GET", `/adaudit/ous${qs({ run, include_inactive, exclude_group })}`),
+    groups: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ prev: string | null; items: AdGroupMembers[] }>("GET", `/adaudit/groups${qs({ run, include_inactive, exclude_group })}`),
+    changes: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ prev: string | null; counts: Partial<Record<AdChangeKind, number>>; items: AdChange[]; truncated: boolean }>("GET", `/adaudit/changes${qs({ run, include_inactive, exclude_group })}`),
     policies: () => req<{ items: { id: string; started_at: string; kind_ru: string; by: string; policy: Partial<AdPolicy> }[] }>("GET", "/adaudit/policies"),
     savePolicy: (body: { pwd_days: Record<string, number>; inactive_days: number; new_days: number; grace_days: number; protected_users: boolean; policy_note: string }) => req<{ changed: string[]; policy: AdPolicy }>("PUT", "/adaudit/policy", body),
     decide: (body: { keys: string[]; state: AdDecision["state"]; comment: string; owner: string; due: string | null }) => req<{ updated: number }>("PUT", "/adaudit/decisions", body),
     category: (guid: string, category: AdCategory | null, note: string) => req<{ ok: boolean }>("PUT", `/adaudit/accounts/${encodeURIComponent(guid)}/category`, { category, note }),
-    events: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<AdEvent>>("GET", `/adaudit/events${qs(p)}`),
+    events: (p: Record<string, QueryValue>) => req<Page<AdEvent>>("GET", `/adaudit/events${qs(p)}`),
     imports: () => req<{ items: { at: string; by: string; file_name: string; events: number; added: number; skipped: number; dcs: { name: string; log_from: string | null; log_to: string | null; error: string }[] }[]; coverage: Record<string, [string, string]> }>("GET", "/adaudit/imports"),
     upload: async (file: File) => {
       const r = await fetch("/api/v1/adaudit/events/import", { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) }, body: file, credentials: "same-origin" });
