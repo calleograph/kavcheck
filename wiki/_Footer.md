@@ -1,0 +1,1 @@
+[Главная](Home) · [Репозиторий](https://github.com/calleograph/kavcheck) · [Выпуски](https://github.com/calleograph/kavcheck/releases) · [Сообщить о проблеме](https://github.com/calleograph/kavcheck/issues) · [Лицензия MIT](https://github.com/calleograph/kavcheck/blob/v0.56.0/LICENSE)

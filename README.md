@@ -36,6 +36,8 @@ sudo ./scripts/install.sh       # готовые образы релиза, ми
 
 ## Документация
 
+[Wiki KAV Checker](https://github.com/calleograph/kavcheck/wiki) — быстрый старт, рабочие сценарии, установка, архитектурные схемы и диагностика.
+
 | Документ | О чём |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | установка, reverse proxy, переменные .env |
