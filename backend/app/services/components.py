@@ -14,13 +14,16 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 import httpx
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..ksc.versions import compare
 from ..models import AppSetting, CompCheck, PtEngine, ServiceHeartbeat, utcnow
+from ..search import any_field
 
 log = logging.getLogger("app.components")
 REGISTRY = Path(__file__).resolve().parent.parent / "components.json"
@@ -30,6 +33,23 @@ RETRY = timedelta(hours=2)
 STATUS_RU = {"current": "Актуален", "update": "Доступно обновление", "deferred": "Обновление отложено", "incompatible": "Несовместимо", "review": "Требует проверки", "unknown": "Версия неизвестна",
              "unavailable": "Проверка обновлений недоступна"}
 STATE_KEY = "components_state"
+
+
+class ComponentColumns(BaseModel):
+    group: str = Field(default="", max_length=200)
+    running: Literal["", "yes", "no", "unknown"] = ""
+    installed: str = Field(default="", max_length=200)
+    latest: str = Field(default="", max_length=200)
+    why: str = Field(default="", max_length=200)
+
+
+def filter_rows(items: list[dict], q: str, status: str, cols: ComponentColumns) -> list[dict]:
+    tests = [(any_field(q), ("title", "purpose")),
+             *((any_field(getattr(cols, field)), (field,)) for field in ("installed", "latest", "why"))]
+    running = {"yes": True, "no": False, "unknown": None}
+    return [i for i in items if (not status or i["status"] == status) and (not cols.group or i["group"] == cols.group)
+            and (not cols.running or i["running"] is running[cols.running])
+            and all(test is None or test(*(i.get(field) for field in fields)) for test, fields in tests)]
 
 
 def load() -> dict:

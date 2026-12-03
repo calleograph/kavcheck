@@ -4,7 +4,7 @@ import { api, type AdMatch, type ApiError, type HierData } from "../api";
 import type { Ctx } from "../App";
 import { Modal } from "../components/Dialogs";
 import AdTab, { type AdSel } from "./hier/AdTab";
-import { ReportButton } from "../components/FilterBar";
+import { FilterBar, ReportButton } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { QuickReportPanel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
@@ -124,7 +124,7 @@ function Chart({ d, bridge, onReport, canMark, onMark, canReport, activityDays }
   const [limit, setLimit] = useState<Record<string, number>>({});
   const [chain, setChain] = useState<Record<string, boolean>>({});
   const [zoom, setZoom] = useState(1);
-  const [sheet, setSheet] = useState<{ dept: number; focus: number; mode: "team" | "all"; q: string; openAll: boolean } | null>(null);
+  const [sheet, setSheet] = useState<{ dept: number; focus: number; mode: "team" | "all"; q: string; title: string; manager: string; openAll: boolean } | null>(null);
   const [q, setQ] = useState("");
   const wrap = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -318,19 +318,19 @@ function Chart({ d, bridge, onReport, canMark, onMark, canReport, activityDays }
             members.forEach((p) => { const out = p.mgr < 0 || P[p.mgr].dept !== k; if (out && (!best || (p.size || 1) > (best.size || 1))) best = p; });
             const lead = best as Person | null;
             const max = Math.max(...d.depts.map((x) => x.n));
-            return <button type="button" key={dp.name} className="hier-tile" style={{ "--h": dp.hue } as React.CSSProperties} onClick={() => setSheet({ dept: k, focus: -1, mode: "all", q: "", openAll: false })}>
+            return <button type="button" key={dp.name} className="hier-tile" style={{ "--h": dp.hue } as React.CSSProperties} onClick={() => setSheet({ dept: k, focus: -1, mode: "all", q: "", title: "", manager: "", openAll: false })}>
               <b>{dp.name}</b><span className="num">{num(members.length)}</span><span className="hd">{lead && lead.kids.length ? `Руководитель: ${lead.sn}` : "Руководитель не определён"}</span>
               <span className="bar"><i style={{ width: `${Math.max(4, Math.round((100 * members.length) / max))}%` }} /></span></button>;
           })}</div>)}
       </main>
       <aside className="card hier-right" id="hier-panel" aria-live="polite">
         {sel < 0 ? <Overview d={d} heads={heads} lone={lone.length} row={personRow} total={P.length} P={P} onReport={onReport} /> : <Card p={P[sel]} P={P} d={d} hue={hue} row={personRow} warnings={d.why ?? {}}
-          onWho={() => setSheet({ dept: P[sel].dept, focus: sel, mode: P[sel].mgr >= 0 && P.some((x) => x.i !== sel && x.mgr === P[sel].mgr) ? "team" : "all", q: "", openAll: false })}
+          onWho={() => setSheet({ dept: P[sel].dept, focus: sel, mode: P[sel].mgr >= 0 && P.some((x) => x.i !== sel && x.mgr === P[sel].mgr) ? "team" : "all", q: "", title: "", manager: "", openAll: false })}
           onFocus={() => { setTab("g"); select(sel); }} onClose={() => select(-1)}
           ad={!!d.ad} onAd={(ref) => { setAdSel({ t: "u", ref }); setTab("ad"); }} onBranch={(direct) => onReport({ view: "people", branch: P[sel].id, direct })} onChain={() => onReport({ view: "chain", branch: P[sel].id })}
           marked={(d.reviewed ?? []).includes(P[sel].id)} canMark={canMark} onMark={(on) => onMark(P[sel].id, on)} />}
       </aside>
-      {sheet && <Sheet st={sheet} setSt={setSheet} P={P} d={d} row={personRow} onClose={() => setSheet(null)} onReport={(dept) => { setSheet(null); onReport({ view: "people", dept }); }} />}
+      {sheet && <Sheet st={sheet} setSt={setSheet} P={P} d={d} row={personRow} onClose={() => setSheet(null)} onReport={(params) => { setSheet(null); onReport({ view: "people", ...params }); }} />}
     </div>
   );
 }
@@ -415,29 +415,38 @@ function Card({ p, P, d, hue, row, warnings, onWho, onFocus, onClose, onBranch, 
   </>);
 }
 
-function Sheet({ st, setSt, P, d, row, onClose, onReport }: { st: { dept: number; focus: number; mode: "team" | "all"; q: string; openAll: boolean }; setSt: (s: { dept: number; focus: number; mode: "team" | "all"; q: string; openAll: boolean }) => void;
-  P: Person[]; d: HierData; row: (p: Person, extra?: ReactNode, cls?: string) => ReactNode; onClose: () => void; onReport: (dept: string) => void }) {
+function Sheet({ st, setSt, P, d, row, onClose, onReport }: { st: { dept: number; focus: number; mode: "team" | "all"; q: string; title: string; manager: string; openAll: boolean }; setSt: (s: { dept: number; focus: number; mode: "team" | "all"; q: string; title: string; manager: string; openAll: boolean }) => void;
+  P: Person[]; d: HierData; row: (p: Person, extra?: ReactNode, cls?: string) => ReactNode; onClose: () => void; onReport: (params: Record<string, unknown>) => void }) {
   const members = useMemo(() => P.filter((x) => x.dept === st.dept), [P, st.dept]);
   const f = st.focus >= 0 ? P[st.focus] : null;
   const team = f && f.mgr >= 0 ? P.filter((x) => x.i !== f.i && x.mgr === f.mgr) : [];
   const showTeam = st.mode === "team" && !!f && team.length > 0;
   let list = showTeam ? [...team, f!] : members;
-  const q = st.q.toLowerCase().trim();
-  if (q) list = list.filter((x) => `${x.name} ${x.title}`.toLowerCase().includes(q));
+  const matches = (value: string, filter: string) => value.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase());
+  list = list.filter((x) => matches(x.name, st.q) && matches(x.title, st.title) &&
+    matches(x.mgr >= 0 ? P[x.mgr].name : "Без руководителя в почте", st.manager));
+  const filtering = !!(st.q.trim() || st.title.trim() || st.manager.trim());
   const groups = new Map<number, Person[]>();
   list.forEach((x) => groups.set(x.mgr, [...(groups.get(x.mgr) ?? []), x]));
   const keys = [...groups.keys()].sort((a, b) => groups.get(b)!.length - groups.get(a)!.length);
-  const openAll = st.openAll || !!q || showTeam || keys.length <= 3;
+  const openAll = st.openAll || filtering || showTeam || keys.length <= 3;
   return (
     <Modal side title={d.depts[st.dept]?.name ?? "Подразделение"} onClose={onClose} guard={false} lede={f ? `Кто ещё рядом с сотрудником ${f.sn}` : `${num(members.length)} ${plural(members.length, "сотрудник", "сотрудника", "сотрудников")}`}>
       <div className="hier-sheet">
         {f && <div className="hier-seg" role="group" aria-label="Состав">
           <button type="button" aria-pressed={showTeam} onClick={() => setSt({ ...st, mode: "team" })}>Моя команда · {team.length}</button>
           <button type="button" aria-pressed={!showTeam} onClick={() => setSt({ ...st, mode: "all" })}>Всё подразделение · {members.length}</button></div>}
-        <div className="row tight">
-          <div className="hier-search grow"><Icon name="search" size={16} /><input type="search" value={st.q} placeholder="Фильтр по фамилии или должности" aria-label="Фильтр" onChange={(e) => setSt({ ...st, q: e.target.value })} /></div>
-          <button type="button" className="btn mini" onClick={() => setSt({ ...st, openAll: !openAll })}>{openAll ? "Свернуть" : "Развернуть"} группы</button>
-          <ReportButton onClick={() => onReport(d.depts[st.dept]?.name ?? "")} title="Отчёт по этому подразделению: Excel, CSV, PDF, HTML" /></div>
+        <FilterBar search={{ value: st.q, onChange: (q) => setSt({ ...st, q: q.slice(0, 200) }), placeholder: "Фамилия или имя", label: "Поиск сотрудника", mask: false }}
+          more={<><label className="field">Должность<input value={st.title} maxLength={200} onChange={(e) => setSt({ ...st, title: e.target.value })} /></label>
+            <label className="field">Руководитель<input value={st.manager} maxLength={200} onChange={(e) => setSt({ ...st, manager: e.target.value })} /></label></>}
+          moreActive={Number(!!st.title.trim()) + Number(!!st.manager.trim())}
+          chips={[...(st.title.trim() ? [{ id: "title", label: `Должность · ${st.title}`, onRemove: () => setSt({ ...st, title: "" }) }] : []),
+            ...(st.manager.trim() ? [{ id: "manager", label: `Руководитель · ${st.manager}`, onRemove: () => setSt({ ...st, manager: "" }) }] : [])]}
+          onReset={() => setSt({ ...st, q: "", title: "", manager: "" })}
+          count={{ n: list.length, noun: ["сотрудник", "сотрудника", "сотрудников"] }}
+          extra={<button type="button" className="btn mini" onClick={() => setSt({ ...st, openAll: !openAll })}>{openAll ? "Свернуть" : "Развернуть"} группы</button>}
+          report={{ onClick: () => onReport({ ...(showTeam ? { branch: P[f!.mgr].id, direct: true, direct_only: true }
+            : { dept: d.depts[st.dept]?.name ?? "" }), person_name: st.q.trim(), person_title: st.title.trim(), person_manager: st.manager.trim() }) }} />
         {!list.length ? <div className="hier-empty">Никого не найдено.</div> : keys.map((k) => {
           const m = k >= 0 ? P[k] : null, arr = [...groups.get(k)!].sort(byName);
           const hasF = !!f && arr.some((x) => x.i === f.i);

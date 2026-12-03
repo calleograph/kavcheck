@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -15,10 +15,10 @@ from ..auth.deps import SessionUser, get_db, require_admin, require_analyst, req
 from ..ksc import protection as P
 from ..ksc.driver import KscError
 from ..models import KscSource, MailOutbox, ReportSchedule, VulnTriage, ZcDashboard, ZcHostZone, ZcJob, ZcSource, Zone, ZoneAccess, ZoneContact, ZonePin, ZoneRule
-from ..search import any_field, matcher
+from ..search import matcher
 from ..services import mail as M
 from ..services.audit import write_audit
-from ..services.logq import outbox_stmt
+from ..services.logq import OutboxColumns, outbox_stmt
 from ..eol import read as EOLR
 from ..zones import csv_io, detection_mail as DM, mailer
 from ..zones import dataset as D
@@ -31,6 +31,8 @@ from ..zones import triage as T
 from ..zones import zjobs as ZJ
 from ..zones import zread as ZR
 from ..zones.reporter import UNASSIGNED, ZoneData
+
+from .schemas import CalendarDate, TriageColumns
 
 router = APIRouter(prefix="/zones", tags=["zones"])
 admin_router = APIRouter(prefix="/admin/zones", tags=["admin-zones"])
@@ -439,9 +441,17 @@ async def _active_job(db: AsyncSession, zid: str | None):
     return next((j for j in rows if j.kind in ("all", "members") or (zid is not None and j.kind == "zone" and j.zone_id == zid)), None)
 
 
+ZoneCount = Annotated[int | None, Query(ge=0, le=2**31 - 1)]
+
+
 @router.get("")
 async def overview(request: Request, q_: str = Query("", alias="q", max_length=200), state: str = Query("", pattern="^(|critical|vulns|protection|ok)$"),
                    sort: str = Query("risk", pattern="^(risk|name|hosts|problems|critical|protection)$"), desc: bool = True,
+                   responsible: str = Query("", max_length=200), total_min: ZoneCount = None, total_max: ZoneCount = None,
+                   active_min: ZoneCount = None, active_max: ZoneCount = None, online_min: ZoneCount = None, online_max: ZoneCount = None,
+                   critical_min: ZoneCount = None, critical_max: ZoneCount = None, other_min: ZoneCount = None, other_max: ZoneCount = None,
+                   protection_min: ZoneCount = None, protection_max: ZoneCount = None, problems_min: ZoneCount = None, problems_max: ZoneCount = None,
+                   eol_min: ZoneCount = None, eol_max: ZoneCount = None,
                    su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Все зоны с показателями из подготовленных данных (без обращения к KSC): компьютеры, активные, онлайн, проблемные, критические, проблемы защиты; ответственные."""
     zdata = zd(request)
@@ -474,13 +484,28 @@ async def overview(request: Request, q_: str = Query("", alias="q", max_length=2
         rows.append({"id": z["id"], "name": z["name"], "description": z["description"], "purpose": z["purpose"], "enabled": z["enabled"],
                      "stats": {k: st[k] for k in ("total", "active", "online", "critical", "other_vulns", "protection", "ok", "state", "inactive")},
                      "problem_hosts": st["in_scope"] - st["ok"], "conflicts": confl.get(z["id"], 0), "eol": (eol.get(z["id"]) or EOLR.EMPTY) if eol_on else None,
-                     "responsible": [(c["name"] or c["email"]) + (f" ({c['position']})" if c["position"] else "") for c in z["contacts"] if c["role"] == "responsible"][:3],
+                     "responsible": [(c["name"] or c["email"]) + (f" ({c['position']})" if c["position"] else "") for c in z["contacts"] if c["role"] == "responsible"],
                      "contacts_n": len([c for c in z["contacts"] if c["enabled"]]), "activity_days": z["activity_days"] or general.activity_days})
     needle = matcher(q_)
     if needle:
         rows = [r for r in rows if needle(r["name"]) or needle(r["description"]) or any(needle(x) for x in r["responsible"])]
     if state:
         rows = [r for r in rows if r["stats"]["state"].get(state, 0) > 0]
+    if responsible_match := matcher(responsible):
+        rows = [r for r in rows if any(responsible_match(x) for x in r["responsible"])]
+    ranges = (("total", total_min, total_max), ("active", active_min, active_max), ("online", online_min, online_max),
+              ("critical", critical_min, critical_max), ("other_vulns", other_min, other_max), ("protection", protection_min, protection_max),
+              ("problem_hosts", problems_min, problems_max), ("eol", eol_min, eol_max))
+    for k, low, high in ranges:
+        if low is None and high is None:
+            continue
+
+        def value(row):
+            if k == "eol":
+                return row["eol"]["hosts"] if row["eol"] is not None else None
+            return row.get(k, row["stats"].get(k))
+        lo, hi = 0 if low is None else low, 2**31 - 1 if high is None else high
+        rows = [r for r in rows if (n := value(r)) is not None and lo <= n <= hi]
     key = {"risk": lambda r: (r["stats"]["critical"], r["problem_hosts"], r["stats"]["protection"]), "name": lambda r: r["name"].lower(), "hosts": lambda r: r["stats"]["total"],
            "problems": lambda r: r["problem_hosts"], "critical": lambda r: r["stats"]["critical"], "protection": lambda r: r["stats"]["protection"]}[sort]
     rows.sort(key=key, reverse=desc if sort != "name" else not desc)
@@ -500,9 +525,12 @@ async def overview(request: Request, q_: str = Query("", alias="q", max_length=2
 
 @router.get("/{zid}")
 async def dashboard(zid: str, request: Request, state: str = Query("", pattern="^(|critical|vulns|protection|potential|ok)$"), severity: str = Query("", pattern="^(|critical|high|warning|none)$"),
-                    problem: str = Query("", pattern="^(|" + "|".join(P.PROBLEMS) + ")$"), q_: str = Query("", alias="q", max_length=200), online: str = Query("", pattern="^(|yes|no)$"),
+                    problem: str = Query("", pattern="^(|" + "|".join(P.PROBLEMS) + ")$"), q_: str = Query("", alias="q", max_length=200), online: str = Query("", pattern="^(|yes|no|unknown)$"),
                     activity: str = Query("active", pattern="^(active|all|inactive)$"), triage: str = Query("attention", pattern="^(attention|all|review|confirmed|false_positive|obsolete|risk_accepted)$"),
                     cve: str = Query("", max_length=100), product: str = Query("", max_length=200), ext: bool = True, source_id: str = Query("", max_length=40),
+                    ip: str = Query("", max_length=200), os: str = Query("", max_length=200),
+                    connected_from: Annotated[CalendarDate | None, Query()] = None, connected_to: Annotated[CalendarDate | None, Query()] = None,
+                    vulns_min: ZoneCount = None, vulns_max: ZoneCount = None,
                     sort: str = Query("risk", pattern="^(risk|name|ip|last_connected|vulns)$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=0, le=500),
                     bases_days: int = Query(3, ge=1, le=90), scan_days: int = Query(30, ge=1, le=365),
                     su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
@@ -538,7 +566,8 @@ async def dashboard(zid: str, request: Request, state: str = Query("", pattern="
     stat = {**stat, "bars": {"severity": stat["severity"], "problems": stat["problems"], "vulns": stat["vulns"]}, "eol": ((await EOLR.zone_counts(db, sids, zid)).get(zid) or EOLR.EMPTY) if (await request.app.state.settings_svc.get(db, "eol")).include_in_analytics else None}  # type: ignore[attr-defined]
     stat["eol_missing"] = (await EOLR.readiness(db, sids))[1] if stat.get("eol") is not None else []          # EOL по этим источникам не рассчитан: числа выше неполные
     total, items = await ZR.hosts_page(db, zid, sids, bd=bases_days, sd=scan_days, ext=ext, default_days=int(general.activity_days), zone_days=zdays, state=state, severity=severity, problem=problem,
-                                       q=q_, online=online, activity=activity, triage=triage, cve=cve, product=product, source_id=source_id, sort=sort, desc=desc, offset=offset, limit=limit)
+                                       q=q_, online=online, activity=activity, triage=triage, cve=cve, product=product, source_id=source_id, sort=sort, desc=desc, offset=offset, limit=limit, ip=ip, os=os,
+                                       connected_from=connected_from, connected_to=connected_to, vulns_min=vulns_min, vulns_max=vulns_max)
     states = await ZR.source_states(db, sids)
     fr = _freshness(states, dash, await _active_job(db, zid), [str(i) for i in sids])
     notes = list(dict.fromkeys(n for ns in await _notes(db, sids) for n in ns))
@@ -708,14 +737,6 @@ async def _retriage(request: Request, keys: dict[uuid.UUID, set[str]]) -> None:
     await ZR.refresh_dashboards(st.session_maker, None, default_days=days, data_at=None)
 
 
-def _triage_out(t: VulnTriage) -> dict:
-    until = t.review_until.replace(tzinfo=timezone.utc) if t.review_until is not None and t.review_until.tzinfo is None else t.review_until
-    expired = t.status == "risk_accepted" and until is not None and until < datetime.now(timezone.utc)
-    return {"id": str(t.id), "source_id": str(t.source_id), "scope": t.scope, "scope_ru": T.SCOPE_RU[t.scope], "host_id": t.host_id, "host_name": t.host_name, "zone_id": str(t.zone_id) if t.zone_id else None,
-            "vuln_key": t.vuln_key, "origin": t.origin, "product": t.product, "version": t.version, "status": "review" if (t.recheck or expired) else t.status, "stored_status": t.status,
-            "status_ru": T.STATUS_RU["review" if (t.recheck or expired) else t.status], "stored_status_ru": T.STATUS_RU[t.status], "reason": t.reason, "reason_ru": T.REASONS.get(t.reason, ""), "comment": t.comment,
-            "review_until": t.review_until, "recheck": t.recheck, "recheck_reason": t.recheck_reason or ("срок пересмотра принятого риска истёк" if expired else ""), "created_by": t.created_by,
-            "created_at": t.created_at, "updated_at": t.updated_at}
 
 
 @triage_router.get("/meta")
@@ -729,14 +750,14 @@ async def triage_set(body: TriageIn, request: Request, su: SessionUser = Depends
     t = await _apply_triage(db, su, body)
     await db.commit()
     await _retriage(request, {t.source_id: {t.vuln_key}})
-    return _triage_out(t)
+    return T.decision_out(t)
 
 
 @triage_router.post("/bulk")
 async def triage_bulk(body: TriageBulk, request: Request, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
     """Одно решение для нескольких обнаружений (одной транзакцией): либо все, либо ни одного."""
     ts = [await _apply_triage(db, su, b) for b in body.items]
-    out = [_triage_out(t) for t in ts]
+    out = [T.decision_out(t) for t in ts]
     await db.commit()
     keys: dict[uuid.UUID, set[str]] = {}
     for t in ts:
@@ -745,30 +766,23 @@ async def triage_bulk(body: TriageBulk, request: Request, su: SessionUser = Depe
     return {"items": out, "count": len(out)}
 
 
+class TriageListQuery(TriageColumns):
+    source_id: uuid.UUID
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
 @triage_router.get("")
-async def triage_list(source_id: uuid.UUID, status: str = Query("", pattern="^(|review|confirmed|false_positive|obsolete|risk_accepted|recheck|expiring)$"), q_: str = Query("", alias="q", max_length=200),
-                      scope: str = Query("", pattern="^(|host|product|zone)$"), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+async def triage_list(filters: Annotated[TriageListQuery, Query()],
                       su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    """Журнал решений по уязвимостям источника: что и кем признано ложным, неактуальным, принято по риску; что вернулось на проверку и что скоро истекает."""
+    """Журнал решений по уязвимостям источника."""
+    source_id, offset, limit = filters.source_id, filters.offset, filters.limit
     if not su.can_use_source(source_id):
         raise HTTPException(status_code=403, detail="Нет доступа к источнику")
     await T.sweep_expired(db, source_id)
     await db.commit()
-    stmt = select(VulnTriage).where(VulnTriage.source_id == source_id)
-    if scope:
-        stmt = stmt.where(VulnTriage.scope == scope)
-    if status == "recheck":
-        stmt = stmt.where(VulnTriage.recheck.is_(True))
-    elif status == "expiring":
-        stmt = stmt.where(VulnTriage.status == "risk_accepted", VulnTriage.review_until < datetime.now(timezone.utc) + timedelta(days=14))
-    elif status:
-        stmt = stmt.where(VulnTriage.status == status)
-    rows = (await db.execute(stmt.order_by(VulnTriage.updated_at.desc()))).scalars().all()
-    m = any_field(q_)
-    if m:
-        rows = [r for r in rows if m(r.vuln_key, r.host_name, r.product, r.comment, r.created_by)]
-    counts = Counter(r.status for r in (await db.execute(select(VulnTriage).where(VulnTriage.source_id == source_id))).scalars())
-    return {"items": [_triage_out(r) for r in rows[offset:offset + limit]], "total": len(rows), "counts": dict(counts), "offset": offset, "limit": limit}
+    total, rows = await T.decision_page(db, source_id, filters.model_dump(), offset=offset, limit=limit)
+    return {"items": rows, "total": total, "counts": await T.decision_counts(db, source_id), "offset": offset, "limit": limit}
 
 
 @triage_router.get("/{tid}/history")
@@ -776,7 +790,7 @@ async def triage_history(tid: uuid.UUID, su: SessionUser = Depends(require_user)
     t = await db.get(VulnTriage, tid)
     if t is None or not su.can_use_source(t.source_id):
         raise HTTPException(status_code=404, detail="Решение не найдено")
-    return {"decision": _triage_out(t), "events": await T.history(db, tid)}
+    return {"decision": T.decision_out(t), "events": await T.history(db, tid)}
 
 
 # ------------------------------------------------------------------------------------------------ почта и расписания
@@ -990,13 +1004,20 @@ def _outbox_out(r: MailOutbox) -> dict:
             "created_at": r.created_at, "next_attempt_at": r.next_attempt_at if r.status == "queued" else None, "sent_at": r.sent_at}
 
 
+class OutboxQuery(OutboxColumns):
+    status: Literal["", "queued", "sending", "accepted", "failed", "skipped"] = ""
+    schedule_id: uuid.UUID | None = None
+    q: str = Field(default="", max_length=200)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
 @mail_router.get("/outbox")
-async def outbox(status: str = Query("", pattern="^(|queued|sending|accepted|failed|skipped)$"), schedule_id: uuid.UUID | None = None, q_: str = Query("", alias="q", max_length=200),
-                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """История и очередь рассылок: когда сформирован отчёт, кому направлен, принят ли сервером SMTP, когда следующая попытка."""
-    stmt = outbox_stmt(status, q_, schedule_id)
+async def outbox(filters: Annotated[OutboxQuery, Query()], su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """История и очередь рассылок с условиями рабочего списка."""
+    stmt = outbox_stmt(filters.status, filters.q, filters.schedule_id, columns=filters)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = (await db.scalars(stmt.order_by(MailOutbox.created_at.desc(), MailOutbox.id).offset(offset).limit(limit))).all()
+    rows = (await db.scalars(stmt.order_by(MailOutbox.created_at.desc(), MailOutbox.id).offset(filters.offset).limit(filters.limit))).all()
     counts = dict((await db.execute(select(MailOutbox.status, func.count()).group_by(MailOutbox.status))).all())
     return {"items": [_outbox_out(r) for r in rows], "total": total, "counts": counts}
 

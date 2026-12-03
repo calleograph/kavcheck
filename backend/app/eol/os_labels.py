@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import and_, case, func, select
 
 from ..models import EolOsLabel
+from ..search import column_like
 
 GENERIC_LINUX = "linux"
 UNKNOWN_RELEASE = "Linux · выпуск не определён"
@@ -30,3 +31,11 @@ async def attach_os_labels(db, source_id, rows):
             EolOsLabel.source_id == source_id, EolOsLabel.host_id.in_(ids[i:i + 500])))).all())
         for hid in ids[i:i + 500]:
             update_host(hosts[hid], labels.get(hid))
+
+
+
+async def matching_label_ids(db, source_id, query: str, *, limit: int) -> list[int]:
+    match = column_like(EolOsLabel.label, query)
+    if match is None:
+        return []
+    return list(await db.scalars(select(EolOsLabel.host_id).where(EolOsLabel.source_id == source_id, match).limit(limit)))

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type HierAdmin, type HierCheck, type SettingsValues } from "../../api";
+import { FilterBar, FilterRange } from "../../components/FilterBar";
+import { downloadHierarchyFile } from "../../hierExport";
+import { maskMatcher } from "../../mask";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { SkelRows, TagInput } from "../../components/ui";
@@ -20,6 +23,9 @@ export default function HierarchyAdmin() {
   const [busy, setBusy] = useState("");
   const [check, setCheck] = useState<HierCheck | null>(null);
   const [filter, setFilter] = useState("");
+  const [display, setDisplay] = useState("");
+  const [min, setMin] = useState("");
+  const [max, setMax] = useState("");
   const [toast, show] = useToast();
   const file = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api.hier.admin().then((x) => { setD(x); setS(x.settings); setMap((x.settings.dept_map as unknown as Record<string, string>) ?? {}); setErr(""); }).catch((e) => setErr((e as ApiError).message)), []);
@@ -35,8 +41,22 @@ export default function HierarchyAdmin() {
   const last = d.last_ok;
   const seen = new Map(d.depts.map((x) => [x.raw, x.n] as [string, number]));
   Object.keys(map).forEach((k) => { if (!seen.has(k)) seen.set(k, 0); });                       // правила для названий, которых в последней выгрузке нет, остаются в таблице
-  const rows = [...seen.entries()]
-    .filter(([raw]) => !filter || raw.toLowerCase().includes(filter.toLowerCase())).sort((a, b) => Number(!!map[b[0]]) - Number(!!map[a[0]]) || b[1] - a[1]);
+  const rawMatch = maskMatcher(filter);
+  const displayMatch = maskMatcher(display);
+  const rows = [...seen.entries()].filter(([raw, n]) => (!rawMatch || rawMatch(raw)) && (!displayMatch || displayMatch(map[raw] || raw)) &&
+    (!min || n >= Number(min)) && (!max || n <= Number(max))).sort((a, b) => Number(!!map[b[0]]) - Number(!!map[a[0]]) || b[1] - a[1]);
+  const exportNames = () => {
+    const csvCell = (value: string | number) => {
+      const text = String(value);
+      const safe = /^\s*[=+@-]/.test(text) || /^[\t\r]/.test(text) ? `'${text}` : text;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const entries = [["Как написано в почте", "Человек", "Как показывать"], ...rows.map(([raw, n]) => [raw, n, map[raw] || raw])];
+    downloadHierarchyFile(new Blob(["\uFEFF", entries.map((row) => row.map(csvCell).join(";")).join("\r\n")],
+      { type: "text/csv;charset=utf-8" }), "department-names.csv");
+  };
+  const usedFilters = [["raw", filter, "Исходное название", setFilter], ["display", display, "Как показывать", setDisplay],
+    ["min", min, "Человек от", setMin], ["max", max, "Человек до", setMax]] as const;
   const sourceLdap = s.source === "ldap";
   return (
     <div className="stack">
@@ -126,12 +146,22 @@ export default function HierarchyAdmin() {
       </div>
 
       <div className="card">
-        <div className="row"><h2>Названия подразделений</h2><div className="spacer" /><input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Фильтр" aria-label="Фильтр подразделений" style={{ maxWidth: 220 }} /></div>
-        <p className="muted small">В почте одно подразделение часто записано по-разному («ИТ» и «Отдел информационных технологий»). Укажите, как показывать: исходное значение в выгрузке не меняется, угадывания синонимов нет. Пустое поле — показывать как написано.</p>
-        {!rows.length ? <p className="muted small">Подразделений в выгрузке пока нет: сначала выполните сбор или загрузите файл.</p> : <div className="table-scroll"><table className="table compact">
+        <h2>Названия подразделений</h2>
+        <p className="muted small">Укажите отображаемое название подразделения. Пустое поле оставляет исходное название.</p>
+        <FilterBar search={{ value: filter, onChange: setFilter, placeholder: "Исходное название", label: "Исходное название" }}
+          more={<>
+            <label className="field">Как показывать<input value={display} onChange={(e) => setDisplay(e.target.value)} /></label>
+            <FilterRange type="number" label="Человек" from={min} to={max} min={0} onFrom={setMin} onTo={setMax} />
+          </>} moreActive={[display, min, max].filter(Boolean).length}
+          chips={usedFilters.filter(([, value]) => value).map(([id, value, label, setValue]) => ({ id, label: `${label}: ${value}`, onRemove: () => setValue("") }))}
+          onReset={() => { setFilter(""); setDisplay(""); setMin(""); setMax(""); }}
+          count={{ n: rows.length, noun: ["название", "названия", "названий"] }}
+          report={{ onClick: exportNames, title: "Скачать CSV по текущим фильтрам и значениям редактора", disabled: !rows.length }} />
+        {!rows.length ? <p className="muted small">{seen.size ? "По этим условиям подразделений нет." : "Подразделений в выгрузке пока нет."}</p> : <div className="table-scroll"><table className="table compact">
           <thead><tr><th>Как написано в почте</th><th className="num">Человек</th><th>Как показывать</th></tr></thead>
           <tbody>{rows.slice(0, 300).map(([raw, n]) => <tr key={raw}><td>{raw}</td><td className="num">{n ? num(n) : <span className="muted">—</span>}</td>
             <td><input value={map[raw] ?? ""} onChange={(e) => setMap({ ...map, [raw]: e.target.value })} placeholder={raw} aria-label={`Как показывать «${raw}»`} /></td></tr>)}</tbody></table></div>}
+        {rows.length > 300 && <p className="muted small">Показано 300 из {num(rows.length)}. В CSV войдут все подходящие строки.</p>}
       </div>
 
       <div className="row"><button type="button" className="btn primary" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? "Сохранение…" : "Сохранить настройки"}</button><span className="muted small">Источник, расписание, роли, правила и названия подразделений сохраняются вместе.</span></div>

@@ -44,8 +44,12 @@ def doc_out(d: InvDoc, people: dict, locs: dict, n_items: int | None = None) -> 
 
 @router.get("/docs")
 async def docs(kind: str = Query("", max_length=60), status: str = Query("", max_length=60), q: str = Query("", max_length=200), asset: int | None = None, person: int | None = None,
-               open_only: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    w = document_where(ix.acc, ix.su.display_name, kind=kind, status=status, q=q, open_only=open_only, asset=asset, person=person)
+               open_only: bool = False, doc_no: str = Query("", max_length=120), doc_party: str = Query("", max_length=200),
+               date_from: Date | None = None, date_to: Date | None = None,
+               doc_items_min: int | None = Query(None, ge=0), doc_items_max: int | None = Query(None, ge=0),
+               offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    w = document_where(ix.acc, ix.su.display_name, kind=kind, status=status, q=q, open_only=open_only, asset=asset, person=person,
+                       doc_no=doc_no, doc_party=doc_party, date_from=date_from, date_to=date_to, doc_items_min=doc_items_min, doc_items_max=doc_items_max)
     total = (await db.execute(select(func.count()).select_from(InvDoc).where(*w))).scalar_one()
     rows = (await db.execute(select(InvDoc).where(*w).order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).offset(offset).limit(limit))).scalars().all()
     counts = dict((await db.execute(select(InvDocItem.doc_id, func.count()).where(InvDocItem.doc_id.in_([d.id for d in rows])).group_by(InvDocItem.doc_id))).all()) if rows else {}

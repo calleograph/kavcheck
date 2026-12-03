@@ -3,14 +3,14 @@ import { Link, useSearchParams } from "react-router-dom";
 import { qs, req, type ApiError } from "../api";
 import type { Ctx } from "../App";
 import { CompactList } from "../components/CompactList";
-import { CountButton, FilterBar, ReportButton } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
 import { ListFoot, VirtualRows, useInfinite, useKept, usePanel, type Chunk } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
 import { BackLink, Empty, PageHead, SkelRows, Spectrum, Tabs } from "../components/ui";
 import { ASSIGNMENT_BASIS, WorkplaceReview } from "../components/WorkplaceReview";
 import { workplaceDeviceHref, workplaceHref } from "../components/WorkplaceLink";
-import { fmt, fmtDate, num } from "../util";
+import { fmt, fmtDate, localDateBound, num } from "../util";
 
 const PATH = "/employee-protection";
 const TITLE = "Антивирусная защита сотрудников";
@@ -18,14 +18,23 @@ const DIAGNOSTICS = `${PATH}?view=diagnostics`;
 const FILTER_FIELDS = {
   organization: "Организация", department: "Департамент", division: "Подразделение (OU)", zone: "Зона ответственности",
   kind: "Тип оборудования", ownership: "Тип собственности", assignment: "Закрепление за сотрудником", os: "Операционная система",
-  status: "Состояние сотрудника", device_status: "Состояние устройства", freshness: "Актуальность устройства",
+  status: "Состояние сотрудника", device_status: "Состояние устройства", freshness: "Актуальность устройства", employee_freshness: "Актуальность сотрудника",
 } as const;
 type Field = keyof typeof FILTER_FIELDS;
 type View = "employees" | "devices";
 type Metric = "employees" | "uses_av" | "protected" | "partial" | "no_av" | "insufficient" | "devices" | "corporate" | "personal";
-type Filters = Partial<Record<Field | "q" | "metric" | "employee_id" | "device_id", string>>;
+const TEXT_COLUMNS = { employee_text: "Имя или должность", account_text: "Логин или почта", device_text: "Имя или IP устройства",
+  av_text: "Антивирус или его версия", os_text: "ОС или её версия" };
+const DATE_COLUMNS = { account: "Учётная запись создана", seen: "Сведения о сотруднике", connected: "Подключение к KSC" };
+const DATE_FIELDS = Object.keys(DATE_COLUMNS).flatMap((key) => [`${key}_from`, `${key}_to`]);
+const COLUMN_LABELS: Record<string, string> = { ...TEXT_COLUMNS, device_count_min: "Устройств от", device_count_max: "Устройств до" };
+for (const [key, name] of Object.entries(DATE_COLUMNS)) {
+  COLUMN_LABELS[`${key}_from`] = `${name} с`;
+  COLUMN_LABELS[`${key}_to`] = `${name} по`;
+}
+type Filters = Partial<Record<string, string>>;
 const OPTIONAL: Field[] = ["organization", "division", "zone", "kind", "ownership", "assignment", "os", "device_status", "freshness"];
-const FILTER_KEYS = [...Object.keys(FILTER_FIELDS), "metric", "employee_id", "device_id"] as (keyof Filters)[];
+const FILTER_KEYS = [...Object.keys(FILTER_FIELDS), ...Object.keys(COLUMN_LABELS), "metric", "employee_id", "device_id"];
 const METRICS: Record<Metric, string> = {
   employees: "Действующие сотрудники", uses_av: "Есть антивирус Kaspersky", protected: "Полностью защищены",
   partial: "Частично защищены", no_av: "Подтверждено отсутствие Kaspersky", insufficient: "Недостаточно данных",
@@ -203,7 +212,14 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
   const table = useRef<HTMLDivElement>(null);
   const view: View = sp.get("view") === "devices" ? "devices" : "employees";
   const criteria = Object.fromEntries(FILTER_KEYS.flatMap((k) => sp.get(k) ? [[k, sp.get(k)!]] : [])) as Filters;
-  const filters = { ...criteria, ...(applied ? { q: applied } : {}) };
+  const textKey = JSON.stringify(Object.fromEntries(Object.keys(TEXT_COLUMNS).map((k) => [k, criteria[k] ?? ""])));
+  const [appliedText, setAppliedText] = useState(textKey);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAppliedText(textKey), 300);
+    return () => window.clearTimeout(timer);
+  }, [textKey]);
+  const filters: Filters = { ...criteria, ...JSON.parse(appliedText) as Filters, ...(applied ? { q: applied } : {}) };
+  for (const key of DATE_FIELDS) filters[key] = localDateBound(criteria[key], key.endsWith("_to"))?.slice(0, 19);
   const query = qs(filters);
   const metric = criteria.metric as Metric | undefined;
   useEffect(() => {
@@ -238,7 +254,8 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
     });
   };
   const choices = (k: Field): Choice[] => {
-    const labelMap = k === "status" ? data?.labels.employee_status : k === "device_status" ? data?.labels.device_status : k === "freshness" ? data?.labels.freshness : undefined;
+    const labelMap = k === "status" ? data?.labels.employee_status : k === "device_status" ? data?.labels.device_status :
+      k === "freshness" || k === "employee_freshness" ? data?.labels.freshness : undefined;
     return labelMap ? Object.entries(labelMap).map(([value, label]) => ({ value, label })) : data?.options[k] ?? [];
   };
   const select = (k: Field) => {
@@ -254,6 +271,11 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
     </label>;
   };
   const clear = () => { setQ(""); setApplied(""); update(Object.fromEntries(FILTER_KEYS.map((k) => [k, ""]))); };
+  const dateRange = (k: keyof typeof DATE_COLUMNS) =>
+    <FilterRange key={k} label={DATE_COLUMNS[k]} type="date" from={criteria[`${k}_from`] ?? ""} to={criteria[`${k}_to`] ?? ""}
+      onFrom={(v) => update({ [`${k}_from`]: v })} onTo={(v) => update({ [`${k}_to`]: v })} />;
+  const textField = (k: keyof typeof TEXT_COLUMNS) =>
+    <label key={k} className="field">{TEXT_COLUMNS[k]}<input maxLength={200} value={criteria[k] ?? ""} onChange={(e) => update({ [k]: e.target.value })} /></label>;
   const refresh = async () => {
     setQueuing(true);
     setError("");
@@ -268,7 +290,7 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
   } });
   const revision = `${data?.built_at ?? ""}:${nonce}`;
   const statusFilter = (key: string) => update({ status: criteria.status === key ? "" : key, metric: "", view: "employees" }, true);
-  const reportBusy = loading || applied !== q.trim();
+  const reportBusy = loading || applied !== q.trim() || appliedText !== textKey;
   const hasCoverage = data?.ready === true && data.totals.employees > data.totals.insufficient;
 
   return <section className="ov ep">
@@ -295,10 +317,17 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
     {data?.ready ? <>
       <FilterBar search={{ value: q, onChange: (value) => setQ(value.slice(0, 200)), placeholder: "Сотрудник, логин, устройство или IP", label: "Поиск по сотрудникам и устройствам" }}
         primary={<>{select("department")}{select("status")}</>}
-        more={<>{OPTIONAL.map(select)}</>} moreActive={OPTIONAL.filter((k) => !!criteria[k]).length}
+        more={<>
+          {OPTIONAL.map(select)}{select("employee_freshness")}
+          {Object.keys(TEXT_COLUMNS).map((k) => textField(k as keyof typeof TEXT_COLUMNS))}
+          {Object.keys(DATE_COLUMNS).map((k) => dateRange(k as keyof typeof DATE_COLUMNS))}
+          <FilterRange label="Известных устройств" type="number" min={0} from={criteria.device_count_min ?? ""} to={criteria.device_count_max ?? ""}
+            onFrom={(v) => update({ device_count_min: v })} onTo={(v) => update({ device_count_max: v })} />
+        </>} moreActive={[...OPTIONAL, "employee_freshness", ...Object.keys(COLUMN_LABELS)].filter((k) => !!criteria[k]).length}
         chips={[
           ...Object.entries(criteria).map(([k, v]) => ({ id: k, label: k === "metric" ? METRICS[v as Metric] ?? "Показатель" :
-            k === "employee_id" ? "Выбран сотрудник" : k === "device_id" ? "Выбрано устройство" : choices(k as Field).find((x) => x.value === v)?.label ?? v,
+            k === "employee_id" ? "Выбран сотрудник" : k === "device_id" ? "Выбрано устройство" :
+              COLUMN_LABELS[k] ? `${COLUMN_LABELS[k]}: ${v}` : choices(k as Field).find((x) => x.value === v)?.label ?? v,
             onRemove: () => update({ [k]: "" }) })),
           ...(q ? [{ id: "q", label: `Поиск · ${q}`, onRemove: () => { setQ(""); setApplied(""); } }] : []),
         ]}
@@ -396,13 +425,25 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
   </section>;
 }
 
+const DIAGNOSTIC_COUNTS = [["observed", "Наблюдались"], ["current", "Свежий сеанс"], ["matched", "Со связями"],
+  ["possible", "Только предложения"], ["eligible", "Учитываются"], ["av_known", "Защита определена"]] as const;
+const DIAGNOSTIC_DATES = [["polled", "Опрос"], ["snapshot", "Снимок"]] as const;
+const DIAGNOSTIC_FILTER_LABELS: Record<string, string> = { diagnosis: "Причина", diagnosis_state: "Состояние",
+  ...Object.fromEntries(DIAGNOSTIC_COUNTS.flatMap(([k, label]) => [[`${k}_min`, `${label} от`], [`${k}_max`, `${label} до`]])),
+  ...Object.fromEntries(DIAGNOSTIC_DATES.flatMap(([k, label]) => [[`${k}_from`, `${label} с`], [`${k}_to`, `${label} по`]])) };
+
 function Diagnostics({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   const sourceId = sp.get("source_id") ?? "";
   const sources = ctx.sources.filter((source) => source.is_active);
-  const filters = { source_id: sourceId, q: search };
+  const [fields, setFields] = useKept<Record<string, string>>("ep.diagnostics.columns", {});
+  const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
+  const activeFields = Object.entries(fields).filter(([, value]) => value);
+  const filters = { source_id: sourceId, q: search, ...Object.fromEntries(activeFields.map(([key, value]) => [
+    key, /^(polled|snapshot)_/.test(key) ? localDateBound(value, key.endsWith("_to"))?.slice(0, 19) : value,
+  ])) };
   const [report, setReport] = usePanel<typeof filters>("employee-protection-diagnostics-report");
   const list = useInfinite<DiagnosticSource & { id: string }>(`employee-diagnostics:${ctx.me.user.id}`, [filters],
     async (offset, limit) => {
@@ -428,6 +469,20 @@ function Diagnostics({ ctx }: { ctx: Ctx }) {
         {sourceId && !sources.some((source) => source.id === sourceId) && <option value={sourceId}>Выбранный источник</option>}
         {sources.map((source) => <option value={source.id} key={source.id}>{source.name}</option>)}
       </select></label>}
+      more={<>
+        <label className="field">Состояние<select value={fields.diagnosis_state || ""} onChange={(e) => setField("diagnosis_state", e.target.value)}>
+          <option value="">Любое</option>{Object.entries(DIAGNOSTIC_LABELS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+        </select></label>
+        <label className="field">Причина<input value={fields.diagnosis || ""} maxLength={200} onChange={(e) => setField("diagnosis", e.target.value)} /></label>
+        {DIAGNOSTIC_DATES.map(([key, label]) => <FilterRange key={key} label={label} type="date" from={fields[`${key}_from`] || ""} to={fields[`${key}_to`] || ""}
+          onFrom={(v) => setField(`${key}_from`, v)} onTo={(v) => setField(`${key}_to`, v)} />)}
+        {DIAGNOSTIC_COUNTS.map(([key, label]) => <FilterRange key={key} label={label} type="number" min={0} from={fields[`${key}_min`] || ""} to={fields[`${key}_max`] || ""}
+          onFrom={(v) => setField(`${key}_min`, v)} onTo={(v) => setField(`${key}_max`, v)} />)}
+      </>}
+      moreActive={activeFields.length} chips={[...activeFields.map(([id, value]) => ({ id, label: `${DIAGNOSTIC_FILTER_LABELS[id]}: ${id === "diagnosis_state" ? DIAGNOSTIC_LABELS[value] : value}`, onRemove: () => setField(id, "") })),
+        ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+        ...(sourceId ? [{ id: "source", label: sources.find((s) => s.id === sourceId)?.name ?? "Выбранный источник", onRemove: () => selectSource("") }] : [])]}
+      onReset={() => { setQ(""); selectSource(""); setFields({}); }}
       count={{ n: list.initial ? null : list.total, noun: ["источник", "источника", "источников"] }}
       onRefresh={list.reload} refreshing={list.refreshing}
       report={{ onClick: () => setReport(filters), disabled: !list.total || !!list.error || list.refreshing || q.trim() !== search }} />

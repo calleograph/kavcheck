@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from ..ksc.driver import KscError, Session, SourceClient
-from ..models import VdbFinding, VdbSource, VdbVuln
+from ..models import VdbFinding, VdbFindingProduct, VdbSource, VdbVuln
 from ..vdb import match as M
 from ..vdb.normalize import SEV_RANK, SEV_RU
+from ..vdb.plan import EOL_NAMES, PlanFilters, plan_page
+from ..vdb.classify import CATEGORY_RU
+from ..vdb.search import CatalogFilters, catalog_query, version_matches
 from . import audit
 from .quick import Ctx, col, metric, apply_scope, host_part, scope_conditions, scope_notes
 
@@ -22,6 +25,62 @@ EXT_COLS = [col("severity_ru", "Опасность", "sev"), col("vuln_key", "У
             col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("group", "Группа администрирования"), col("last_connected", "Последнее подключение к KSC (UTC)", "date"),
             col("active", "Связь за период"), col("online", "В сети сейчас"), col("sources", "Источники сведений"), col("fix", "Исправление")]
 SEV_LABEL = {"critical": "Критическая", "high": "Высокая", "warning": "Средняя и ниже"}
+CATALOG_COLS = [col("key", "Уязвимость", "mono"), col("title", "Название"), col("severity", "Критичность"), col("score", "CVSS", "num"),
+                col("software", "Продукты"), col("sources", "Источники"), col("published", "Опубликована", "date"), col("first_seen_at", "Найдена", "date"),
+                col("status", "Сопоставление с инфраструктурой"),
+                col("installs", "Установок", "num")]
+
+
+async def _catalog_selection(db, sid, filters: CatalogFilters, keys: list[str]):
+    try:
+        stmt = catalog_query(sid, filters, keys=keys)
+        if version := filters.version.strip():
+            hits, _, approximate = await version_matches(db, stmt, filters.q, version)
+            if approximate:
+                raise KscError("params", "Для полного отчёта уточните поиск по версии. Сейчас поиск охватывает первые 2 000 кандидатов.")
+        else:
+            hits = (await db.execute(stmt.limit(301))).all()
+    except ValueError as exc:
+        raise KscError("params", str(exc)) from None
+    if len(hits) > 300:
+        raise KscError("too_many_rows", "В выборке больше 300 уязвимостей. Уточните фильтры или отметьте нужные строки.")
+    return hits
+
+
+async def _build_plan(ctx: Ctx, f: PlanFilters) -> dict:
+    rows = []
+    async with ctx.sm() as db:
+        if db.bind.dialect.name == "postgresql":
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        page = await plan_page(db, ctx.source_id, f, limit=0)
+        if page["total"] > ctx.max_rows:
+            raise KscError("too_many_rows", f"Продуктов в плане {page['total']}. Уточните фильтры до {ctx.max_rows} продуктов.")
+        for offset in range(0, page["total"], 500):
+            if ctx.cancelled():
+                raise KscError("cancelled", "Формирование отчёта отменено")
+            ctx.progress(f"Подготовлено продуктов плана {offset} из {page['total']}")
+            batch = await plan_page(db, ctx.source_id, f, offset=offset, limit=500, detailed=True)
+            for r in batch["items"]:
+                rows.append({**r, "eol_state": (r["eol"] or {}).get("status_ru", ""), "version_list": ", ".join(v["version"] for v in r["versions"])})
+    conditions = [{"label": "Источник KSC", "text": ctx.source_name}]
+    for key, title in {"q": "Продукт", "version": "Затронутая версия", "vulns_min": "Уязвимостей от", "vulns_max": "Уязвимостей до",
+                       "kev_min": "В KEV от", "kev_max": "В KEV до", "hosts_min": "Компьютеров от", "hosts_max": "Компьютеров до"}.items():
+        if (value := getattr(f, key)) is not None and value != "":
+            conditions.append({"label": title, "text": str(value)})
+    for key, title, labels in (("category", "Категория", CATEGORY_RU), ("min_severity", "Критичность от", SEV_RU),
+                               ("status", "Достоверность сопоставления", M.STATUS_RU), ("eol_status", "Состояние поддержки", {**EOL_NAMES, "none": "Нет сведений EOL"})):
+        if value := getattr(f, key):
+            conditions.append({"label": title, "text": labels[value]})
+    for enabled, title in ((f.new_only, "Только новые"), (f.exploited, "Только CISA KEV"), (f.eol, "Только продукты с EOL")):
+        if enabled:
+            conditions.append({"label": title, "text": "Да"})
+    return {"title": "План устранения уязвимостей", "conditions": conditions,
+            "metrics": [metric("products", "Продуктов", page["total"]), metric("vulns", "Уникальных уязвимостей", page["vulns"])],
+            "notes": ["Число компьютеров рассчитано по версиям каталога. Компьютер с несколькими затронутыми версиями учитывается в каждой из них."],
+            "severity": None, "tables": [{"id": "rows", "title": "План устранения", "rows": rows,
+              "columns": [col("name", "Продукт"), col("category_ru", "Категория"), col("severity_ru", "Критичность"),
+                          col("vulns", "Уязвимостей", "num"), col("kev", "В CISA KEV", "num"), col("version_list", "Затронутые версии"),
+                          col("hosts", "Компьютеров по каталогу", "num"), col("eol_state", "EOL")]}]}
 
 
 def _level(rank: int) -> str:
@@ -79,15 +138,35 @@ def summarize_hosts(out: list[dict]) -> list[dict]:
 async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is None or ctx.source_id is None:
         raise KscError("params", "Отчёт по внешним базам недоступен: нет доступа к локальной базе уязвимостей")
+    if p.get("plan_filters") is not None:
+        return await _build_plan(ctx, PlanFilters.model_validate(p["plan_filters"]))
     notes: list[str] = []
     want = set(p.get("statuses") or M.AFFECTED)
+    criteria = CatalogFilters.model_validate(p["search_filters"]) if p.get("search_filters") is not None else None
+    catalog_rows = []
     async with ctx.sm() as db:
         prods, maps = await M.load_context(db, ctx.source_id)
-        if not prods:
+        if not prods and criteria is None:
             raise KscError("params", "Каталог программ источника ещё не построен: сопоставление невозможно. Дождитесь построения каталога (Программы → Каталог).")
+        if not prods:
+            notes.append("Каталог программ источника ещё не построен. В отчёте доступны сведения из внешних баз.")
         matcher = M.Matcher(prods, maps)
         pkeys = [k for k in p.get("product_keys") or [] if k]
         keys, missing = await resolve_keys(db, p.get("vuln_keys") or [])
+        if criteria is not None:
+            matches = await _catalog_selection(db, ctx.source_id, criteria, keys) if keys or not missing else []
+            keys = [v.vuln_key for v, _ in matches]
+            products: dict[str, list[str]] = {}
+            if criteria.findings_order and keys:
+                fp = VdbFindingProduct
+                stmt = select(fp.vuln_key, fp.name).where(fp.source_id == ctx.source_id, fp.vuln_key.in_(keys)).order_by(fp.vuln_key, fp.name)
+                for key, name in await db.execute(stmt):
+                    products.setdefault(key, []).append(name)
+            catalog_rows = [{"key": v.vuln_key, "title": v.title, "severity": SEV_RU[next((k for k, rank in SEV_RANK.items() if rank == v.sev_rank), "")],
+                             "score": v.score, "software": "; ".join(products.get(v.vuln_key, [])) if criteria.findings_order else v.products_text,
+                             "sources": v.sources, "published": v.published, "first_seen_at": f.first_seen_at if f is not None else None,
+                             "status": M.STATUS_RU.get(f.status, f.status) if f is not None else "Не найдено",
+                             "installs": f.installs if f is not None else None} for v, f in matches]
         if p.get("all_known"):              # отчёт по зоне: все известные находки источника (оценка по каталогу), без выбора уязвимостей
             keys = list((await db.execute(select(VdbFinding.vuln_key).where(VdbFinding.source_id == ctx.source_id))).scalars().all())
         if missing:
@@ -96,6 +175,15 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             sel = [x for x in prods if x.key in set(pkeys)]
             keys = sorted(set(keys) | {a.vuln_key for a in await M.reverse_affected(db, sel, maps)})
         affs = await M.affected_for(db, keys)
+        if criteria is not None and not criteria.findings_order:
+            products_by_key: dict[str, set[str]] = {}
+            for a in affs:
+                name = " ".join(x for x in (a.vendor, a.product or a.pkg_name) if x)
+                if name:
+                    products_by_key.setdefault(a.vuln_key, set()).add(name)
+            for row in catalog_rows:
+                if products := products_by_key.get(row["key"]):
+                    row["software"] = "; ".join(sorted(products))
         matches = [m for m in M.matches_from(matcher, affs) if m.status in want and (not pkeys or m.product_key in set(pkeys))]
         meta = {v.vuln_key: v for i in range(0, len(keys), 400) for v in (await db.execute(select(VdbVuln).where(VdbVuln.vuln_key.in_(keys[i:i + 400])))).scalars().all()}
         states = {s.key: s for s in (await db.execute(select(VdbSource))).scalars().all()}
@@ -166,6 +254,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     lv = {k: sum(1 for w in worst.values() if w == k) for k in ("critical", "high", "warning")}
     last_ok = [states[k].last_ok_at for k in states if states[k].enabled and states[k].last_ok_at]
     label = ", ".join(sorted(vulns_u)[:3]) + (f" и ещё {len(vulns_u) - 3}" if len(vulns_u) > 3 else "") if vulns_u else (", ".join(p.get("vuln_keys") or [])[:60] or "по продуктам")
+    if criteria is not None:
+        label = "по условиям поиска"
     conds = [{"label": "Что проверено", "text": f"все известные уязвимости из внешних баз (с находками по каталогу источника): {len(keys)}" if p.get("all_known") else
              ("уязвимости: " + ", ".join((keys or p.get("vuln_keys") or [])[:10])) if keys and not pkeys else
              ("программы: " + ", ".join(x.name for x in prods if x.key in set(pkeys))[:300]) if pkeys else "—"},
@@ -176,6 +266,24 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         conds.append({"label": "Опасность не ниже", "text": SEV_RU[p["min_severity"]]})
     if p.get("exploited_only"):
         conds.append({"label": "Каталог CISA KEV", "text": "только уязвимости из каталога CISA KEV (известна эксплуатация в реальных атаках)"})
+    if criteria is not None:
+        for key, title in {"q": "Поиск", "software": "Продукт", "source": "Источник", "published_from": "Опубликована с",
+                           "published_to": "Опубликована по", "modified_from": "Изменена с", "modified_to": "Изменена по", "version": "Версия программы",
+                           "score_min": "CVSS от", "score_max": "CVSS до", "installs_min": "Установок от", "installs_max": "Установок до",
+                           "affected_software": "Затронутое ПО", "first_seen_from": "Найдена с", "first_seen_to": "Найдена по",
+                           "product_key": "Код продукта", "category": "Категория ПО"}.items():
+            if (value := getattr(criteria, key)) is not None and value != "":
+                conds.append({"label": title, "text": str(value)})
+        if criteria.finding:
+            conds.append({"label": "Наша инфраструктура", "text": M.STATUS_RU.get(criteria.finding, "Не найдено")})
+        if criteria.min_severity:
+            conds.append({"label": "Опасность в базе", "text": SEV_RU[criteria.min_severity]})
+        for checked, title, value in ((criteria.affects, "Наша инфраструктура", "Только сопоставленные"),
+                                      (criteria.exploited, "CISA KEV", "Известна эксплуатация"), (criteria.no_score, "CVSS", "Оценки нет"),
+                                      (criteria.eol, "EOL", "Только продукты с проблемой поддержки"), (criteria.new_only, "Статус просмотра", "Только новые"),
+                                      (criteria.has_fix is not None, "Исправление", "Есть сведения" if criteria.has_fix else "Сведений нет")):
+            if checked:
+                conds.append({"label": title, "text": value})
     notes = ["Это потенциальные уязвимости, найденные KAV Checker по внешним базам (NVD, CISA KEV, OSV, БДУ ФСТЭК) и каталогу установленного ПО; они НЕ подтверждены Kaspersky Security Center. "
              "Статус сопоставления и основание указаны в каждой строке; совпадение по одному названию программы подтверждением не считается."] + notes
     if by_status["clarify"] or by_status["potential"]:
@@ -209,11 +317,15 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                          "status_ru": M.STATUS_RU[g["best"]], "_r": g["rank"], "_k": bool(g["kev"])} for g in by_vuln.values()), key=lambda g: (-int(g["_k"]), -g["_r"], -g["hosts"]))
     for g in vuln_rows:
         g.pop("_r"), g.pop("_k")
+    if criteria is not None:
+        metrics.append(metric("catalog", "Уязвимостей в выборке внешней базы", len(catalog_rows)))
+    catalog_table = [{"id": "catalog", "title": "Уязвимости из внешней базы", "columns": CATALOG_COLS, "rows": catalog_rows}] if criteria is not None else []
     return {"title": f"Уязвимости по внешним базам: {label}", "subtitle": "Потенциально затронутые компьютеры по сведениям NVD, CISA KEV, OSV и БДУ ФСТЭК и каталогу установленного ПО",
             "conditions": conds, "metrics": metrics,
             "severity": {"title": "Компьютеры по наивысшему приоритету (сумма = затронуто компьютеров; наличие уязвимости в каталоге CISA KEV приравнено к критической)",
                          "levels": [{"key": k, "label": SEV_LABEL[k], "value": lv[k], "hint": ""} for k in ("critical", "high", "warning")]},
             "notes": notes, "tables": [
+                *catalog_table,
                 {"id": "rows", "title": "Обнаружения", "columns": EXT_COLS, "rows": out, "note": "Одна строка — компьютер × уязвимость × установленная программа; у каждой строки указаны статус сопоставления и его основание. В таблице «Компьютеры» уязвимости считаются уникально (одна уязвимость на нескольких установках — одна), «Обнаружений» — строки этой таблицы."},
                 {"id": "hosts", "title": "Компьютеры", "columns": [col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("group", "Группа администрирования"), col("worst", "Наивысшая опасность", "sev"),
                                                                    col("vulns", "Уязвимостей (уникальных)", "num"), col("kev_n", "Из них в каталоге CISA KEV", "num"), col("confirmed", "Из них подтверждено источником", "num"), col("rows", "Обнаружений (установка × уязвимость)", "num"),

@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .. import search as msearch
 from ..ksc import protection as P
+from ..ksc.hosts import connected_bounds
+from ..netsearch import addresses
 from ..services.resources import RES
 from ..models import KscSource, Zone, ZcDashboard, ZcDetection, ZcHost, ZcHostZone, ZcSource, utcnow
 from . import dataset as D
@@ -154,13 +156,12 @@ def host_out(row, x_days: int, bd: int, sd: int, ext: bool, src_names: dict, zon
     return out
 
 
-async def hosts_page(db: AsyncSession, zid: str, sids: list[uuid.UUID] | None, *, bd: int, sd: int, ext: bool, default_days: int, zone_days: dict[str, int], state: str = "", severity: str = "",
-                     problem: str = "", q: str = "", online: str = "", activity: str = "active", triage: str = "attention", cve: str = "", product: str = "", source_id: str = "", sort: str = "risk",
-                     desc: bool = True, offset: int = 0, limit: int = 50) -> tuple[int, list[dict]]:
-    """Страница компьютеров зоны с фильтрами и сортировкой в SQL (то же поведение, что у прежней таблицы в памяти)."""
+def host_conditions(x: X, sids: list[uuid.UUID] | None, *, state: str = "", severity: str = "", problem: str = "", q: str = "",
+                    online: str = "", activity: str = "active", triage: str = "attention", cve: str = "", product: str = "", source_id: str = "",
+                    ip: str = "", os: str = "", connected_from: str | None = None, connected_to: str | None = None,
+                    vulns_min: int | None = None, vulns_max: int | None = None, ext: bool = True):
     H = ZcHost
-    x = X(bd=bd, sd=sd, ext=ext, zone_col=ZcHostZone.zone_id, zone_days=zone_days, default_days=default_days)
-    cond = [_scope(zid, sids)]
+    cond = []
     if source_id:
         cond.append(H.source_id == uuid.UUID(source_id))
     cond.append({"active": x.active, "inactive": ~x.active, "all": literal(True)}[activity])
@@ -171,13 +172,26 @@ async def hosts_page(db: AsyncSession, zid: str, sids: list[uuid.UUID] | None, *
     if problem:
         cond.append(x.flags[problem])
     if online:
-        cond.append(H.online.is_(online == "yes"))
+        cond.append(H.online.is_({"yes": True, "no": False, "unknown": None}[online]))
     if msearch.clean(q):
         from ..devices.read import search_condition  # noqa: PLC0415 — единый поиск: имя, адрес (CIDR, диапазон, маска), логин; несколько значений
 
         c = search_condition(q, sids or [])
         if c is not None:
             cond.append(c)
+    if ranges := addresses(ip):
+        cond.append(or_(*(H.ip_num.between(t.lo, t.hi) for t in ranges)))
+    if (os_match := msearch.column_like(H.os, os)) is not None:
+        cond.append(os_match)
+    first, stop = connected_bounds(connected_from, connected_to)
+    if first is not None:
+        cond.append(H.last_connected >= first)
+    if stop is not None:
+        cond.append(H.last_connected < stop)
+    if vulns_min is not None:
+        cond.append(H.k_total + x.e_total >= vulns_min)
+    if vulns_max is not None:
+        cond.append(H.k_total + x.e_total <= vulns_max)
     one_filter = bool(msearch.clean(cve)) != bool(msearch.clean(product))
     if triage == "attention" and one_filter:
         # обычный отбор по одной CVE/KLA или программе: по спискам компьютера (текущие обнаружения), с триграммными индексами — миллисекунды и на крупных зонах
@@ -199,6 +213,15 @@ async def hosts_page(db: AsyncSession, zid: str, sids: list[uuid.UUID] | None, *
             if c is not None:
                 d.append(c)
         cond.append(exists().where(*d))
+    return cond
+
+
+async def hosts_page(db: AsyncSession, zid: str, sids: list[uuid.UUID] | None, *, bd: int, sd: int, ext: bool, default_days: int, zone_days: dict[str, int],
+                     sort: str = "risk", desc: bool = True, offset: int = 0, limit: int = 50, **filters) -> tuple[int, list[dict]]:
+    """Страница компьютеров зоны с фильтрами и сортировкой в SQL."""
+    H = ZcHost
+    x = X(bd=bd, sd=sd, ext=ext, zone_col=ZcHostZone.zone_id, zone_days=zone_days, default_days=default_days)
+    cond = [_scope(zid, sids), *host_conditions(x, sids, ext=ext, **filters)]
     if sort == "risk":
         order = x.risk_order if desc else [x.ksc_w.asc(), H.k_crit.asc(), H.k_high.asc(), H.k_total.asc(), x.ext_w.asc(), x.prob_n.asc(), x.e_total.asc(), func.lower(H.name).desc()]
     else:
@@ -269,14 +292,14 @@ def _compose(row: ZcHost, det, zs: ZcSource, params: dict, source_name: str, *, 
 
 
 async def parts_for_zones(db: AsyncSession, zone_ids: list[str], params: dict, sids: list[uuid.UUID] | None, *, activity_days: int, zone_activity: dict[str, int], want_ext: bool,
-                          include_inactive: bool, online_only: bool, chunk: int = 600) -> list[dict]:
+                          include_inactive: bool, online_only: bool, chunk: int = 600, host_filters: tuple = ()) -> list[dict]:
     """Наборы для отчёта о выбранных зонах — в форме результата `dataset.assemble`, но из сохранённых данных и порциями по компьютерам. 'ext' отключает потенциальные совпадения."""
     parts = []
     srcs = (await db.execute(select(ZcSource, KscSource).join(KscSource, KscSource.id == ZcSource.source_id).where(ZcSource.gen > 0).order_by(KscSource.position, KscSource.name))).all()
     for zs, src in srcs:
         if sids is not None and src.id not in sids:
             continue
-        sel = select(ZcHost.host_id).select_from(_joined()).where(ZcHost.source_id == src.id, ZcHost.gen == zs.gen, ZcSource.gen == zs.gen, ZcHostZone.zone_id.in_(zone_ids)).distinct().order_by(ZcHost.host_id)
+        sel = select(ZcHost.host_id).select_from(_joined()).where(ZcHost.source_id == src.id, ZcHost.gen == zs.gen, ZcSource.gen == zs.gen, ZcHostZone.zone_id.in_(zone_ids), *host_filters).distinct().order_by(ZcHost.host_id)
         ids = [i for (i,) in (await db.execute(sel)).all()]
         out, hidden, offline, hidden_hosts, online_any = [], 0, 0, [], False
         records = 0
@@ -307,10 +330,11 @@ async def parts_for_zones(db: AsyncSession, zone_ids: list[str], params: dict, s
     return parts
 
 
-async def report_volume(db: AsyncSession, zone_ids: list[str], sids: list[uuid.UUID] | None) -> tuple[int, int]:
+async def report_volume(db: AsyncSession, zone_ids: list[str], sids: list[uuid.UUID] | None, *, host_filters: tuple = ()) -> tuple[int, int]:
     """(компьютеров, строк обнаружений KSC) в выбранных зонах — для проверки, поместится ли отчёт в память: по итогам компьютеров, без чтения самих строк."""
-    q = select(func.count(func.distinct(ZcHost.host_id)), func.coalesce(func.sum(ZcHost.k_total + ZcHost.k_acc + ZcHost.k_exc), 0)).select_from(_joined()).where(
-        _scope(None, sids), ZcHostZone.zone_id.in_(zone_ids))
+    count = func.count() if host_filters else func.count(func.distinct(ZcHost.host_id))
+    q = select(count, func.coalesce(func.sum(ZcHost.k_total + ZcHost.k_acc + ZcHost.k_exc), 0)).select_from(_joined()).where(
+        _scope(None, sids), ZcHostZone.zone_id.in_(zone_ids), *host_filters)
     n, rows = (await db.execute(q)).one()
     return int(n), int(rows)
 

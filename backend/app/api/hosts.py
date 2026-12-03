@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, is_all, require_user, source_scope
-from ..eol.os_labels import GENERIC_LINUX, attach_os_labels, update_host
+from ..eol.os_labels import GENERIC_LINUX, attach_os_labels, matching_label_ids, update_host
 from ..eol.osmatch import linux_label, linux_release
 from ..ksc import hosts as H
 from ..ksc import protection as P
 from ..ksc import queries as q
 from ..ksc.driver import KscError
 from ..models import DeviceUser, KscSource
+from .schemas import CalendarDate, OnlineState
 from .vulns import unsupported
 
 router = APIRouter(prefix="/hosts", tags=["hosts"])
@@ -45,12 +47,15 @@ async def people_of(db: AsyncSession, sid, items: list[dict], *, pd: bool) -> No
 @router.get("")
 async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200), group: str = Query("", max_length=200), os: str = Query("", max_length=200),
                 activity: str = Query("active", pattern=r"^(all|active|inactive)$"), days: int | None = Query(None, ge=1, le=3650), sort: str = "name", desc: bool = False, zone: str = Query("", max_length=40),
+                ip: str = Query("", max_length=200), connected_from: Annotated[CalendarDate | None, Query()] = None,
+                connected_to: Annotated[CalendarDate | None, Query()] = None, online_state: OnlineState = "",
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Компьютеры источника: имя, IP, ОС, группа, последнее подключение к KSC и статус активности.
     По умолчанию (activity=active) — только подключавшиеся к KSC за порог глобального фильтра; hidden — сколько при этом скрыто."""
     general = await request.app.state.settings_svc.get(db, "general")
     rcfg = await request.app.state.settings_svc.get(db, "reports")
     active_days = days or general.activity_days
+    columns = dict(ip=ip, connected_from=connected_from, connected_to=connected_to, online_state=online_state)
     if is_all(request):
         from ..ksc.hosts_all import page  # noqa: PLC0415
         from ..services.sources import deduplicate_sources  # noqa: PLC0415
@@ -58,7 +63,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
         srcs, _duplicates = deduplicate_sources(srcs)
 
         out = await page(db, {src.id: src.name for src in srcs}, days=active_days, activity=activity, q=q_, group=group, os=os, zone=zone,
-                         sort=sort, desc=desc, offset=offset, limit=limit)
+                         sort=sort, desc=desc, offset=offset, limit=limit, **columns)
         from collections import defaultdict  # noqa: PLC0415
 
         by_source = defaultdict(list)
@@ -71,8 +76,11 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
     src = srcs[0]
     client = request.app.state.sources.client(src)
     users_ok = unsupported(src, "users") is None and "users" in ((src.last_check or {}).get("features") or {})          # логин ищем, только если проверка источника подтвердила таблицы пользователей
+    os_labels = await matching_label_ids(db, src.id, os, limit=30_001)
+    if len(os_labels) > 30_000:
+        raise HTTPException(status_code=422, detail="По выпуску ОС найдено больше 30 000 компьютеров: сузьте условие")
     where, params = H.hosts_where(qtext=q_, group_contains=group, os_contains=os, active_days=active_days if activity != "all" else None, inactive_only=activity == "inactive",
-                                  exclude_slaves=rcfg.exclude_slave_servers, search_users=users_ok)
+                                  exclude_slaves=rcfg.exclude_slave_servers, search_users=users_ok, os_labels=os_labels, **columns)
     zsql = ""
     if zone:        # фильтр «Зона ответственности»: компьютеры зоны по сетям, группам и закреплениям
         from .zones import zone_host_ids  # noqa: PLC0415
@@ -86,7 +94,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
         total = int((await client.run(q.HOSTS_COUNT.format(where=where + zsql), params, max_rows=1))[0]["n"])
         hidden = 0
         if activity == "active":
-            w_all, p_all = H.hosts_where(qtext=q_, group_contains=group, os_contains=os, exclude_slaves=rcfg.exclude_slave_servers, search_users=users_ok)
+            w_all, p_all = H.hosts_where(qtext=q_, group_contains=group, os_contains=os, exclude_slaves=rcfg.exclude_slave_servers, search_users=users_ok, os_labels=os_labels, **columns)
             w_all += zsql
             hidden = int((await client.run(q.HOSTS_COUNT.format(where=w_all), p_all, max_rows=1))[0]["n"]) - total
     except KscError as exc:

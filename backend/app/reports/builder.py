@@ -8,7 +8,7 @@ from typing import Callable
 
 from ..ksc import hosts as H
 from ..ksc import queries as q
-from ..ksc import versions
+from ..ksc import software, versions
 from ..ksc.driver import KscError, Session
 from ..ksc.grouping import Rule
 from ..search import matcher, mssql_like
@@ -43,6 +43,21 @@ def _products(s: Session, params: dict, rule: Rule | None, progress: Progress, c
         ids = [int(x) for x in params["product_ids"]]
         for k in range(0, len(ids), 500):
             out += s.query(q.PRODUCTS_BY_IDS.format(ids=q.ids_list(ids[k:k + 500])), max_rows=1000)
+    elif params.get("registry_view") and not rule:
+        fields = ("first_from", "first_to", "installs_min", "installs_max", "computers_min", "computers_max")
+        where, values = software.products_where(qtext=params.get("registry_q") or "", publisher=params.get("publisher_contains") or "",
+                                                  version=params.get("version_prefix") or "", platform=platform, installed_only=params.get("installed_only", True),
+                                                  active_days=None if params.get("include_inactive") else params.get("active_days"),
+                                                  **{key: params.get(key) for key in fields})
+        size = 2000
+        while True:
+            _check(cancelled)
+            rows = s.query(q.PRODUCTS_PAGE.format(where=where, order="p.nId"), {**values, "offset": len(out), "limit": size}, max_rows=size)
+            out += rows
+            if len(out) > 50_000:
+                raise KscError("too_many_rows", "Под фильтр подпадает больше 50 000 записей: уточните условия")
+            if len(rows) < size:
+                break
     else:
         like = rule.name_like if rule else (params.get("name_like") or mssql_like(params.get("registry_q") or "", "contains") or "")
         if not like:
@@ -91,14 +106,16 @@ def _products(s: Session, params: dict, rule: Rule | None, progress: Progress, c
     return res
 
 
-def _installs(s: Session, product_ids: list[int], max_rows: int, progress: Progress, cancelled: CancelCheck) -> list[dict]:
+def _installs(s: Session, product_ids: list[int], max_rows: int, progress: Progress, cancelled: CancelCheck, *, active_days: int | None = None) -> list[dict]:
     out: list[dict] = []
+    template = q.INSTALLS_BY_PRODUCTS_ACTIVE if active_days else q.INSTALLS_BY_PRODUCTS
+    bounds = {"days": active_days} if active_days else {}
     for k in range(0, len(product_ids), 300):
         chunk = product_ids[k:k + 300]
         offset = 0
         while True:
             _check(cancelled)
-            rows = s.query(q.INSTALLS_BY_PRODUCTS.format(ids=q.ids_list(chunk)), {"offset": offset, "limit": 5000}, max_rows=5000)
+            rows = s.query(template.format(ids=q.ids_list(chunk)), {**bounds, "offset": offset, "limit": 5000}, max_rows=5000)
             out += rows
             if len(out) > max_rows:
                 raise KscError("too_many_rows", f"Установок больше предела отчёта ({max_rows}): сузьте выбор")
@@ -120,15 +137,16 @@ def _hosts(s: Session, host_ids: list[int], cancelled: CancelCheck) -> dict[int,
 
 def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: int, exclude_slaves: bool, progress: Progress, cancelled: CancelCheck) -> tuple[list[dict], dict]:
     now = datetime.now(timezone.utc)
+    active_days = params.get("active_days")
+    include_inactive = bool(params.get("include_inactive"))
+    registry_active = active_days if params.get("registry_view") and not include_inactive else None
     products = _products(conn, params, rule, progress, cancelled)
     by_id = {int(p["product_id"]): p for p in products}
-    installs = _installs(conn, list(by_id), max_rows, progress, cancelled) if by_id else []
+    installs = _installs(conn, list(by_id), max_rows, progress, cancelled, active_days=registry_active) if by_id else []
     host_ids = sorted({int(i["host_id"]) for i in installs})
     hosts = _hosts(conn, host_ids, cancelled)
     groups = {int(r["group_id"]): {"name": r["name"], "parent_id": r["parent_id"]} for r in conn.query(q.GROUPS_ALL, max_rows=100_000)}
     releases = H.releases_sync(conn, host_ids) if host_ids else {}
-    active_days = params.get("active_days")
-    include_inactive = bool(params.get("include_inactive"))
     group_contains = matcher(params.get("group_contains"))
     rows, excluded_inactive, excluded_missing = [], set(), 0
     for i in installs:
@@ -140,7 +158,7 @@ def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: 
         hr = H.host_row(h, groups, now, releases.get(int(h["host_id"])))
         if group_contains and not group_contains(hr["group"]):
             continue
-        if not include_inactive and active_days is not None and (hr["days_since_connection"] is None or hr["days_since_connection"] > active_days):
+        if not registry_active and not include_inactive and active_days is not None and (hr["days_since_connection"] is None or hr["days_since_connection"] > active_days):
             excluded_inactive.add(hr["host_id"])
             continue
         name, ver = p.get("name") or "", p.get("version") or ""

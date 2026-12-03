@@ -5,10 +5,11 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import AwareDatetime, Field
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,14 +17,14 @@ from ..auth.deps import SessionUser, get_db, require_admin
 from ..db import xact_lock
 from ..ksc import schema as ksc_schema
 from ..ksc.grouping import BUILTIN_RULES, validate_rule
-from ..search import any_of
 from ..pentest import reachability as REACH
 from ..models import AuditLog, EventLog, GroupingRule, KscSource, ReportJob, User, utcnow
 from ..services import local_admin as la
 from ..services.audit import write_audit
-from ..services.logq import audit_stmt, journal_stmt
+from ..services.logq import AuditColumns, JournalColumns, audit_stmt, journal_stmt
 from ..services.settings import GROUPS, SettingsError
 from ..services.sources import source_out
+from ..services.userq import UserColumns, users_stmt
 from .schemas import RuleIn, SourceIn, UserIn, UserPatch
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -36,11 +37,14 @@ def user_out(u: User) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------- пользователи
+class UserSelection(UserColumns):
+    q: str = Field(default="", max_length=200)
+    role: Literal["", "admin", "non_admin"] = ""
+
+
 @router.get("/users")
-async def users(q: str = Query("", max_length=100), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    stmt = select(User).order_by(User.display_name)
-    if any_of(q, User.display_name, User.username) is not None:
-        stmt = stmt.where(any_of(q, User.display_name, User.username))
+async def users(filters: Annotated[UserSelection, Query()], su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    stmt = users_stmt(filters.q, filters.role, filters)
     return {"items": [user_out(u) for u in (await db.execute(stmt)).scalars().all()]}
 
 
@@ -310,22 +314,46 @@ async def catalog_rebuild(source_id: uuid.UUID, su: SessionUser = Depends(requir
 
 
 # ----------------------------------------------------------------------------------------------- журналы
+class AuditPage(AuditColumns):
+    q: str = Field(default="", max_length=200)
+    action: str = Field(default="", max_length=80)
+    since: AwareDatetime | None = None
+    until: AwareDatetime | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
 @router.get("/audit")
-async def audit(q: str = Query("", max_length=200), action: str = Query("", max_length=80), since: datetime | None = None, until: datetime | None = None,
-                offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    stmt = audit_stmt(q, action, since, until)
+async def audit(filters: Annotated[AuditPage, Query()], su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    stmt = audit_stmt(filters.q, filters.action, filters.since, filters.until, columns=filters)
+    offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(AuditLog.id.desc()).offset(offset).limit(limit))).scalars().all()
     return {"total": total, "items": [{"id": r.id, "at": r.at, "actor": r.actor, "action": r.action, "target_type": r.target_type, "target_id": r.target_id, "source_id": str(r.source_id) if r.source_id else None,
                        "details": r.details, "result": r.result, "ip": r.ip, "duration_ms": r.duration_ms} for r in rows]}
 
 
+class JournalSelection(JournalColumns):
+    q: str = Field(default="", max_length=200)
+    level: str = Field(default="", pattern=r"^(|debug|info|warn|error|warn_only)$")
+    category: str = Field(default="", max_length=24)
+    range: str = Field(default="24h", pattern=r"^(|1h|24h|7d|30d|all)$")
+    since: AwareDatetime | None = None
+    until: AwareDatetime | None = None
+
+    def statement(self):
+        return journal_stmt(self.q, self.level, self.category, self.range, self.since, self.until, columns=self)
+
+
+class JournalPage(JournalSelection):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
 @router.get("/journal")
-async def journal(q: str = Query("", max_length=200), level: str = Query("", pattern=r"^(|debug|info|warn|error)$"), category: str = Query("", max_length=24), range_: str = Query("24h", alias="range"),
-                  since: datetime | None = None, until: datetime | None = None,
-                  offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """Журнал событий с фильтрами: период (готовый или произвольный since/until), уровень, компонент (category), текст."""
-    stmt = journal_stmt(q, level, category, range_, since, until)
+async def journal(filters: Annotated[JournalPage, Query()], su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    stmt = filters.statement()
+    offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(EventLog.id.desc()).offset(offset).limit(limit))).scalars().all()
     errors24 = (await db.execute(select(func.count()).select_from(EventLog).where(EventLog.level == "error", EventLog.at >= utcnow() - timedelta(hours=24)))).scalar_one()
@@ -334,20 +362,20 @@ async def journal(q: str = Query("", max_length=200), level: str = Query("", pat
 
 
 @router.get("/journal/export.csv")
-async def journal_export(q: str = Query("", max_length=200), level: str = Query("", pattern=r"^(|debug|info|warn|error)$"), category: str = Query("", max_length=24),
-                         range_: str = Query("24h", alias="range"), su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """CSV с теми же условиями, что таблица журнала (раньше — только период)."""
+async def journal_export(filters: Annotated[JournalSelection, Query()], su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """CSV с теми же условиями, что и таблица журнала."""
     import csv  # noqa: PLC0415
     import io  # noqa: PLC0415
 
     from ..reports.export import safe_text  # noqa: PLC0415
 
-    rows = (await db.execute(journal_stmt(q, level, category, range_ if range_ in ("1h", "24h", "7d", "30d") else "24h").order_by(EventLog.id.desc()).limit(100_000))).scalars().all()
+    rows = (await db.execute(filters.statement().order_by(EventLog.id.desc()).limit(100_000))).scalars().all()
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Время (UTC)", "Уровень", "Категория", "Событие", "Пользователь", "Источник", "Сообщение", "Длительность, мс", "IP"])
     for r in rows:
-        w.writerow([r.at.strftime("%Y-%m-%d %H:%M:%S"), r.level, r.category, r.event, safe_text(r.user or ""), safe_text(r.source or ""), safe_text(r.message or ""), r.duration_ms or "", r.ip or ""])      # логин неудачного входа задаёт кто угодно
+        w.writerow([r.at.strftime("%Y-%m-%d %H:%M:%S"), r.level, r.category, r.event, safe_text(r.user or ""), safe_text(r.source or ""), safe_text(r.message or ""),
+                    r.duration_ms if r.duration_ms is not None else "", r.ip or ""])
     return StreamingResponse(iter(["﻿" + buf.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=kavcheck-journal.csv"})
 
 

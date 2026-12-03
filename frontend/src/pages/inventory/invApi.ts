@@ -184,7 +184,7 @@ export const inv = {
   unassign: (id: number, aid: number) => req<{ ok: boolean }>("DELETE", `/inv/licenses/${id}/assign/${aid}`),
   licKey: (id: number) => req<{ key: string }>("GET", `/inv/licenses/${id}/key`),
   recount: () => req<{ queued: boolean }>("POST", "/inv/licenses/recount"),
-  counts: (status?: string) => req<{ items: Count[] }>("GET", `/inv/counts${qs({ status })}`),
+  counts: (p: Q) => req<{ items: Count[]; total: number }>("GET", `/inv/counts${qs(p)}`),
   count: (id: number) => req<Count>("GET", `/inv/counts/${id}`),
   addCount: (b: Record<string, unknown>) => req<Count>("POST", "/inv/counts", b),
   closeCount: (id: number) => req<Count>("POST", `/inv/counts/${id}/close`),
@@ -210,7 +210,7 @@ export const inv = {
   infraSync: (id: number) => req<{ queued: boolean }>("POST", `/inv/infra/sources/${id}/sync`),
   infraUpload: (id: number, f: File) => upload<{ received: number; created: number }>(`/inv/infra/sources/${id}/upload`, f, f.name),
   infraReconcile: () => req<Record<string, number>>("POST", "/inv/infra/reconcile"),
-  infraObjects: (p: Q) => req<{ items: InfraObject[]; total: number; kinds: Record<string, string> }>("GET", `/inv/infra/objects${qs(p)}`),
+  infraObjects: (p: Q) => req<{ items: InfraObject[]; total: number; kinds: Record<string, string>; sources: { id: number; name: string }[] }>("GET", `/inv/infra/objects${qs(p)}`),
   infraObject: (id: number) => req<InfraObject & { changes: { at: string; field: string; label: string; old: string; new: string }[] }>("GET", `/inv/infra/objects/${id}`),
   infraMatch: (id: number, action: string, asset_id?: number) => req<{ ok: boolean }>("PUT", `/inv/infra/objects/${id}/match`, { action, asset_id }),
   infraFindings: (p: Q) => req<{ items: InfraFinding[]; total: number; codes: Record<string, string>; statuses: Record<string, string> }>("GET", `/inv/infra/findings${qs(p)}`),
@@ -224,7 +224,7 @@ export const inv = {
 };
 
 /** Параметры отбора списка оборудования: адресная строка ↔ запрос (один набор для списка, группировки, массовых операций и отчёта). */
-export const FILTER_KEYS = ["q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
+export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
 export const money = (k: number | null | undefined) => (k === null || k === undefined ? "" : `${(k / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`);
 
 export interface NetscanJob { id: string; title: string; targets: string; targets_n: number; status: string; stage_ru: string; pct: number; hosts_up: number; created_by: string; created_at: string; finished_at: string | null; ingested: boolean; stats: Record<string, number> }

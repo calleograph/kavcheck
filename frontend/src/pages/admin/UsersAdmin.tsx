@@ -1,12 +1,14 @@
 import { AdminReportButton } from "../../components/QuickReport";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type AdminUser, type ApiError } from "../../api";
 import type { Ctx } from "../../App";
+import { useColumnFilters, type ColumnFilter } from "../../components/ColumnFilters";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
+import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { Empty, Segmented, SkelRows, MaskHint, Tabs } from "../../components/ui";
+import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
 import { fmt } from "../../util";
 import { RoleGuide, RoleSelect } from "../../components/RoleGuide";
 import DirectoryAccessRules from "./DirectoryAccessRules";
@@ -133,14 +135,37 @@ export default function UsersAdmin({ ctx, administrators = false }: { ctx: Ctx; 
 function UserAccounts({ ctx, administrators = false }: { ctx: Ctx; administrators?: boolean }) {
   const [items, setItems] = useState<AdminUser[] | null>(null);
   const [q, setQ] = useState(""); const [err, setErr] = useState("");
+  const [aq, setAq] = useState(""); const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+  const [, setParams] = useSearchParams();
+  const role = administrators ? "admin" : "non_admin";
+  const fields: ColumnFilter[] = [
+    { key: "email_q", label: "Почта" },
+    { key: "auth_kind", label: "Вход", options: [["local", "Локальный"], ["ldap", "Домен (LDAPS)"]] },
+    ...(!administrators ? [{ key: "role_filter", label: "Роль", options: Object.entries(ROLE).flatMap(([v, [name]]) => v === "admin" ? [] : [[v, name] as [string, string]]) }] : []),
+    { key: "source_scope", label: "Доступ к источникам", options: [["all", "Все источники"], ["none", "Нет доступа"], ...ctx.sources.map(({ id, name }) => [id, name] as [string, string])] },
+    { key: "totp", label: "2FA", options: [["on", "Включена"], ["off", "Выключена"]] },
+    { key: "login_from", end: "login_to", label: "Последний вход", type: "date" },
+    { key: "login_state", label: "История входа", options: [["known", "Входил"], ["never", "Нет записи о входе"]] },
+    { key: "account_state", label: "Статус", options: [["active", "Активен"], ["disabled", "Отключён"]] },
+    { key: "password_change", label: "Смена пароля при входе", options: [["required", "Требуется"], ["none", "Не требуется"]] },
+  ];
+  const cols = useColumnFilters(administrators ? "admins" : "users", fields);
   const [edit, setEdit] = useState<Partial<AdminUser> & { password?: string; isNew?: boolean } | null>(null);
   const [del, setDel] = useState<AdminUser | null>(null);
   const [reset, setReset] = useState<AdminUser | null>(null);
   const [assign, setAssign] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, show] = useToast();
-  const load = useCallback(() => api.admin.users(q).then((r) => setItems(r.items)).catch((e) => setErr((e as ApiError).message)), [q]);
-  useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [load]);
+  const load = useCallback(async () => {
+    const id = ++request.current;
+    setLoading(true);
+    try { const r = await api.admin.users(aq, { role, ...cols.values }); if (id === request.current) { setItems(r.items); setErr(""); } }
+    catch (e) { if (id === request.current) setErr((e as ApiError).message); }
+    finally { if (id === request.current) setLoading(false); }
+  }, [aq, role, cols.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = window.setTimeout(() => setAq(q), 250); return () => window.clearTimeout(t); }, [q]);
+  useEffect(() => { void load(); return () => { request.current += 1; }; }, [load]);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!edit) return; setErr(""); setBusy(true);
     const body = {
@@ -154,16 +179,20 @@ function UserAccounts({ ctx, administrators = false }: { ctx: Ctx; administrator
     setBusy(false);
   };
   const toggleSrc = (id: string) => setEdit((u) => { if (!u) return u; const s = new Set(u.source_ids ?? []); if (s.has(id)) s.delete(id); else s.add(id); return { ...u, source_ids: [...s] }; });
-  const rows = items?.filter((u) => (u.role === "admin") === administrators);
+  const rows = items;
   return (
     <>
-      <div className="toolbar">
-        <div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Имя или логин" aria-label="Поиск пользователя" /><MaskHint /></div>
-        <AdminReportButton view="users" title={administrators ? "администраторы" : "пользователи"} params={{ q, role: administrators ? "admin" : "non_admin" }} />
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя, логин или почта", label: "Поиск пользователя" }}
+        more={cols.controls} moreActive={cols.chips.length} chips={[...cols.chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : [])]}
+        onReset={() => { setQ(""); setParams((p) => { cols.clear(p); return p; }, { replace: true }); }}
+        count={{ n: rows?.length ?? null, noun: ["учётная запись", "учётные записи", "учётных записей"] }} onRefresh={load} refreshing={loading}
+        extra={<>
+          <AdminReportButton view="users" title={administrators ? "администраторы" : "пользователи"} className="btn primary mini report-btn"
+            disabled={q !== aq || cols.editing || loading} params={{ q: aq, role, user_columns: cols.values }} />
         {administrators && <button className="btn" onClick={() => setAssign(true)}>Назначить локального</button>}
         <button className="btn primary" onClick={() => { setErr(""); setEdit({ isNew: true, username: "", display_name: "", role: administrators ? "admin" : "viewer", is_active: true, all_sources: true, source_ids: [], must_change_password: true }); }}><Icon name="plus" />{administrators ? "Локальный администратор" : "Локальный пользователь"}</button>
-        {!administrators && <p className="note">Права доменных пользователей задаются в <Link to="/admin?tab=users&view=directory">правилах каталога</Link>. Назначения администраторов доступны в разделе <Link to="/admin?tab=admins">Администраторы</Link>.</p>}
-      </div>
+        </>} />
+      {!administrators && <p className="note">Права доменных пользователей задаются в <Link to="/admin?tab=users&view=directory">правилах каталога</Link>. Назначения администраторов доступны в разделе <Link to="/admin?tab=admins">Администраторы</Link>.</p>}
       {err && !edit && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="table-scroll">
         {!rows ? <SkelRows cols={6} /> : (

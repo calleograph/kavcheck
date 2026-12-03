@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -13,6 +14,7 @@ from ..auth.deps import get_db
 from ..inventory import core as C
 from ..inventory import counting as K
 from ..inventory import model as M
+from ..inventory.query import CountColumns, count_where
 from ..models import InvAsset, InvCount, InvCountItem, InvLocation, InvPerson, utcnow
 from .inv import Ix, audit, inv_ctx
 
@@ -37,13 +39,18 @@ async def count_out(db: AsyncSession, c: InvCount, with_stats: bool = False) -> 
     return out
 
 
+class CountPage(CountColumns):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
 @router.get("/counts")
-async def counts(status: str = Query("", max_length=40), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    w = [InvCount.status.in_(status.split(","))] if status else []
-    if (scope := ix.acc.count_filter()) is not None:
-        w.append(scope)
-    rows = (await db.execute(select(InvCount).where(*w).order_by(InvCount.created_at.desc()).limit(500))).scalars().all()
-    return {"items": [await count_out(db, c) for c in rows]}
+async def counts(filters: Annotated[CountPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    w = count_where(ix.acc, filters)
+    total = await db.scalar(select(func.count()).select_from(InvCount).where(*w))
+    rows = (await db.execute(select(InvCount).where(*w).order_by(InvCount.created_at.desc(), InvCount.id.desc())
+                             .offset(filters.offset).limit(filters.limit))).scalars().all()
+    return {"items": [await count_out(db, c) for c in rows], "total": total}
 
 
 class CountBody(BaseModel):

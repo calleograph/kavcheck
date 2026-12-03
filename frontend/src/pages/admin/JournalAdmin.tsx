@@ -1,17 +1,35 @@
 import { AdminReportButton } from "../../components/QuickReport";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { api, type AuditRow, type JournalRow } from "../../api";
+import { useColumnFilters, type ColumnFilter } from "../../components/ColumnFilters";
+import { FilterBar } from "../../components/FilterBar";
 import { ConfirmDialog } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
-import { Empty, SkelRows, MaskHint } from "../../components/ui";
+import { Empty, SkelRows } from "../../components/ui";
 import { fmt } from "../../util";
 
 const LEVEL: Record<string, [string, string]> = { debug: ["отладка", "outline"], info: ["сведения", ""], warn: ["предупреждение", "warn"], error: ["ошибка", "err"] };
 const CATEGORY: Record<string, string> = { auth: "Вход", ksc: "Источники KSC", report: "Отчёты", catalog: "Каталог программ", worker: "Фоновые задачи", admin: "Администрирование", system: "Система", bi: "BI-выгрузки", hier: "Иерархия предприятия", adaudit: "Аудит домена" };
-const RANGES: [string, string][] = [["1h", "За час"], ["24h", "За сутки"], ["7d", "За 7 дней"], ["30d", "За 30 дней"], ["", "За всё время"]];
+const RANGES: [string, string][] = [["1h", "За час"], ["24h", "За сутки"], ["7d", "За 7 дней"], ["30d", "За 30 дней"], ["all", "За всё время"]];
+
+const LOG_COLUMNS: ColumnFilter[] = [
+  { key: "ip", label: "IP-адрес" }, { key: "ms_min", end: "ms_max", label: "Длительность, мс", type: "number" },
+];
+const JOURNAL_COLUMNS: ColumnFilter[] = [
+  { key: "event_q", label: "Код события" }, { key: "user_q", label: "Пользователь" }, { key: "source_q", label: "Источник" },
+  { key: "message_q", label: "Сообщение" }, ...LOG_COLUMNS,
+];
+const AUDIT_COLUMNS: ColumnFilter[] = [
+  { key: "actor_q", label: "Кто" }, { key: "target_q", label: "Тип или идентификатор объекта" }, { key: "details_q", label: "Подробности" },
+  { key: "result", label: "Результат", options: [["success", "Успех"], ["denied", "Отказ"], ["error", "Ошибка"]] }, ...LOG_COLUMNS,
+];
+const isoTime = (value: string) => {
+  const time = new Date(value);
+  return value && Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
+};
 
 /** Журнал событий: входы, подключения к SQL Server, формирование отчётов, ошибки. Секреты и полные SQL-строки в журнал не попадают. */
 // журнал действий: код «объект.действие» → понятная подпись; код остаётся второй строкой (по нему ищут и фильтруют)
@@ -38,24 +56,39 @@ export function JournalAdmin() {
   const [open, setOpen] = useState<number | null>(null);
   const [purge, setPurge] = useState(false);
   const [toast, show] = useToast();
+  const columns = useColumnFilters("journal", JOURNAL_COLUMNS);
+  const [, setParams] = useSearchParams();
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<JournalRow>("journal", [applied, level, category, range, since, until], (offset, limit) => api.admin.journal({ q: applied, level, category,
-    range: range === "custom" ? "" : range, since: range === "custom" && since ? new Date(since).toISOString() : undefined,
-    until: range === "custom" && until ? new Date(until).toISOString() : undefined, offset, limit }) as unknown as Promise<Chunk<JournalRow>>);
+  const filters = { q: applied, level, category, range: range === "custom" ? "all" : range,
+    since: range === "custom" ? isoTime(since) : undefined, until: range === "custom" ? isoTime(until) : undefined };
+  const list = useInfinite<JournalRow>("journal", [filters, columns.key], (offset, limit) => api.admin.journal({ ...filters, ...columns.values, offset, limit }) as unknown as Promise<Chunk<JournalRow>>);
   const data = list.extra as { errors_24h?: number } | null;
+  const chips = [...columns.chips,
+    ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+    ...(level ? [{ id: "level", label: level === "warn" ? "Предупреждения и ошибки" : LEVEL[level === "warn_only" ? "warn" : level][0], onRemove: () => setLevel("") }] : []),
+    ...(category ? [{ id: "category", label: CATEGORY[category] ?? category, onRemove: () => setCategory("") }] : []),
+    ...(range !== "24h" ? [{ id: "range", label: RANGES.find(([key]) => key === range)?.[1] ?? "Свой период", onRemove: () => setRange("24h") }] : [])];
+  const reset = () => {
+    setQ(""); setLevel(""); setCategory(""); setRange("24h"); setSince(""); setUntil("");
+    setParams((p) => { columns.clear(p); return p; }, { replace: true });
+  };
   return (
     <>
-      <div className="toolbar">
-        <div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Сообщение, событие, пользователь, источник" aria-label="Поиск по журналу" /><MaskHint /></div>
-        <select value={range} onChange={(e) => setRange(e.target.value)} aria-label="Период" className="w-auto">{RANGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}<option value="custom">свой период…</option></select>
-        {range === "custom" && <><input type="datetime-local" className="w-auto" value={since} onChange={(e) => setSince(e.target.value)} aria-label="С" />
-          <input type="datetime-local" className="w-auto" value={until} onChange={(e) => setUntil(e.target.value)} aria-label="По" /></>}
-        <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Уровень" className="w-auto"><option value="">Все уровни</option><option value="warn">Предупреждения и ошибки</option><option value="error">Только ошибки</option><option value="info">Сведения</option></select>
-        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Компонент" className="w-auto"><option value="">Все компоненты</option>{Object.entries(CATEGORY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-        <AdminReportButton view="journal" title="журнал событий" params={{ q: applied, level, category, range: range === "custom" ? "" : range,
-          since: range === "custom" && since ? new Date(since).toISOString() : "", until: range === "custom" && until ? new Date(until).toISOString() : "" }} />
-        <Link className="link-btn small" to="/admin?tab=logs&type=journal">Настройки хранения</Link>
-      </div>
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Сообщение, событие, пользователь, источник", label: "Поиск по журналу" }}
+        primary={<>
+          <select value={range} onChange={(e) => setRange(e.target.value)} aria-label="Период" className="w-auto">{RANGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}<option value="custom">Свой период…</option></select>
+          {range === "custom" && <><input type="datetime-local" className="w-auto" value={since} max={until || undefined} onChange={(e) => setSince(e.target.value)} aria-label="С" />
+            <input type="datetime-local" className="w-auto" value={until} min={since || undefined} onChange={(e) => setUntil(e.target.value)} aria-label="По" /></>}
+          <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="Уровень" className="w-auto"><option value="">Все уровни</option><option value="warn">Предупреждения и ошибки</option><option value="warn_only">Только предупреждения</option><option value="error">Только ошибки</option><option value="info">Сведения</option><option value="debug">Отладка</option></select>
+          <label className="field inline"><span className="sr-only">Код компонента</span><input list="journal-categories" value={category}
+            onChange={(e) => setCategory(e.target.value)} maxLength={24} placeholder="Все компоненты" />
+            <datalist id="journal-categories">{Object.entries(CATEGORY).map(([k, v]) => <option key={k} value={k} label={v} />)}</datalist>
+          </label>
+        </>} more={columns.controls} moreActive={columns.chips.length} chips={chips} onReset={reset}
+        count={{ n: list.initial ? null : list.total, noun: ["событие", "события", "событий"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        extra={<><Link className="link-btn small" to="/admin?tab=logs&type=journal">Настройки хранения</Link>
+          <AdminReportButton view="journal" title="журнал событий" className="btn primary mini report-btn"
+            disabled={q !== applied || columns.editing || list.refreshing} params={{ ...filters, journal_columns: columns.values }} /></>} />
       {data && (data.errors_24h ? <div className="alert error"><Icon name="alert" /><div className="alert-body">За последние сутки ошибок: <b>{data.errors_24h}</b>. <button className="link-btn" onClick={() => { setLevel("error"); setRange("24h"); }}>Показать только их</button></div></div>
         : <div className="alert ok"><Icon name="checkCircle" /><div className="alert-body">За последние сутки ошибок нет.</div></div>)}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -84,17 +117,30 @@ export function JournalAdmin() {
 /** Журнал действий пользователей: кто, что, когда, с каким результатом. */
 export function AuditAdmin() {
   const [q, setQ] = useState(""); const [action, setAction] = useState(""); const [applied, setApplied] = useState({ q: "", action: "" });
+  const [since, setSince] = useState(""); const [until, setUntil] = useState("");
+  const columns = useColumnFilters("audit", AUDIT_COLUMNS);
+  const [, setParams] = useSearchParams();
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, action }), 300); return () => window.clearTimeout(t); }, [q, action]);
-  const list = useInfinite<AuditRow>("audit", [applied], (offset, limit) => api.admin.audit({ ...applied, offset, limit }) as unknown as Promise<Chunk<AuditRow>>);
+  const filters = { ...applied, since: isoTime(since), until: isoTime(until) };
+  const list = useInfinite<AuditRow>("audit", [filters, columns.key], (offset, limit) => api.admin.audit({ ...filters, ...columns.values, offset, limit }) as unknown as Promise<Chunk<AuditRow>>);
+  const periodChips = [since && { id: "since", label: `Время с ${fmt(isoTime(since))}`, onRemove: () => setSince("") }, until && { id: "until", label: `Время по ${fmt(isoTime(until))}`, onRemove: () => setUntil("") }].filter((x) => !!x);
+  const reset = () => {
+    setQ(""); setAction(""); setSince(""); setUntil("");
+    setParams((p) => { columns.clear(p); return p; }, { replace: true });
+  };
   return (
     <>
-      <div className="toolbar">
-        <div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Кто, что или объект" aria-label="Поиск" /><MaskHint /></div>
-        <input className="mono w-md" value={action} onChange={(e) => setAction(e.target.value)} placeholder="report." aria-label="Действие начинается с" />
-        <AdminReportButton view="audit" title="журнал действий" params={{ q: applied.q, action: applied.action }} />
-        <Link className="link-btn small" to="/admin?tab=logs&type=audit">Настройки хранения</Link>
-        <p className="note">Хранится отдельно от журнала событий. Пароли и секреты не записываются; у проверок подключения указана длительность.</p>
-      </div>
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Кто, что или объект", label: "Поиск по действиям" }}
+        primary={<input className="mono w-md" value={action} onChange={(e) => setAction(e.target.value)} maxLength={80} placeholder="Код действия, например report." aria-label="Код действия начинается с" />}
+        more={<>{columns.controls}
+          <label className="field">Время с<input type="datetime-local" value={since} max={until || undefined} onChange={(e) => setSince(e.target.value)} /></label>
+          <label className="field">Время по<input type="datetime-local" value={until} min={since || undefined} onChange={(e) => setUntil(e.target.value)} /></label></>}
+        moreActive={columns.chips.length + periodChips.length} chips={[...columns.chips, ...periodChips,
+          ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(action ? [{ id: "action", label: `Действие: ${action}`, onRemove: () => setAction("") }] : [])]}
+        onReset={reset} count={{ n: list.initial ? null : list.total, noun: ["действие", "действия", "действий"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        extra={<><Link className="link-btn small" to="/admin?tab=logs&type=audit">Настройки хранения</Link>
+          <AdminReportButton view="audit" title="журнал действий" className="btn primary mini report-btn"
+            disabled={q !== applied.q || action !== applied.action || columns.editing || list.refreshing} params={{ ...filters, audit_columns: columns.values }} /></>} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (

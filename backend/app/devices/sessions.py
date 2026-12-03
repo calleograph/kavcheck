@@ -11,13 +11,14 @@ from ..ksc import hosts as H
 from ..ksc import queries as q
 from ..ksc.driver import KscError
 from ..netsearch import parse as parse_query
-from ..search import mssql_like
+from ..search import matcher, mssql_like
 from .users import classify, split_login
 
 MAX_TOKENS = 20
 
 
-def where(user_q: str, host_q: str, *, online_only: bool, params: dict) -> str:
+def where(user_q: str, host_q: str, *, online_only: bool, params: dict, ip: str = "", os: str = "",
+          connected_from: str | None = None, connected_to: str | None = None, online_state: str = "") -> str:
     """Отбор для SESSIONS_NOW: несколько значений через запятую или пробел — подходит любое; значения только параметрами."""
     parts = []
     conds = []
@@ -26,11 +27,10 @@ def where(user_q: str, host_q: str, *, online_only: bool, params: dict) -> str:
         conds.append(f"u.wstrSamAccountName LIKE %(u{i})s OR u.wstrUserPrincipalName LIKE %(u{i})s OR u.wstrDisplayName LIKE %(u{i})s")
     if conds:
         parts.append("(" + " OR ".join(f"({c})" for c in conds) + ")")
-    hw = H.search_where(host_q, params) if (host_q or "").strip() else None
-    if hw:
-        parts.append(hw)
-    if online_only:
-        parts.append("(h.nStatus & 1) = 1")
+    hw, hp = H.hosts_where(qtext=host_q, os_contains=os, exclude_slaves=False, ip=ip, connected_from=connected_from,
+                            connected_to=connected_to, online_state=online_state or ("online" if online_only else ""))
+    parts.append(hw)
+    params.update(hp)
     return "".join(f" AND {p}" for p in parts)
 
 
@@ -48,16 +48,19 @@ SCAN_MAX = 50_000          # строк KSC за один запрос стра�
 
 
 async def fetch(client, *, user_q: str = "", host_q: str = "", online_only: bool = True, show_service: bool = False, masks: list[str] | None = None, top: int = 500,
-                groups: dict | None = None) -> tuple[list[dict], bool]:
+                groups: dict | None = None, group: str = "", ip: str = "", os: str = "", connected_from: str | None = None,
+                connected_to: str | None = None, online_state: str = "") -> tuple[list[dict], bool]:
     """Строки одного источника и признак «есть ещё» (выдача упёрлась в предел). Читается постранично, пока не набрано `top` строк нужного вида или не кончились данные."""
     params: dict = {}
-    sql = q.SESSIONS_NOW.format(where=where(user_q, host_q, online_only=online_only, params=params))
+    sql = q.SESSIONS_NOW.format(where=where(user_q, host_q, online_only=online_only, params=params, ip=ip,
+                                             os=os, connected_from=connected_from, connected_to=connected_to, online_state=online_state))
+    group_matches = matcher(group)
     out: list[dict] = []
     offset = 0
     while True:
         page = await client.run(sql, {**params, "offset": offset, "limit": CHUNK}, max_rows=CHUNK)
         offset += len(page)
-        out += [r for r in (row_out(x, groups, masks or []) for x in page) if show_service or r["kind"] == "user"]
+        out += [r for r in (row_out(x, groups, masks or []) for x in page) if (show_service or r["kind"] == "user") and (group_matches is None or group_matches(r["group"]))]
         if len(out) > top:
             return out[:top], True
         if len(page) < CHUNK:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
@@ -16,6 +17,8 @@ from ..eol import read as EOLR
 from ..models import DevicesState, DeviceUser, KscSource, ZcHost, ZcSource
 from ..services.audit import write_audit
 from ..services.sources import deduplicate_sources
+
+from .schemas import CalendarDate, OnlineState
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -43,6 +46,8 @@ SESSIONS_NOTE = ("Список берётся из KSC в момент запр�
 
 @router.get("/sessions")
 async def sessions_now(request: Request, q: str = Query("", max_length=400), host: str = Query("", max_length=400), online: bool = True, show_service: bool = False,
+                       ip: str = Query("", max_length=200), os: str = Query("", max_length=200), group: str = Query("", max_length=200), online_state: OnlineState = "",
+                       connected_from: Annotated[CalendarDate | None, Query()] = None, connected_to: Annotated[CalendarDate | None, Query()] = None,
                        source_ids: str = Query("", max_length=2000), limit: int = Query(500, ge=1, le=2000),
                        su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Кто вошёл в систему сейчас — живой запрос к KSC по выбранным источникам (по умолчанию — к доступным в текущем режиме: один или «Все источники»).
@@ -57,7 +62,8 @@ async def sessions_now(request: Request, q: str = Query("", max_length=400), hos
     usable = [s for s in chosen if supported(s)]
     cfg = await request.app.state.settings_svc.get(db, "devices")
     rows, states = await SN.fetch_many(usable, request.app.state.sources.client, user_q=q, host_q=host, online_only=online, show_service=show_service,
-                                       masks=list(cfg.service_masks), top=limit)  # type: ignore[attr-defined]
+                                       masks=list(cfg.service_masks), top=limit, ip=ip, os=os, group=group, online_state=online_state,
+                                       connected_from=connected_from, connected_to=connected_to)  # type: ignore[attr-defined]
     states += [{"source_id": str(s.id), "source": s.name, "rows": 0, "more": False, "error": "в базе этого KSC нет списков пользователей устройств"} for s in chosen if s not in usable]
     return {"items": rows, "total": len(rows), "sources": states, "more": any(x["more"] for x in states), "fetched_at": datetime.now(timezone.utc), "note": SESSIONS_NOTE,
             "choices": [{"id": str(s.id), "name": s.name} for s in srcs]}
@@ -66,6 +72,10 @@ async def sessions_now(request: Request, q: str = Query("", max_length=400), hos
 @router.get("")
 async def devices(request: Request, q: str = Query("", max_length=400), zone: str = Query("", max_length=40), os_q: str = Query("", max_length=120, alias="os"), user: str = Query("", max_length=120),
                   eol: str = Query("", pattern=r"^(any|eol|none)?$"), source_id: str = Query("", max_length=40), all_hosts: bool = False, show_service: bool = False,
+                  group: str = Query("", max_length=200), ip: str = Query("", max_length=200),
+                  connected_from: Annotated[CalendarDate | None, Query()] = None, connected_to: Annotated[CalendarDate | None, Query()] = None,
+                  week_min: int | None = Query(None, ge=0, le=2**31 - 1), week_max: int | None = Query(None, ge=0, le=2**31 - 1),
+                  critical_min: int | None = Query(None, ge=0, le=2**31 - 1), critical_max: int | None = Query(None, ge=0, le=2**31 - 1),
                   sort: str = Query("name", pattern=r"^(name|ip|os|last_connected|eol)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                   su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Таблица устройств с пользователями. Поиск `q` — имя, FQDN, IP (адрес, сеть CIDR, диапазон, маска по октетам) или логин; несколько значений через пробел или запятую."""
@@ -73,7 +83,8 @@ async def devices(request: Request, q: str = Query("", max_length=400), zone: st
         srcs, _duplicates = deduplicate_sources(srcs)
     sids = _ids(srcs, source_id)
     out = await R.list_devices(db, sids, {s.id: s.name for s in srcs}, q=q, zone=zone, os_q=os_q, user_q=user, eol=eol, all_hosts=all_hosts, show_service=show_service, sort=sort, desc=desc,
-                               offset=offset, limit=limit)
+                               offset=offset, limit=limit, group_q=group, ip=ip, connected_from=connected_from, connected_to=connected_to,
+                               week_min=week_min, week_max=week_max, critical_min=critical_min, critical_max=critical_max)
     from ..bi.read import attach_owners  # noqa: PLC0415
 
     await attach_owners(db, out["items"], pd=su.is_analyst)       # владелец по BI под именем устройства: кому принадлежит

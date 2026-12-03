@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+
 from collections import Counter
 
 from ..devices import read as D
@@ -34,10 +35,14 @@ UCOLS = [col("login", "Учётная запись"), col("domain", "Домен"
 async def _users(sids: list, names: dict, p: dict, ctx: Ctx) -> dict:
     from ..bi.read import ksc_users  # noqa: PLC0415
 
+    if p.get("person_q") and not p.get("pd", True):
+        raise KscError("params", "Отбор по сотрудникам BI недоступен для этой роли")
     rows: list[dict] = []
     async with ctx.sm() as db:
         while True:
-            page = await ksc_users(db, sids, q=p.get("q") or "", all_os=bool(p.get("all_os")), offset=len(rows), limit=PAGE, names_max=None)
+            page = await ksc_users(db, sids, q=p.get("q") or "", all_os=bool(p.get("all_os")), offset=len(rows), limit=PAGE, names_max=None,
+                                   host_q=p.get("host_q") or "", person_q=p.get("person_q") or "", hosts_min=p.get("hosts_min"), hosts_max=p.get("hosts_max"),
+                                   session_from=p.get("session_from"), session_to=p.get("session_to"), in_session=p.get("in_session"))
             rows += [{"login": u["login"], "domain": u["domain"] or "", "hosts": u["hosts"], "host_names": "; ".join(u["host_names"]), "last_session_at": u["last_session_at"], "now": "да" if u["now"] else "",
                       "bi": (f"{u['bi_person']['name']} ({u['bi_person']['department']})" if u["bi_person"]["department"] else u["bi_person"]["name"]) if u["bi_person"] and p.get("pd", True) else ""}
                      for u in page["items"]]
@@ -50,6 +55,12 @@ async def _users(sids: list, names: dict, p: dict, ctx: Ctx) -> dict:
     cond = [{"label": "Источники", "text": ", ".join(names.get(s, "?") for s in sids)}, {"label": "Компьютеры", "text": "все ОС" if p.get("all_os") else "только Windows"}]
     if p.get("q"):
         cond.append({"label": "Поиск", "text": f"«{p['q']}»"})
+    for label, key in (("Компьютер", "host_q"), ("Сотрудник BI", "person_q"), ("Компьютеров от", "hosts_min"), ("Компьютеров до", "hosts_max"),
+                       ("Последний сеанс с (UTC)", "session_from"), ("Последний сеанс по (UTC)", "session_to")):
+        if p.get(key) not in (None, ""):
+            cond.append({"label": label, "text": str(p[key])})
+    if p.get("in_session") is not None:
+        cond.append({"label": "В сеансе сейчас", "text": "да" if p["in_session"] else "нет"})
     return {"title": "Пользователи KSC", "subtitle": "Учётные записи из списков вошедших KSC и компьютеры, на которых они работали", "conditions": cond, "severity": None,
             "metrics": [metric("users", "Учётных записей", len(rows)), metric("now", "В сеансе сейчас", sum(1 for r in rows if r["now"])),
                         *([metric("bi", "Сопоставлено с сотрудником BI", sum(1 for r in rows if r["bi"]), "по почте сотрудника")] if p.get("pd", True) else [])],
@@ -78,7 +89,9 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         scope = None
         while True:
             page = await D.list_devices(db, sids, names, q=p.get("q") or "", zone=p.get("zone") or "", os_q=p.get("os") or "", user_q=p.get("user") or "", eol=p.get("eol") or "",
-                                        all_hosts=bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None)
+                                        all_hosts=bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None, now=ctx.now,
+                                        group_q=p.get("ksc_group") or "", ip=p.get("ip") or "", connected_from=p.get("connected_from"), connected_to=p.get("connected_to"),
+                                        week_min=p.get("week_min"), week_max=p.get("week_max"), critical_min=p.get("critical_min"), critical_max=p.get("critical_max"))
             if scope is None:
                 scope = page
             elif scope["snapshot"] != page["snapshot"]:
@@ -101,8 +114,10 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                metric("eol", "С проблемами поддержки (EOL)", sum(1 for r in rows if r["eol"]), "", "danger" if any(r["eol"] for r in rows) else "ok"),
                metric("eol_crit", "Из них с критической", sum(1 for r in rows if r["eol_crit"]))]
     cond = [{"label": "Источники", "text": ", ".join(names.get(s, "?") for s in sids)}]
-    for label, key in (("Поиск", "q"), ("ОС", "os"), ("Пользователь", "user")):
-        if p.get(key):
+    for label, key in (("Поиск", "q"), ("ОС", "os"), ("Пользователь", "user"), ("Группа", "ksc_group"), ("IP-адрес", "ip"), ("Подключение с (UTC)", "connected_from"),
+                       ("Подключение по (UTC)", "connected_to"), ("Пользователей за 7 суток от", "week_min"), ("Пользователей за 7 суток до", "week_max"),
+                       ("Критических EOL от", "critical_min"), ("Критических EOL до", "critical_max")):
+        if p.get(key) not in (None, ""):
             cond.append({"label": label, "text": f"«{p[key]}»"})
     if p.get("zone"):
         cond.append({"label": "Зона ответственности", "text": "Без ответственного" if p["zone"] == "none" else p["zone"]})

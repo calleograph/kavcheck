@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..ksc.hosts import connected_bounds
 from ..models import VulnTriage, VulnTriageEvent
+from ..search import any_of, matcher
 
 STATUSES = ("review", "confirmed", "false_positive", "obsolete", "risk_accepted")
 STATUS_RU = {"review": "Требует проверки", "confirmed": "Подтверждена", "false_positive": "Ложное срабатывание", "obsolete": "Неактуальна", "risk_accepted": "Риск принят"}
@@ -237,3 +239,60 @@ async def sweep_expired(db: AsyncSession, source_id: uuid.UUID | None = None) ->
 async def history(db: AsyncSession, triage_id: uuid.UUID) -> list[dict]:
     ev = (await db.execute(select(VulnTriageEvent).where(VulnTriageEvent.triage_id == triage_id).order_by(VulnTriageEvent.id))).scalars().all()
     return [{"at": e.at, "actor": e.actor, "action": e.action, "from": STATUS_RU.get(e.from_status, ""), "to": STATUS_RU.get(e.to_status, ""), "comment": e.comment} for e in ev]
+
+
+def decision_out(t: VulnTriage) -> dict:
+    until = t.review_until.replace(tzinfo=timezone.utc) if t.review_until is not None and t.review_until.tzinfo is None else t.review_until
+    expired = t.status == "risk_accepted" and until is not None and until < datetime.now(timezone.utc)
+    return {"id": str(t.id), "source_id": str(t.source_id), "scope": t.scope, "scope_ru": SCOPE_RU[t.scope], "host_id": t.host_id, "host_name": t.host_name, "zone_id": str(t.zone_id) if t.zone_id else None,
+            "vuln_key": t.vuln_key, "origin": t.origin, "product": t.product, "version": t.version, "status": "review" if (t.recheck or expired) else t.status, "stored_status": t.status,
+            "status_ru": STATUS_RU["review" if (t.recheck or expired) else t.status], "stored_status_ru": STATUS_RU[t.status], "reason": t.reason, "reason_ru": REASONS.get(t.reason, ""), "comment": t.comment,
+            "review_until": t.review_until, "recheck": t.recheck, "recheck_reason": t.recheck_reason or ("срок пересмотра принятого риска истёк" if expired else ""), "created_by": t.created_by,
+            "created_at": t.created_at, "updated_at": t.updated_at}
+
+
+
+async def decision_page(db: AsyncSession, source_id: uuid.UUID, f: dict, *, offset: int, limit: int) -> tuple[int, list[dict]]:
+    t = VulnTriage
+    now = datetime.now(timezone.utc)
+    where = [t.source_id == source_id]
+    expired = (t.status == "risk_accepted") & (t.review_until < now)
+    if f.get("scope"):
+        where.append(t.scope == f["scope"])
+    if f.get("origin"):
+        where.append(t.origin == f["origin"])
+    status = f.get("status")
+    if status == "recheck":
+        where.append(or_(t.recheck.is_(True), expired))
+    elif status == "expiring":
+        where.extend((t.status == "risk_accepted", t.review_until >= now, t.review_until < now + timedelta(days=14)))
+    elif status == "review":
+        where.append(or_(t.status == "review", t.recheck.is_(True), expired))
+    elif status:
+        where.extend((t.status == status, t.recheck.is_(False)))
+        if status == "risk_accepted":
+            where.append(or_(t.review_until.is_(None), t.review_until >= now))
+    for key, columns in (("q", (t.vuln_key, t.host_name, t.product, t.comment, t.created_by)), ("vuln", (t.vuln_key,)),
+                         ("subject", (t.host_name, t.product, t.version, cast(t.zone_id, String))), ("actor", (t.created_by,))):
+        if (condition := any_of(f.get(key), *columns)) is not None:
+            where.append(condition)
+    if reason := matcher(f.get("basis")):
+        codes = [k for k, label in REASONS.items() if reason(label)]
+        where.append(or_(t.reason.in_(codes), any_of(f["basis"], t.comment, t.reason)))
+    for key, column in (("updated", t.updated_at), ("review", t.review_until)):
+        first, stop = connected_bounds(f.get(key + "_from"), f.get(key + "_to"))
+        if first is not None:
+            where.append(column >= first)
+        if stop is not None:
+            where.append(column < stop)
+    total = int(await db.scalar(select(func.count()).select_from(t).where(*where)))
+    rows = (await db.scalars(select(t).where(*where).order_by(t.updated_at.desc(), t.id).offset(offset).limit(limit))).all()
+    return total, [decision_out(row) for row in rows]
+
+
+
+async def decision_counts(db: AsyncSession, source_id: uuid.UUID) -> dict:
+    t = VulnTriage
+    reopened = or_(t.recheck.is_(True), (t.status == "risk_accepted") & (t.review_until < datetime.now(timezone.utc)))
+    status = case((reopened, "review"), else_=t.status)
+    return dict((await db.execute(select(status, func.count()).where(t.source_id == source_id).group_by(status))).all())

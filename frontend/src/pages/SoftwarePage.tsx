@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type Product, type ReportParams, type ScopedSourceError } from "../api";
 import { NoSource, type Ctx } from "../App";
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
 import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
@@ -35,6 +35,10 @@ export default function SoftwarePage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+const REGISTRY_COLUMNS = { first_from: "", first_to: "", installs_min: "", installs_max: "", computers_min: "", computers_max: "" };
+const REGISTRY_COLUMN_LABELS = { first_from: "Впервые в сети с", first_to: "Впервые в сети по", installs_min: "Установок от", installs_max: "Установок до",
+  computers_min: "Компьютеров от", computers_max: "Компьютеров до" };
+
 function Registry({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
@@ -46,21 +50,30 @@ function Registry({ ctx }: { ctx: Ctx }) {
   const [platform, setPlatform] = useKept("registry.platform", "");
   const [installedOnly, setInstalledOnly] = useKept("registry.installed", true);
   const [all, setAll] = useKept("registry.all", false);
+  const [columns, setColumns] = useKept("registry.columns", REGISTRY_COLUMNS);
+  const setColumn = (key: keyof typeof REGISTRY_COLUMNS, value: string) => setColumns({ ...columns, [key]: value });
+  const columnChips = (Object.keys(REGISTRY_COLUMNS) as (keyof typeof REGISTRY_COLUMNS)[]).filter((key) => columns[key]).map((key) => ({
+    id: key, label: `${REGISTRY_COLUMN_LABELS[key]}: ${columns[key]}`, onRemove: () => setColumn(key, ""),
+  }));
   const [sort, setSort] = useKept("registry.sort", "name"); const [desc, setDesc] = useKept("registry.desc", false);
   const [applied, setApplied] = useState({ q, publisher, version });
   // отмеченные записи реестра живут весь сеанс: после карточки компьютера выбор и открытая панель на месте
   const [selected, setSelected] = useKept<Record<string, Product>>(`registry.sel:${scope}`, {});
   const ex = useExpanded<string>();
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, publisher, version }), 350); return () => window.clearTimeout(t); }, [q, publisher, version]);
-  const list = useInfinite<Product>(`registry:${scope}`, [applied, platform, installedOnly, all, sort, desc],
-    (offset, limit) => api.software.registry({ ...applied, platform, installed_only: installedOnly, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<Product>>);
+  const list = useInfinite<Product>(`registry:${scope}`, [applied, platform, installedOnly, all, sort, desc, columns],
+    (offset, limit) => api.software.registry({ ...applied, ...columns, platform, installed_only: installedOnly, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<Product>>);
   const toggle = (p: Product) => setSelected((s) => { const n = { ...s }; const k = pkey(p); if (n[k]) delete n[k]; else n[k] = p; return n; });
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
   const ids = Object.keys(selected);
   const picked: Record<string, number[]> = {};
   for (const p of Object.values(selected)) (picked[p.source_id ?? sid] ??= []).push(p.product_id);
   const params: ReportParams = { product_sources: picked, include_inactive: all };
-  const filterParams: ReportParams = { ...params, registry_q: applied.q || undefined, name_like: applied.q ? undefined : "%", publisher_contains: applied.publisher,
+  const filterParams: ReportParams = { ...params, registry_view: true, installed_only: installedOnly,
+    first_from: columns.first_from || undefined, first_to: columns.first_to || undefined,
+    installs_min: columns.installs_min ? Number(columns.installs_min) : undefined, installs_max: columns.installs_max ? Number(columns.installs_max) : undefined,
+    computers_min: columns.computers_min ? Number(columns.computers_min) : undefined, computers_max: columns.computers_max ? Number(columns.computers_max) : undefined,
+    registry_q: applied.q || undefined, name_like: applied.q ? undefined : "%", publisher_contains: applied.publisher,
     version_prefix: applied.version, platform: platform || null };
   const reportIds = ids.length ? Object.keys(picked) : sourceIds;
   const errors = (list.extra as { source_errors?: ScopedSourceError[] } | null)?.source_errors;
@@ -72,16 +85,22 @@ function Registry({ ctx }: { ctx: Ctx }) {
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Название или часть названия", label: "Поиск по названию" }}
         primary={<select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Платформа"><option value="">Все платформы</option><option value="windows">Windows</option><option value="linux">Linux</option></select>}
         more={<>
+          <FilterRange label="Установок" type="number" min={0} from={columns.installs_min} to={columns.installs_max}
+            onFrom={(v) => setColumn("installs_min", v)} onTo={(v) => setColumn("installs_max", v)} />
+          <FilterRange label="Компьютеров" type="number" min={0} from={columns.computers_min} to={columns.computers_max}
+            onFrom={(v) => setColumn("computers_min", v)} onTo={(v) => setColumn("computers_max", v)} />
+          <FilterRange label="Впервые в сети (UTC)" type="date" from={columns.first_from} to={columns.first_to}
+            onFrom={(v) => setColumn("first_from", v)} onTo={(v) => setColumn("first_to", v)} />
           <label className="field">Производитель<input value={publisher} onChange={(e) => setPublisher(e.target.value)} placeholder="Например, *Adobe*" /></label>
           <label className="field">Версия начинается с<input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="Например, 7.4" className="mono" /></label>
           <label className="check"><input type="checkbox" className="switch" checked={installedOnly} onChange={(e) => setInstalledOnly(e.target.checked)} />Только установленные</label>
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Учитывать давно не подключавшиеся компьютеры</label>
         </>}
-        moreActive={[publisher, version, !installedOnly ? "1" : "", all ? "1" : ""].filter(Boolean).length}
-        chips={[...(q ? [{ id: "q", label: `Название: ${q}`, onRemove: () => setQ("") }] : []), ...(platform ? [{ id: "pl", label: `Платформа: ${platform === "linux" ? "Linux" : "Windows"}`, onRemove: () => setPlatform("") }] : []),
+        moreActive={[publisher, version, !installedOnly ? "1" : "", all ? "1" : ""].filter(Boolean).length + columnChips.length}
+        chips={[...columnChips, ...(q ? [{ id: "q", label: `Название: ${q}`, onRemove: () => setQ("") }] : []), ...(platform ? [{ id: "pl", label: `Платформа: ${platform === "linux" ? "Linux" : "Windows"}`, onRemove: () => setPlatform("") }] : []),
           ...(publisher ? [{ id: "pub", label: `Производитель: ${publisher}`, onRemove: () => setPublisher("") }] : []), ...(version ? [{ id: "ver", label: `Версия: ${version}…`, onRemove: () => setVersion("") }] : []),
           ...(!installedOnly ? [{ id: "inst", label: "Включая удалённые программы", onRemove: () => setInstalledOnly(true) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные компьютеры", onRemove: () => setAll(false) }] : [])]}
-        onReset={() => { setQ(""); setPlatform(""); setPublisher(""); setVersion(""); setInstalledOnly(true); setAll(false); }}
+        onReset={() => { setQ(""); setPlatform(""); setPublisher(""); setVersion(""); setInstalledOnly(true); setAll(false); setColumns(REGISTRY_COLUMNS); }}
         count={{ n: list.initial || (errors?.length && list.total === 0) ? null : list.total, noun: ["запись реестра", "записи реестра", "записей реестра"] }}
         report={ctx.me.user.role !== "viewer" ? { onClick: () => navigate(reportHref(ids.length ? params : filterParams,
           ids.length ? `Компьютеры с выбранными версиями (${ids.length})` : "Реестр KSC: установки по текущим фильтрам", reportIds)),

@@ -15,6 +15,7 @@ from collections import Counter
 from sqlalchemy import or_, select
 
 from ..bi import read as R
+from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..bi.match import LINKED
 from ..ksc.driver import KscError, SourceClient
 from ..ksc.protection import PROBLEMS
@@ -22,7 +23,7 @@ from ..models import BiDevice, BiImport, BiMatch, BiOwner, BiPerson, BiSource, D
 from .quick import Ctx, col, metric
 
 LIMIT = 50_000
-TITLE = {"owners": "Устройства и владельцы", "history": "История принадлежности устройств", "unknown": "Неопределённые владельцы", "discrepancies": "Расхождения BI и KSC",
+TITLE = {"people": "Сотрудники BI", "matches": "Сопоставления BI и KSC", "owners": "Устройства и владельцы", "history": "История принадлежности устройств", "unknown": "Неопределённые владельцы", "discrepancies": "Расхождения BI и KSC",
          "problems": "Проблемы защиты и контактные лица"}
 FLT = {"unknown": "unknown_owner", "discrepancies": "issues"}
 TYPE_RU = {True: "личное", False: "корпоративное", None: "не указано"}
@@ -75,6 +76,10 @@ async def build_bi(client: SourceClient | None, p: dict, ctx: Ctx) -> dict:
             doc = await _problems(db, p, ctx)
         elif view == "history":
             doc = await _history(db, p, bsid)
+        elif view == "people":
+            doc = await _people(db, p, bsid)
+        elif view == "matches":
+            doc = await _matches(db, p, bsid) if p.get("level") != "unmatched" else await _devices(db, {**p, "filter": "no_ksc"}, bsid, "owners")
         else:
             doc = await _devices(db, p, bsid, view)
     notes = ["Сведения о сотрудниках и устройствах — из BI-выгрузок; состояние защиты — по KSC (подготовленные данные зон). Сведения BI об антивирусе не заменяют фактическое состояние Kaspersky.",
@@ -85,8 +90,31 @@ async def build_bi(client: SourceClient | None, p: dict, ctx: Ctx) -> dict:
     return {"title": TITLE[view], "subtitle": prov, "conditions": cond + doc.pop("cond", []), "severity": None, "notes": notes, **doc}
 
 
+async def _people(db, p: dict, bsid) -> dict:
+    got = await R.people(db, q=p.get("q", ""), source_id=bsid, dept=p.get("dept", ""), st=p.get("state", ""),
+                         limit=LIMIT, pd=True, cols=BiPeopleColumns.model_validate(p))
+    rows = [{**x, "current": ", ".join(x["devices"]["current"]), "previous": ", ".join(x["devices"]["past"] + x["devices"]["unknown"])}
+            for x in got["items"]]
+    cols = [col("name", "Сотрудник"), col("email", "Рабочая почта"), col("department", "Подразделение"), col("current", "Текущие устройства"),
+            col("previous", "Прежние устройства"), col("last_seen_at", "Последняя выгрузка", "date"), col("source", "Источник BI")]
+    return {"metrics": [metric("people", "Сотрудников", got["total"])],
+            "tables": [{"id": "rows", "title": TITLE["people"], "columns": cols, "rows": rows}], "truncated": got["total"] > LIMIT}
+
+
+async def _matches(db, p: dict, bsid) -> dict:
+    got = await R.match_list(db, q=p.get("q", ""), source_id=bsid, level=p.get("level", ""), limit=LIMIT,
+                             cols=BiMatchColumns.model_validate(p), detail=False)
+    rows = [{**x, "match_basis": "; ".join([*x["signals"], *(i["text"] for i in x["issues"])]),
+             "decision": x["decided_by"] or "автоматически"} for x in got["items"]]
+    cols = [col("device", "Устройство BI"), col("device_os", "ОС"), col("bi_source", "Источник BI"), col("host_name", "Компьютер KSC"), col("ksc_source", "Источник KSC"),
+            col("last_connected", "Подключение", "date"), col("level_ru", "Уровень"), col("name_ru", "Совпадение имени"), col("match_basis", "Основание"),
+            col("decision", "Кто принял решение"), col("decided_at", "Дата решения", "date"), col("note", "Комментарий")]
+    return {"metrics": [metric("matches", "Сопоставлений", got["total"])],
+            "tables": [{"id": "rows", "title": TITLE["matches"], "columns": cols, "rows": rows}], "truncated": got["total"] > LIMIT}
+
+
 async def _device_list(db, p: dict, bsid, view: str) -> tuple[list[dict], bool]:
-    w = R._device_where(p.get("q", ""), bsid, FLT.get(view, p.get("filter", "")), p.get("os", ""), p.get("personal", ""))  # noqa: SLF001
+    w = R._device_where(p.get("q", ""), bsid, FLT.get(view, p.get("filter", "")), p.get("os", ""), p.get("personal", ""), BiDeviceColumns.model_validate(p))  # noqa: SLF001
     if p.get("device_id"):
         w.append(BiDevice.id == int(p["device_id"]))
     if p.get("person_id"):
@@ -94,7 +122,7 @@ async def _device_list(db, p: dict, bsid, view: str) -> tuple[list[dict], bool]:
     ds = (await db.execute(select(BiDevice).where(*w).order_by(BiDevice.short, BiDevice.id).limit(LIMIT + 1))).scalars().all()
     items = []
     for i in range(0, min(len(ds), LIMIT), 1000):
-        items += await R.device_rows(db, ds[i:i + 1000], pd=True)
+        items += await R.device_rows(db, ds[i:i + 1000], pd=True, full=True)
     return items, len(ds) > LIMIT
 
 
@@ -118,7 +146,7 @@ async def _devices(db, p: dict, bsid, view: str) -> dict:
                 why.append("низкая достоверность связи (условное имя или только ФИО)")
         rows.append({"host": it["name"], "user": name, "email": email, "department": dept, "source": it["source"], "type": TYPE_RU[it["personal"]], "os": it["os"] or OS_RU[it["os_family"]],
                      "protection": "; ".join(prot.get((uuid.UUID(k["ksc_source_id"]), k["host_id"]), "") for k in link) or "—", "ksc": ksc, "match": (link or it["ksc"] or [{"level_ru": "Не сопоставлено"}])[0]["level_ru"],
-                     "previous": ", ".join(x["name"] for x in it["previous"][:3]) + (f" и ещё {it['previous_n'] - 3}" if it["previous_n"] > 3 else ""), "issues": "; ".join(it["issues"]),
+                     "previous": ", ".join(x["name"] for x in it["previous"]), "issues": "; ".join(it["issues"]),
                      "reason": "; ".join(why), "seen": it["last_seen_at"]})
     if view == "discrepancies":
         cols = [col("host", "Компьютер"), col("ksc", "Компьютер KSC"), col("issues", "Расхождение"), col("match", "Сопоставление"), col("user", "Владелец по BI"), col("protection", "Защита по KSC"), col("source", "Источник BI")]

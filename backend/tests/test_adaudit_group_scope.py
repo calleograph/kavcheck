@@ -1,4 +1,4 @@
-"""Отбор аудита по членству в группах: каталог, API, сводка и отчёты."""
+"""Исключения участников групп и подразделений: каталог, API, сводка и отчёты."""
 from app.ad import filters as F
 from app.adaudit import group_scope as G
 from app.models import AdAuditAccount, AdAuditFinding, AdAuditRun, AdPwdEvent
@@ -32,7 +32,7 @@ def test_group_graph_includes_nested_and_primary_without_merging_equal_names():
     assert accounts[2]["group_keys"][0].startswith("dn:")
 
 
-async def test_any_selected_group_vetoes_account_in_all_audit_views_even_with_other_memberships(client, app):
+async def test_group_and_ou_exclusions_apply_in_all_audit_views_and_reports(client, app):
     await _users(client)
     base = "/api/v1/adaudit"
     first, second, unrelated = [f"sid:{DOM_SID}-{rid}" for rid in (701, 702, 703)]
@@ -45,6 +45,8 @@ async def test_any_selected_group_vetoes_account_in_all_audit_views_even_with_ot
         "kept.user": ([unrelated], True),
         "off.user": ([unrelated], False),
     }
+    ous = {"first.user": "Office/Service", "second.user": "Office/Service/IT",
+           "kept.user": "Office/Service Desk", "off.user": "Archive%_"}
     async with app.state.session_maker() as db:
         prev, current = [AdAuditRun(started_at=at, status="ok", coverage={"group_membership": "complete"}, group_catalog=group_catalog)
                          for at in (ago(7), NOW)]
@@ -55,7 +57,7 @@ async def test_any_selected_group_vetoes_account_in_all_audit_views_even_with_ot
             sid = f"{DOM_SID}-{800+i}"
             for run in (legacy, prev, current):
                 db.add(AdAuditAccount(run_id=run.id, guid=login, sid=sid, login=login, name=login, enabled=enabled,
-                                      ou="Employees" if run == current else "Previous", privileged=["Domain Admins"],
+                                      ou=ous[login] if run == current else "Previous", privileged=["Domain Admins"],
                                       group_keys=None if run == legacy else groups, groups=["Служебные"] if first in groups else []))
                 if run != prev or login != "kept.user":
                     db.add(AdAuditFinding(run_id=run.id, key=f"{login}:pwd_age", guid=login, login=login, code="pwd_age",
@@ -91,7 +93,7 @@ async def test_any_selected_group_vetoes_account_in_all_audit_views_even_with_ot
         viewed = (await get("state", **p))["viewed"]
         assert viewed["stats"]["accounts"] == len(expected) and viewed["stats"]["findings"] == len(expected)
         assert "group_catalog" not in viewed["coverage"]
-        assert (await get("ous", **p))["items"][0]["accounts"] == len(expected)
+        assert sum(o["accounts"] for o in (await get("ous", **p))["items"]) == len(expected)
         summary = (await report("summary", **p))["doc"]
         assert next(m["value"] for m in summary["metrics"] if m["key"] == "accounts") == len(expected)
         assert any("Служебные" in c["text"] and "Системные" in c["text"] for c in summary["conditions"])
@@ -105,10 +107,36 @@ async def test_any_selected_group_vetoes_account_in_all_audit_views_even_with_ot
     assert (await get("accounts", run=legacy_id, exclude_group=first))["total"] == 3
     assert (await client.get(f"{base}/accounts", params={"exclude_group": [first] * 17})).status_code == 422
 
-    job = await client.post("/api/v1/reports", json={"kind": "quick_adaudit", "params": {"view": "findings", **scope}})
-    assert job.status_code == 201
-    job_id = job.json()["id"]
-    await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
-    csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
-    assert csv.status_code == 200 and "kept.user" in csv.text
-    assert all(f"{name}.user" not in csv.text for name in ("first", "second", "off"))
+    ou_scope = {"run": current_id, "include_inactive": True, "exclude_ou": ["office/service", "Archive%_"]}
+    for view in ("accounts", "findings", "changes"):
+        page = await get(view, **ou_scope)
+        assert [r["login"] for r in page["items"]] == ["kept.user"]
+        assert [r["login"] for r in (await report(view, **ou_scope))["items"]] == ["kept.user"]
+    assert (await get("accounts", **ou_scope, ou="Office*"))["total"] == 1
+    kept = {"run": current_id, "exclude_group": [first], "exclude_ou": ["Office/Service/IT"]}
+    assert (await get("accounts", **kept))["total"] == 1
+    assert (await get("accounts", run=current_id, include_inactive=True, exclude_ou="Archive%"))["total"] == 4
+    assert (await client.get(f"{base}/accounts/second.user", params=ou_scope)).status_code == 404
+    assert (await client.get(f"{base}/accounts", params={"exclude_ou": ["Office"] * 17})).status_code == 422
+    assert (await client.get(f"{base}/accounts", params={"exclude_ou": " "})).status_code == 422
+    assert [r["ou"] for r in (await get("ous", **ou_scope))["items"]] == ["Office/Service Desk"]
+    assert [r["target"] for r in (await get("events", **ou_scope))["items"]] == ["kept.user"]
+    assert [r["target"] for r in (await report("events", **ou_scope))["items"]] == ["kept.user"]
+    assert [r["login"] for r in (await get("groups", **ou_scope))["items"][0]["members"]] == ["kept.user"]
+    moved = {**ou_scope, "exclude_ou": [*ou_scope["exclude_ou"], "Previous"], "member_change": "same"}
+    assert [r["login"] for r in (await get("groups", **moved))["items"][0]["members"]] == ["kept.user"]
+    assert [r["login"] for r in (await report("groups", **moved))["items"]] == ["kept.user"]
+    stats = (await get("state", **ou_scope))["viewed"]["stats"]
+    assert stats["accounts"] == stats["findings"] == 1
+    summary = (await report("summary", **ou_scope))["doc"]
+    assert next(m["value"] for m in summary["metrics"] if m["key"] == "accounts") == 1
+    assert {"label": "Исключая OU", "text": "office/service, Archive%_"} in summary["conditions"]
+
+    for filters in (scope, ou_scope):
+        job = await client.post("/api/v1/reports", json={"kind": "quick_adaudit", "params": {"view": "findings", **filters}})
+        assert job.status_code == 201
+        job_id = job.json()["id"]
+        await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
+        csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
+        assert csv.status_code == 200 and "kept.user" in csv.text
+        assert all(f"{name}.user" not in csv.text for name in ("first", "second", "off"))

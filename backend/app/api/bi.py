@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
@@ -22,6 +22,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_admin, require_user, source_scope
+from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..bi import importer as IM
 from ..bi import profile as PR
 from ..bi import read as R
@@ -34,6 +35,8 @@ from ..models import BiDevice, BiImport, BiMatch, BiSource, KscSource, utcnow
 from ..services.audit import write_audit
 
 log = logging.getLogger("app.bi")
+from .schemas import CalendarDate
+
 router = APIRouter(prefix="/bi", tags=["bi"])
 SAMPLE_ROWS = 5
 CHECK_ROWS = 2000
@@ -416,8 +419,8 @@ async def decide(body: DecideIn, su: SessionUser = Depends(require_admin), db: A
 
 @router.get("/matches")
 async def matches(level: str = Query("", pattern="^(" + "|".join(R.MATCH_FILTERS) + ")$"), q: str = Query("", max_length=200), source_id: uuid.UUID | None = None,
-                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
-    return await R.match_list(db, level=level, q=q, source_id=source_id, offset=offset, limit=limit, can_source=su.can_use_source)
+                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), cols: BiMatchColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+    return await R.match_list(db, level=level, q=q, source_id=source_id, offset=offset, limit=limit, can_source=su.can_use_source, cols=cols)
 
 
 class BulkIn(BaseModel):
@@ -573,9 +576,9 @@ async def summary(su: SessionUser = Depends(require_user), db: AsyncSession = De
 
 @router.get("/people")
 async def people(q: str = Query("", max_length=200), source_id: uuid.UUID | None = None, dept: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|current|past)$"),
-                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), cols: BiPeopleColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
     """Сотрудники BI. Поиск — ФИО, почта, подразделение, текущее и прежнее имя устройства."""
-    return await R.people(db, q=q, source_id=source_id, dept=dept, st=state, offset=offset, limit=limit, pd=True)
+    return await R.people(db, q=q, source_id=source_id, dept=dept, st=state, offset=offset, limit=limit, pd=True, cols=cols)
 
 
 @router.get("/people/{pid}")
@@ -589,8 +592,8 @@ async def person(pid: int, su: SessionUser = Depends(require_people), db: AsyncS
 @router.get("/devices")
 async def devices(q: str = Query("", max_length=200), source_id: uuid.UUID | None = None, filter: str = Query("", pattern="^(" + "|".join(R.DEVICE_FILTERS) + ")$"),
                   os: str = Query("", pattern=r"^(|windows|linux|mac|unknown)$"), personal: str = Query("", pattern=r"^(|yes|no)$"), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                  su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
-    return await R.devices(db, q=q, source_id=source_id, flt=filter, os_family=os, personal=personal, offset=offset, limit=limit, pd=True, can_source=su.can_use_source)
+                  cols: BiDeviceColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+    return await R.devices(db, q=q, source_id=source_id, flt=filter, os_family=os, personal=personal, offset=offset, limit=limit, pd=True, can_source=su.can_use_source, cols=cols)
 
 
 @router.get("/devices/{did}")
@@ -611,10 +614,16 @@ async def host(source_id: uuid.UUID, host_id: int, su: SessionUser = Depends(req
 
 @router.get("/ksc-users")
 async def ksc_users(q: str = Query("", max_length=200), all_os: bool = False, source_id: uuid.UUID | None = None, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                    host_q: str = Query("", max_length=200), person_q: str = Query("", max_length=200),
+                    hosts_min: int | None = Query(None, ge=0, le=2**31 - 1), hosts_max: int | None = Query(None, ge=0, le=2**31 - 1),
+                    session_from: Annotated[CalendarDate | None, Query()] = None, session_to: Annotated[CalendarDate | None, Query()] = None, in_session: bool | None = None,
                     su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Пользователи KSC по накопленным наблюдениям (только источники, доступные пользователю)."""
     sids = [s.id for s in srcs if source_id is None or s.id == source_id]
-    out = await R.ksc_users(db, sids, q=q, all_os=all_os, offset=offset, limit=limit)
+    if person_q and not pd(su):
+        raise HTTPException(status_code=403, detail="Отбор по сотрудникам BI недоступен для этой роли")
+    out = await R.ksc_users(db, sids, q=q, all_os=all_os, offset=offset, limit=limit, host_q=host_q, person_q=person_q,
+                             hosts_min=hosts_min, hosts_max=hosts_max, session_from=session_from, session_to=session_to, in_session=in_session)
     if not pd(su):
         for it in out["items"]:
             it["bi_person"] = None

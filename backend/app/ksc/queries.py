@@ -95,13 +95,17 @@ PRODUCTS_BY_IDS = ("SELECT p.nId AS product_id, p.wstrDisplayName AS name, p.wst
                    "FROM dbo.hst_inventory_products p WHERE p.nId IN ({ids})")
 PRODUCTS_BY_LIKE = ("SELECT p.nId AS product_id, p.wstrDisplayName AS name, p.wstrDisplayVersion AS version, p.wstrPublisher AS publisher, p.nPlatformTypeMask AS platform_mask "
                     "FROM dbo.hst_inventory_products p WHERE p.wstrDisplayName LIKE %(like)s {extra} ORDER BY p.nId OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY")
+REGISTRY_INSTALLS = "(SELECT COUNT(*) FROM dbo.hst_inventory_hstprds i {active} WHERE i.nProduct = p.nId AND i.bDeleted = 0)"
+REGISTRY_COMPUTERS = "(SELECT COUNT(DISTINCT i.nHostId) FROM dbo.hst_inventory_hstprds i {active} WHERE i.nProduct = p.nId AND i.bDeleted = 0)"
+_INSTALL_ACTIVE_JOIN = "JOIN dbo.v_akpub_host h ON h.nId = i.nHostId AND h.bIsSlaveServer = 0 AND h.tmLastNagentConnected >= DATEADD(day, -(%(days)s), GETUTCDATE())"
 INSTALL_COUNTS_ACTIVE = ("SELECT i.nProduct AS product_id, COUNT(*) AS installs, COUNT(DISTINCT i.nHostId) AS hosts FROM dbo.hst_inventory_hstprds i "
-                         "JOIN dbo.v_akpub_host h ON h.nId = i.nHostId AND h.bIsSlaveServer = 0 AND h.tmLastNagentConnected >= DATEADD(day, -(%(days)s), GETUTCDATE()) "
+                         f"{_INSTALL_ACTIVE_JOIN} "
                          "WHERE i.bDeleted = 0 AND i.nProduct IN ({ids}) GROUP BY i.nProduct")
 INSTALL_COUNTS = ("SELECT i.nProduct AS product_id, COUNT(*) AS installs, COUNT(DISTINCT i.nHostId) AS hosts FROM dbo.hst_inventory_hstprds i "
                   "WHERE i.bDeleted = 0 AND i.nProduct IN ({ids}) GROUP BY i.nProduct")
 INSTALLS_BY_PRODUCTS = ("SELECT i.nId AS install_id, i.nHostId AS host_id, i.nProduct AS product_id, i.tmInstallDate AS install_date FROM dbo.hst_inventory_hstprds i "
                         "WHERE i.bDeleted = 0 AND i.nProduct IN ({ids}) ORDER BY i.nId OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY")
+INSTALLS_BY_PRODUCTS_ACTIVE = INSTALLS_BY_PRODUCTS.replace("WHERE i.bDeleted", f"{_INSTALL_ACTIVE_JOIN} WHERE i.bDeleted")
 # установленное ПО выбранных компьютеров (действующие установки) вместе с записью реестра: версия, название, производитель
 INSTALLS_FOR_HOSTS = ("SELECT i.nHostId AS host_id, i.nProduct AS product_id, p.wstrDisplayName AS name, p.wstrDisplayVersion AS version, p.wstrPublisher AS publisher, i.tmInstallDate AS install_date "
                       "FROM dbo.hst_inventory_hstprds i JOIN dbo.hst_inventory_products p ON p.nId = i.nProduct WHERE i.bDeleted = 0 AND i.nHostId IN ({ids})")
@@ -213,6 +217,8 @@ GROUP BY d.nId, COALESCE(vp.wstrName, N'')"""
 VULN_DESCR_BY_CVE = "SELECT n.nVulnerabilityDescrId AS descr_id, n.wstrName AS name FROM dbo.vapm_vulnerability_names n WHERE n.nSense = 3 AND n.wstrName IN ({names})"
 VULN_NAMES = "SELECT n.nVulnerabilityDescrId AS descr_id, n.nSense AS sense, n.wstrName AS name FROM dbo.vapm_vulnerability_names n WHERE n.nSense IN (3, 5, 6) AND n.nVulnerabilityDescrId IN ({ids})"
 VULN_CVE_EXISTS = "EXISTS (SELECT 1 FROM dbo.vapm_vulnerability_names n WHERE n.nVulnerabilityDescrId = d.nId AND n.nSense = 3 AND n.wstrName LIKE %(cve)s)"
+VULN_PRODUCT_LIKE = "(vp.wstrName LIKE %(prod)s OR p.wstrDisplayName LIKE %(prod)s)"
+VULN_PRODUCT_UNKNOWN = "(vp.nId IS NULL AND (p.wstrDisplayName IS NULL OR p.wstrDisplayName = N''))"
 VULN_DESCR_EQ = "d.nId = %(descr_id)s"
 
 # Состояние защиты: компьютеры со статусом KSC (1:1) и защитные продукты на них — два чтения небольших таблиц, проверки — в приложении (ksc/protection.py)
@@ -249,6 +255,19 @@ FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId
 WHERE {EV_WHERE} GROUP BY e.nHostId ORDER BY COUNT(*) DESC"""
 EV_THREAT_KIND = "CASE WHEN e.strEventType = 'GNRL_EV_ATTACK_DETECTED' THEN 'attack' ELSE 'threat' END"
 EV_THREAT_NAME = "CASE WHEN e.strEventType = 'GNRL_EV_ATTACK_DETECTED' THEN e.wstrPar1 ELSE e.wstrPar5 END"
+EV_ATTACK = "e.strEventType = 'GNRL_EV_ATTACK_DETECTED'"
+_EV_ATTACKER_NUMBER = "TRY_CONVERT(bigint, e.wstrPar3)"
+_EV_ATTACKER_IP = IP_EXPR.replace("h.nIp", _EV_ATTACKER_NUMBER)
+EV_ATTACKER = f"CASE WHEN {_EV_ATTACKER_NUMBER} BETWEEN 1 AND 4294967295 THEN {_EV_ATTACKER_IP} ELSE e.wstrPar3 END"
+EV_FILTERS = {
+    "event_from": "e.tmRiseTime >= %(event_from)s",
+    "event_to": "e.tmRiseTime < %(event_to)s",
+    "computer": f"(h.wstrDisplayName LIKE %(computer)s OR {IP_EXPR} LIKE %(computer)s OR (h.nId IS NULL AND CAST(e.nHostId AS varchar(32)) LIKE %(computer)s))",
+    "event_type": "e.strEventType = %(event_type)s",
+    "object_text": f"(CASE WHEN {EV_ATTACK} THEN CONCAT({EV_ATTACKER}, ' ', e.wstrPar4, ' ', e.wstrPar2) ELSE e.wstrPar2 END) LIKE %(object_text)s",
+    "user_text": f"NOT ({EV_ATTACK}) AND e.wstrPar7 LIKE %(user_text)s",
+    "threat_text": f"{EV_THREAT_NAME} LIKE %(threat_text)s",
+}
 EVENTS_TOP_THREATS = f"""SELECT TOP (15) {EV_THREAT_KIND} AS kind, {EV_THREAT_NAME} AS name, COUNT(*) AS n, COUNT(DISTINCT e.nHostId) AS hosts, MAX(e.tmRiseTime) AS last
 FROM dbo.v_akpub_ev_event e WHERE {EV_PERIOD} AND e.strEventType IN ('GNRL_EV_VIRUS_FOUND', 'GNRL_EV_SUSPICIOUS_OBJECT_FOUND', 'GNRL_EV_ATTACK_DETECTED')
 GROUP BY {EV_THREAT_KIND}, {EV_THREAT_NAME} ORDER BY COUNT(DISTINCT e.nHostId) DESC, COUNT(*) DESC"""

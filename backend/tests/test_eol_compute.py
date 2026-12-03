@@ -167,6 +167,50 @@ async def test_api_summary_infra_hosts_mappings(client, app):
     assert (await client.post("/api/v1/eol/mappings", json={"catalog_key": "mystery", "action": "exclude"})).status_code == 403
 
 
+async def test_catalogue_and_mapping_filters_match_eol_report(client, app):
+    from app.models import EolMapping
+    from app.reports.runner import Runner
+    from tests.test_audit_e2e import _run
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    sid = await seed(app)
+    sm = app.state.session_maker
+    headers = {"X-Source-Id": str(sid)}
+    async with sm() as db:
+        src = await db.get(KscSource, sid)
+        db.add(EolMapping(catalog_key="mapped-tool", action="exclude", note="Example decision", created_by="operator"))
+        await db.commit()
+    await C.compute_source(sm, FakeKsc({11: [(1, 1)], 12: [(5, 1)]}, hosts()), src, activity_days=30, today=TODAY)
+    async with sm() as db:
+        db.add(EolFinding(source_id=sid, kind="app", subject="ambiguous-tool", version="9", title="Example tool",
+                          publisher="Example vendor", condition="Several candidates", status="unknown", hosts_active=10))
+        await db.commit()
+
+    php_releases = len(next(item for item in DOC["result"] if item["name"] == "php")["releases"])
+    checks = [
+        ("products", "products", {"q": "php", "releases_min": php_releases, "releases_max": php_releases, "installed_min": 2}, "name", "php"),
+        ("mappings", "mappings", {"map_program": "mapped-*", "map_decision": "exclude", "map_target": "Example decision", "map_actor": "operator"}, "catalog_key", "mapped-tool"),
+        ("unmatched", "unmatched", {"candidate_name": "Mystery", "candidate_publisher": "Nobody", "candidate_source": "KSC-A", "candidate_min": 4}, "catalog_key", "mystery"),
+        ("unmatched", "ambiguous", {"candidate_publisher": "Example vendor", "candidate_min": 10, "candidate_reason": "Several"}, "catalog_key", "ambiguous-tool"),
+    ]
+    for path, view, filters, key, expected in checks:
+        list_options = {**filters, "limit": 1, **({"view": view} if path == "unmatched" else {})}
+        listed = await client.get(f"/api/v1/eol/{path}", headers=headers, params=list_options)
+        assert listed.status_code == 200 and listed.json()["total"] == 1, (view, listed.text)
+        assert listed.json()["items"][0][key] == expected
+        body = {"kind": "quick_eol", "source_ids": [str(sid)], "params": {"catalog_view": view, **filters}}
+        preview = await client.post("/api/v1/quick/preview", headers=headers, json=body)
+        assert preview.status_code == 200 and preview.json()["total"] == 1, (view, preview.text)
+        assert preview.json()["items"][0][key] == expected
+
+    job = await client.post("/api/v1/reports", headers=headers, json=body)
+    assert job.status_code == 201, job.text
+    job_id = job.json()["id"]
+    await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
+    csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
+    assert csv.status_code == 200 and "ambiguous-tool" in csv.text and "Mystery Tool" not in csv.text
+
+
 async def test_zone_counters_and_zone_filter_have_no_double_counting(client, app):
     from app.models import ZcHost, ZcHostZone, ZcSource
 
@@ -213,6 +257,14 @@ async def test_quick_eol_report_previews_and_exports_full_device_list(client, ap
     r0 = r
     assert r["total"] == 2 and {m["key"]: m["value"] for m in r["doc"]["metrics"]}["hosts"] == 3
     assert {t["id"]: t["n"] for t in r["doc"]["tables"]} == {"rows": 2, "devices": 5}                     # PHP: 1, 2, 5; Windows Server: 1, 2 — устройство × проблема, без сокращений
+    columns = {"title_text": "PHP", "product_text": "7.4", "eol_to": TODAY.isoformat(), "hosts_min": 3, "hosts_max": 3}
+    filtered = await client.get("/api/v1/eol/infra", params={**columns, "limit": 1}, headers={"X-Source-Id": str(sid)})
+    assert filtered.status_code == 200 and filtered.json()["total"] == 1
+    r = (await client.post("/api/v1/quick/preview",
+                           json={"kind": "quick_eol", "params": {"statuses": ["eol"], **columns}, "source_ids": [str(sid)]},
+                           headers={"X-Source-Id": str(sid)})).json()
+    assert r["total"] == 1 and r["items"][0]["title"] == filtered.json()["items"][0]["title"]
+    assert {t["id"]: t["n"] for t in r["doc"]["tables"]} == {"rows": 1, "devices": 3}
     r = (await client.post("/api/v1/quick/preview", json={"kind": "quick_eol", "params": {"kinds": ["os"], "devices": False}}, headers={"X-Source-Id": str(sid)})).json()
     assert r["total"] == 1 and r["items"][0]["title"].startswith("Microsoft Windows Server 2012") and r["items"][0]["eol_from"]
     lv = {x["key"]: x["value"] for x in r0["doc"]["severity"]["levels"]}

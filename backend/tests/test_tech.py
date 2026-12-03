@@ -108,6 +108,30 @@ async def test_state_shows_stalled_expired_and_waiting_reason(client, app):
     assert rep.status_code == 200 and "attachment" in rep.headers["content-disposition"] and "192.0.2.5" not in rep.text and "KSC A" not in rep.text
 
 
+async def test_jobs_csv_uses_exact_snapshot_and_masks_cells(client, app, monkeypatch):
+    await login(client, "admin", "Admin-Passw0rd-123")
+
+    async def no_poll(*args, **kwargs):
+        raise AssertionError("Экспорт готовой выборки повторил опрос Worker")
+
+    monkeypatch.setattr("app.api.tech.TC.cached", no_poll)
+    path = "/api/v1/admin/tech/jobs/report"
+    payload = {"table": "jobs", "sources": ["Example source"], "rows": [
+        ["=1+1", "Example source", "Выполняется", "PASSWORD=sample-secret", "Этап", "192.0.2.10", 5, 6, 1, 0,
+         "worker", "interactive", 1.5, 1024],
+    ]}
+    response = await client.post(path, json=payload)
+    assert response.status_code == 200 and response.json()["filename"].endswith(".csv"), response.text
+    csv = response.json()["csv"]
+    assert csv.startswith("\ufeff") and "'=1+1" in csv and ";5;6;1;0;" in csv
+    assert "Example source" not in csv and "192.0.2.10" not in csv and "sample-secret" not in csv
+    timings = await client.post(path, json={"table": "timings", "rows": [["Тест", 2, 0, 3.5, 5, None]]})
+    assert timings.status_code == 200 and "Тест;2;0;3.5;5;" in timings.json()["csv"]
+    assert (await client.post(path, json={"table": "jobs", "rows": [["обрезанная строка"]]})).status_code == 422
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    assert (await client.post(path, json=payload)).status_code == 403
+
+
 async def test_refresh_is_rate_limited_and_single_flight(client, app):
     await login(client, "admin", "Admin-Passw0rd-123")
     TC.CACHE.drop(("tech",))

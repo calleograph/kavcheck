@@ -309,6 +309,8 @@ def test_template_keeps_report_settings_but_not_page_context():
 
     got = template_settings({"detail": "summary", "columns": ["name"], "statuses": ["eol"], "host_ids": [1, 2], "q": "srv", "zone": "z1", "finding": {"a": 1}, "nested": {"x": 1}, "long": "x" * 500})
     assert got == {"detail": "summary", "columns": ["name"], "statuses": ["eol"]}
+    assert template_settings({"group": "detections", "group_by": "name"}, "quick_events") == {"group_by": "name"}
+    assert template_settings({"group": "site"}, "quick_hosts") == {"group": "site"}
 
 
 async def test_system_status_lists_jobs_per_source_including_catalog(client, app):

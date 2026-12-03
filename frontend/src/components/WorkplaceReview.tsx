@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import { qs, req } from "../api";
 import { fmt, num } from "../util";
 import { ConfirmDialog, Modal } from "./Dialogs";
-import { FilterBar } from "./FilterBar";
-import { ListFoot, VirtualRows, useInfinite, usePanel, type Chunk } from "./Infinite";
+import { FilterBar, FilterRange } from "./FilterBar";
+import { ListFoot, VirtualRows, useInfinite, useKept, usePanel, type Chunk } from "./Infinite";
 import { QuickReportPanel } from "./QuickReport";
 import { workplaceDeviceHref } from "./WorkplaceLink";
 import { Empty, SkelRows } from "./ui";
@@ -100,6 +100,15 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   const [confidence, setConfidence] = useState("");
+  const [fields, setFields] = useKept<Record<string, string>>("workplace.columns", {});
+  const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
+  const labels = { employee_text: "Имя сотрудника", account_text: "Учётная запись", device_text: "Компьютер", os_text: "ОС",
+    evidence_text: "Основание связи", proposal_text: "Предложение по учёту", workplace_basis: "Закрепление", observed_min: "Подтверждённых дней от",
+    observed_max: "Подтверждённых дней до" };
+  const labelsForBasis: Record<string, string> = { ...ASSIGNMENT_BASIS, unassigned: "Не закреплено" };
+  const chips = Object.entries(labels).filter(([key]) => fields[key]).map(([key, label]) => ({
+    id: key, label: `${label}: ${key === "workplace_basis" ? labelsForBasis[fields[key]] : fields[key]}`, onRemove: () => setField(key, ""),
+  }));
   const [selected, setSelected] = useState<Record<string, Workplace>>({});
   const [edit, setEdit] = useState<Edit | null>(null);
   const [apply, setApply] = useState<Workplace[] | null>(null);
@@ -108,7 +117,7 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
   const [error, setError] = useState("");
   const [report, setReport] = usePanel<Record<string, unknown>>("workplaces");
   const scope = { inventory, asset_id: assetId };
-  const filters = { q: search, confidence, employee_id: employeeId, device_id: deviceId, ...scope };
+  const filters = { ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)), q: search, confidence, employee_id: employeeId, device_id: deviceId, ...scope };
   const list = useInfinite<Workplace>(`workplaces:${Boolean(inventory)}:${assetId ?? ""}:${employeeId ?? ""}:${deviceId ?? ""}`, [filters],
     (offset, limit) => req<Chunk<Workplace>>("GET", `${PATH}${qs({ ...filters, offset, limit })}`), 50, { snapshotKey: "generation" });
   const generation = typeof list.extra?.generation === "string" ? list.extra.generation : "";
@@ -129,7 +138,7 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
     const id = window.setTimeout(list.reload, 5000);
     return () => window.clearTimeout(id);
   }, [list.reload, list.loading, pending]);
-  useEffect(() => { setSelected({}); }, [generation, search, confidence, employeeId, deviceId, assetId]);
+  useEffect(() => { setSelected({}); }, [generation, search, confidence, employeeId, deviceId, assetId, fields]);
 
   const save = async (changes: Change[], comment = "") => {
     setBusy(true);
@@ -156,6 +165,19 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
       primary={<label className="field"><select aria-label="Оценка связи" value={confidence} onChange={(e) => setConfidence(e.target.value)}>
         <option value="">Все оценки</option>{Object.entries(CONFIDENCE).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select></label>}
+      more={<>
+        {(["employee_text", "account_text", "device_text", "os_text", "evidence_text", "proposal_text"] as const).map((key) => <label key={key} className="field">{labels[key]}
+          <input value={fields[key] || ""} maxLength={200} onChange={(e) => setField(key, e.target.value)} />
+        </label>)}
+        <label className="field">Закрепление<select value={fields.workplace_basis || ""} onChange={(e) => setField("workplace_basis", e.target.value)}>
+          <option value="">Любое</option>{Object.entries(labelsForBasis).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </select></label>
+        <FilterRange type="number" label="Подтверждённых дней" min={0} from={fields.observed_min || ""} to={fields.observed_max || ""}
+          onFrom={(v) => setField("observed_min", v)} onTo={(v) => setField("observed_max", v)} />
+      </>}
+      moreActive={chips.length} chips={[...chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+        ...(confidence ? [{ id: "confidence", label: `Оценка: ${CONFIDENCE[confidence as keyof typeof CONFIDENCE]}`, onRemove: () => setConfidence("") }] : [])]}
+      onReset={() => { setQ(""); setConfidence(""); setFields({}); }}
       count={{ n: list.initial ? null : list.total, noun: ["связь", "связи", "связей"] }}
       onRefresh={list.reload} refreshing={list.refreshing}
       report={{ onClick: () => setReport({ ...filters, view: "workplaces", ...(picked.length ? { pairs: picked.map((r) => r.id) } : {}) }),

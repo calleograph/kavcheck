@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, exists, func, or_, select, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import DevicesState, DeviceSession, DeviceUser, EolHostStat, ZcHost, ZcHostZone, ZcSource, Zone
-from ..netsearch import parse
+from ..eol.os_labels import attach_os_labels, label_join, os_display
+from ..ksc.hosts import connected_bounds
+from ..models import DevicesState, DeviceSession, DeviceUser, EolHostStat, EolOsLabel, ZcHost, ZcHostZone, ZcSource, Zone
+from ..netsearch import addresses, parse
 from ..search import any_of, column_like, local_like
 
 WEEK = timedelta(days=7)
@@ -42,7 +44,8 @@ def search_condition(text: str, sids: list[uuid.UUID]):
 
 async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict, *, q: str = "", zone: str = "", os_q: str = "", user_q: str = "", group_q: str = "", eol: str = "",
                        all_hosts: bool = False, show_service: bool = False, sort: str = "name", desc: bool = False, offset: int = 0, limit: int = 50, now: datetime | None = None,
-                       history_limit: int | None = 50) -> dict:
+                       history_limit: int | None = 50, ip: str = "", connected_from: str | None = None, connected_to: str | None = None,
+                       week_min: int | None = None, week_max: int | None = None, critical_min: int | None = None, critical_max: int | None = None) -> dict:
     """Страница устройств. Отбор и сортировка — по подготовленным данным зон (индексы PostgreSQL); итоги EOL и пользователи читаются только для устройств страницы, а не агрегируются по всему источнику."""
     now = now or datetime.now(timezone.utc)
     cut = now - WEEK
@@ -55,23 +58,37 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
     if not ready:
         return {"total": 0, "items": [], **scope}
     sc = search_condition(q, list(ready))
-    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(H.os), "last_connected": H.last_connected, "eol": func.coalesce(S.n, 0)}.get(sort, func.lower(H.name))
-    use_eol = bool(eol) or sort == "eol"
+    os_text = os_display(H)
+    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(os_text), "last_connected": H.last_connected, "eol": func.coalesce(S.n, 0)}.get(sort, func.lower(H.name))
+    use_eol = bool(eol) or sort == "eol" or critical_min is not None or critical_max is not None
+    conditions = [e for e in (sc, any_of(os_q, H.os, os_text), any_of(group_q, H.data["group"].as_string())) if e is not None]
+    if ranges := addresses(ip):
+        conditions.append(or_(*(H.ip_num.between(t.lo, t.hi) for t in ranges)))
+    first, stop = connected_bounds(connected_from, connected_to)
+    if first is not None:
+        conditions.append(H.last_connected >= first)
+    if stop is not None:
+        conditions.append(H.last_connected < stop)
+    critical = func.coalesce(S.n_crit, 0)
+    week_count = (select(func.count()).where(DeviceUser.source_id == H.source_id, DeviceUser.host_id == H.host_id,
+                                             DeviceUser.kind == "user", seen_week(cut)).scalar_subquery())
+    for col, low, high in ((week_count, week_min, week_max), (critical, critical_min, critical_max)):
+        if low is not None:
+            conditions.append(col >= low)
+        if high is not None:
+            conditions.append(col <= high)
 
     def conds(sid: uuid.UUID, gen: int) -> tuple:
         j = H.__table__
+        if os_q or sort == "os":
+            j = j.outerjoin(EolOsLabel, label_join(H))
         if use_eol:
             j = j.outerjoin(S.__table__, and_(S.source_id == H.source_id, S.host_id == H.host_id))
         if zone:
             j = j.join(ZcHostZone.__table__, and_(ZcHostZone.source_id == H.source_id, ZcHostZone.host_id == H.host_id, ZcHostZone.gen == H.gen, ZcHostZone.zone_id == zone))
-        w = [H.source_id == sid, H.gen == gen]
+        w = [H.source_id == sid, H.gen == gen, *conditions]
         if not all_hosts:
             w.append(H.active.is_(True))
-        if sc is not None:
-            w.append(sc)
-        os_cond = any_of(os_q, H.os)
-        if os_cond is not None:
-            w.append(os_cond)
         if user_q:
             w.append(exists(select(1).where(DeviceUser.source_id == H.source_id, DeviceUser.host_id == H.host_id, column_like(DeviceUser.login, user_q), *users_vis)))
         if eol == "any":
@@ -119,6 +136,8 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
                       "zones": [zn.get(str(z), str(z)) for z in d.get("zones") or []], "last_connected": r.last_connected, "active": r.active, "online": r.online, "eol": n, "eol_crit": nc, "eol_level": {3: "eol", 2: "extended", 1: "upcoming"}.get(w, ""),
                       "current": [user_out(u) for u in cur], "last_user": user_out(last) if last else None, "week": [user_out(u) for u in week], "week_n": len(week),
                       "history": [user_out(u) for u in us if u not in cur][:history_limit]})
+    for sid in ready:
+        await attach_os_labels(db, sid, (item for item in items if item["source_id"] == str(sid)))
     return {"total": total, "items": items, **scope}
 
 

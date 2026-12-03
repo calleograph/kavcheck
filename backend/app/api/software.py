@@ -1,6 +1,8 @@
 """Реестр ПО: исходные записи KSC, группировка по правилам, компьютеры с выбранными программами."""
 from __future__ import annotations
 
+from typing import Annotated
+
 import asyncio
 from collections import defaultdict, deque
 import json
@@ -19,7 +21,7 @@ from ..ksc.driver import KscError
 from ..ksc.grouping import Rule
 from ..models import GroupingRule, KscSource
 from ..services.sources import deduplicate_sources
-from .schemas import ReportParams
+from .schemas import CalendarDate, ReportParams
 
 router = APIRouter(prefix="/software", tags=["software"])
 
@@ -44,8 +46,8 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
     async def count(i):
         try:
             clients[i] = request.app.state.sources.client(sources[i])
-            n, _ = await cache.get((str(sources[i].id), "registry_count", *filters.values()), settings.cache_ttl_seconds,
-                                   lambda: S.registry_count(clients[i], **filters))
+            n, _ = await cache.get((str(sources[i].id), "registry_count", active_days, *filters.values()), settings.cache_ttl_seconds,
+                                   lambda: S.registry_count(clients[i], active_days=active_days, **filters))
         except KscError as exc:
             errors[i] = exc.message
             return 0
@@ -61,7 +63,7 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
         if size <= 0:
             return
         try:
-            rows = await S.registry_rows(clients[i], offset=cursor[i], limit=size, sort=sort, desc=desc, binary=True, **filters)
+            rows = await S.registry_rows(clients[i], offset=cursor[i], limit=size, sort=sort, desc=desc, binary=True, active_days=active_days, **filters)
         except KscError as exc:
             errors[i] = exc.message
             cursor[i] = totals[i]
@@ -107,13 +109,17 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
 @router.get("")
 async def registry(request: Request, q_: str = Query("", alias="q", max_length=200), publisher: str = Query("", max_length=200), version: str = Query("", max_length=100),
                    platform: str = Query("", pattern=r"^(windows|linux)?$"), installed_only: bool = True, sort: str = Query("name"), desc: bool = False, all_hosts: bool = False,
+                   first_from: Annotated[CalendarDate | None, Query()] = None, first_to: Annotated[CalendarDate | None, Query()] = None,
+                   installs_min: int | None = Query(None, ge=0, le=2**31 - 1), installs_max: int | None = Query(None, ge=0, le=2**31 - 1),
+                   computers_min: int | None = Query(None, ge=0, le=2**31 - 1), computers_max: int | None = Query(None, ge=0, le=2**31 - 1),
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope),
                    db: AsyncSession = Depends(get_db)):
     """Исходный реестр программ KSC: название, версия, производитель, установок и уникальных компьютеров (активных — по глобальному фильтру). Постранично."""
     general = await request.app.state.settings_svc.get(db, "general")
     active_days = None if all_hosts else general.activity_days
     size = min(limit, request.app.state.settings.ksc_page_max)
-    filters = dict(qtext=q_, publisher=publisher, version=version, platform=platform, installed_only=installed_only)
+    filters = dict(qtext=q_, publisher=publisher, version=version, platform=platform, installed_only=installed_only,
+                   first_from=first_from, first_to=first_to, installs_min=installs_min, installs_max=installs_max, computers_min=computers_min, computers_max=computers_max)
     try:
         if is_all(request):
             sources, _ = deduplicate_sources(sources)

@@ -21,14 +21,18 @@ UNDETERMINED = "undetermined"                                           # ОС, 
 PROBLEM_STATUSES = ("eol", "extended", "upcoming")                       # что считается проблемой инфраструктуры; «unknown» — вопрос к администратору (неоднозначное соответствие)
 
 
-async def zone_agg(db: AsyncSession, zone: str, sids: list[uuid.UUID]) -> dict[tuple, tuple[int, int]]:
-    """(источник, тип, предмет, версия) → (устройств в зоне, из них активных) одним запросом; активность — из связей EOL, без обращения к строкам компьютеров."""
+def zone_agg_query(zone: str, sids: list[uuid.UUID]):
     j = (EolHost.__table__
          .join(ZcSource.__table__, and_(ZcSource.source_id == EolHost.source_id, ZcSource.gen > 0))
          .join(ZcHostZone.__table__, and_(ZcHostZone.source_id == EolHost.source_id, ZcHostZone.host_id == EolHost.host_id, ZcHostZone.gen == ZcSource.gen, ZcHostZone.zone_id == zone)))
-    q = (select(EolHost.source_id, EolHost.kind, EolHost.subject, EolHost.version, func.count(), func.coalesce(func.sum(case((EolHost.active.is_(True), 1), else_=0)), 0))
-         .select_from(j).where(EolHost.source_id.in_(sids)).group_by(EolHost.source_id, EolHost.kind, EolHost.subject, EolHost.version))
-    return {(r[0], r[1], r[2], r[3]): (int(r[4]), int(r[5])) for r in (await db.execute(q)).all()}
+    return (select(EolHost.source_id, EolHost.kind, EolHost.subject, EolHost.version,
+                   func.count().label("hosts_all"), func.coalesce(func.sum(case((EolHost.active.is_(True), 1), else_=0)), 0).label("hosts_active"))
+            .select_from(j).where(EolHost.source_id.in_(sids)).group_by(EolHost.source_id, EolHost.kind, EolHost.subject, EolHost.version))
+
+
+async def zone_agg(db: AsyncSession, zone: str, sids: list[uuid.UUID]) -> dict[tuple, tuple[int, int]]:
+    """(источник, тип, предмет, версия) → (устройств в зоне, из них активных) одним запросом; активность — из связей EOL."""
+    return {(r[0], r[1], r[2], r[3]): (int(r[4]), int(r[5])) for r in (await db.execute(zone_agg_query(zone, sids))).all()}
 
 
 def finding_out(f: EolFinding, n_all: int, n_active: int, src_names: dict, labels: dict[str, str], today: date | None = None) -> dict:
@@ -47,18 +51,40 @@ async def labels_for(db: AsyncSession, names: set[str]) -> dict[str, str]:
     return {n: l or n for n, l in (await db.execute(select(EolProduct.name, EolProduct.label).where(EolProduct.name.in_(names)))).all()}
 
 
-def _filters(sids, *, q, kind, product, publisher, severity, status):
-    c = [EolFinding.source_id.in_(sids)]
-    if q:
-        c.append(any_of(q, EolFinding.title, EolFinding.publisher, EolFinding.eol_product, EolFinding.subject, EolFinding.eol_release))
-    if kind:
-        c.append(EolFinding.kind == kind)
+def finding_text_conditions(q: str, product: str, publisher: str, severity: str, columns: dict) -> list:
+    c = []
+    if (expr := any_of(columns.get("title_text"), EolFinding.title, EolFinding.version)) is not None:
+        c.append(expr)
+    if term := columns.get("product_text"):
+        match = any_of(term, EolFinding.eol_product, EolFinding.eol_release)
+        if match is not None:
+            label = select(EolProduct.name).where(EolProduct.name == EolFinding.eol_product, column_like(EolProduct.label, term)).exists()
+            c.append(or_(match, label))
+    if start := columns.get("eol_from"):
+        c.append(EolFinding.eol_from >= date.fromisoformat(start))
+    if end := columns.get("eol_to"):
+        c.append(EolFinding.eol_from <= date.fromisoformat(end))
+    if (expr := any_of(q, EolFinding.title, EolFinding.publisher, EolFinding.eol_product, EolFinding.subject, EolFinding.eol_release)) is not None:
+        c.append(expr)
     if product:
         c.append(EolFinding.eol_product == product)
-    if publisher:
-        c.append(column_like(EolFinding.publisher, publisher))
+    if (expr := column_like(EolFinding.publisher, publisher)) is not None:
+        c.append(expr)
     if severity:
         c.append(EolFinding.severity == severity)
+    return c
+
+
+def finding_count_conditions(shown, columns: dict):
+    lo, hi = columns.get("hosts_min"), columns.get("hosts_max")
+    return [shown > 0, *([shown >= lo] if lo is not None else []), *([shown <= hi] if hi is not None else [])]
+
+
+def _filters(sids, *, q, kind, product, publisher, severity, status, columns=None):
+    c = [EolFinding.source_id.in_(sids)]
+    c.extend(finding_text_conditions(q, product, publisher, severity, columns or {}))
+    if kind:
+        c.append(EolFinding.kind == kind)
     if status:
         c.append(EolFinding.status == status)
     else:
@@ -76,17 +102,18 @@ SORTS = {"severity": lambda f, n: (f.severity == "critical", f.severity == "high
 
 
 async def list_findings(db: AsyncSession, sids: list[uuid.UUID], src_names: dict, *, q: str = "", kind: str = "", product: str = "", publisher: str = "", severity: str = "", status: str = "",
-                        zone: str = "", all_hosts: bool = False, sort: str = "hosts", desc: bool = True, offset: int = 0, limit: int = 50) -> dict:
+                        zone: str = "", all_hosts: bool = False, sort: str = "hosts", desc: bool = True, offset: int = 0, limit: int = 50, columns: dict | None = None) -> dict:
     """Находки для таблицы. Обычный случай — страница по индексам PostgreSQL; для зоны счётчики устройств берутся одним запросом по связям, остальное — в памяти (находок на источник — тысячи, а не миллионы)."""
+    columns = columns or {}
     if zone:
         return await _list_zone(db, sids, src_names, zone, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status, all_hosts=all_hosts, sort=sort, desc=desc,
-                                offset=offset, limit=limit)
+                                offset=offset, limit=limit, columns=columns)
     shown = EolFinding.hosts_all if all_hosts else EolFinding.hosts_active
-    c = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status) + [shown > 0]
+    c = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status, columns=columns) + finding_count_conditions(shown, columns)
     order = {"hosts": shown, "severity": SEV_ORDER, "eol_from": func.coalesce(EolFinding.eol_from, date(9999, 1, 1)), "title": func.lower(EolFinding.title), "release": EolFinding.eol_release}.get(sort, shown)
     rows = (await db.execute(select(EolFinding).where(*c).order_by(order.desc() if desc else order.asc(), SEV_ORDER.desc(), func.lower(EolFinding.title)).offset(offset).limit(limit))).scalars().all()
     total = int((await db.execute(select(func.count()).select_from(EolFinding).where(*c))).scalar_one())
-    c2 = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status="") + [shown > 0]
+    c2 = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status="", columns=columns) + finding_count_conditions(shown, columns)
     by_status = {st: int(n) for st, n in (await db.execute(select(EolFinding.status, func.count()).where(*c2).group_by(EolFinding.status))).all()}
     labels = await labels_for(db, {f.eol_product for f in rows if f.eol_product})
     return {"total": total, "by_status": by_status, "items": [finding_out(f, f.hosts_all, f.hosts_active, src_names, labels) for f in rows]}
@@ -99,9 +126,12 @@ async def zone_findings(db: AsyncSession, sids: list[uuid.UUID], zone: str, **fi
     return [(f, *agg[k]) for f in rows if (k := (f.source_id, f.kind, f.subject, f.version)) in agg]
 
 
-async def _list_zone(db, sids, src_names, zone, *, q, kind, product, publisher, severity, status, all_hosts, sort, desc, offset, limit) -> dict:
-    base = dict(q=q, kind=kind, product=product, publisher=publisher, severity=severity)
-    got = [(f, n, na) for f, n, na in await zone_findings(db, sids, zone, status="", **base) if (n if all_hosts else na) > 0 and listed(f)]
+async def _list_zone(db, sids, src_names, zone, *, q, kind, product, publisher, severity, status, all_hosts, sort, desc, offset, limit, columns) -> dict:
+    base = dict(q=q, kind=kind, product=product, publisher=publisher, severity=severity, columns=columns)
+    lo = max(1, columns.get("hosts_min") or 0)
+    hi = columns.get("hosts_max")
+    got = [(f, n, na) for f, n, na in await zone_findings(db, sids, zone, status="", **base)
+           if (shown := n if all_hosts else na) >= lo and (hi is None or shown <= hi) and listed(f)]
     by_status: dict[str, int] = {}
     for f, _n, _na in got:
         by_status[f.status] = by_status.get(f.status, 0) + 1

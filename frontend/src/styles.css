@@ -2001,10 +2001,6 @@ tr[aria-current="true"] > td { background: var(--accent-soft); }
 .ada-group-options .check:hover, .ada-group-options .check:focus-within { background: var(--surface); }
 .ada-group-options .check input { flex: 0 0 auto; }
 .ada-group-options .sub { display: block; line-height: 1.35; }
-.ada-krbtgt { margin: 12px 0; }
-.ada-krbtgt-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 8px 16px; margin: 8px 0 0; }
-.ada-krbtgt-values dt { color: var(--muted); font-size: var(--fs-sm); }
-.ada-krbtgt-values dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ada-runline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 12px; font-size: var(--fs-sm); }
 .ada-runline > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .ada-fail { flex-basis: 100%; }

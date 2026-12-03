@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type BiDeviceCard, type BiDeviceRow, type BiPersonCard, type BiPersonRow, type BiState } from "../../api";
 import type { Ctx } from "../../App";
 import { Modal } from "../../components/Dialogs";
+import { useColumnFilters, type ColumnFilter } from "../../components/ColumnFilters";
 import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept } from "../../components/Infinite";
@@ -16,6 +17,22 @@ const FLT: [string, string][] = [["", "Все"], ["unknown_owner", "Неопре
 const FLT_VIEW: Record<string, string> = { unknown_owner: "unknown", issues: "discrepancies" };
 const ST_RU: Record<BiState, string> = { current: "текущие", past: "прежние", unknown: "статус неизвестен" };
 
+const PERSON_FILTERS: ColumnFilter[] = [
+  { key: "person_name", label: "ФИО или почта сотрудника" },
+  { key: "current_device", label: "Текущее устройство" },
+  { key: "previous_device", label: "Прежнее устройство" },
+  { key: "seen_from", end: "seen_to", type: "date", label: "Последняя выгрузка" },
+];
+const DEVICE_FILTERS: ColumnFilter[] = [
+  { key: "device_name", label: "Имя устройства" },
+  { key: "owner_name", label: "Текущий владелец" },
+  { key: "previous_owner", label: "Прежний владелец" },
+  { key: "os_name", label: "Название и версия ОС" },
+  { key: "ksc_query", label: "Компьютер или источник KSC" },
+  { key: "ksc_state", label: "Сопоставление с KSC", options: [["linked", "Сопоставлено"], ["candidates", "Требует решения"],
+    ["inactive", "Без актуальной записи"], ["none", "Нет записей"]] },
+];
+
 /** «Пользователи BI»: сотрудники и устройства из BI-выгрузок с историей принадлежности. Поиск — ФИО, почта, подразделение, текущее и прежнее имя устройства. */
 export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary }) {
   const [sp, setSp] = useSearchParams();
@@ -24,9 +41,12 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
   const [st, setSt] = useKept("bi.st", ""); const [flt, setFlt] = useKept("bi.flt", ""); const [src, setSrc] = useKept("bi.src", ""); const [dept, setDept] = useKept("bi.dept", "");
   const [os, setOs] = useKept("bi.os", ""); const [personal, setPersonal] = useKept("bi.personal", "");
   const [report, setReport] = useState(false);
+  const peopleCols = useColumnFilters("bi_people", PERSON_FILTERS);
+  const deviceCols = useColumnFilters("bi_devices", DEVICE_FILTERS);
+  const columns = view === "people" ? peopleCols : deviceCols;
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  const people = useInfinite<BiPersonRow>("bi:people", [view, applied, st, src, dept], (offset, limit) => (view === "people" ? api.bi.people({ q: applied, state: st, source_id: src, dept, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
-  const devices = useInfinite<BiDeviceRow>("bi:devices", [view, applied, flt, src, os, personal], (offset, limit) => (view === "devices" ? api.bi.devices({ q: applied, filter: flt, source_id: src, os, personal, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
+  const people = useInfinite<BiPersonRow>("bi:people", [view, applied, st, src, dept, peopleCols.key], (offset, limit) => (view === "people" ? api.bi.people({ ...peopleCols.values, q: applied, state: st, source_id: src, dept, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
+  const devices = useInfinite<BiDeviceRow>("bi:devices", [view, applied, flt, src, os, personal, deviceCols.key], (offset, limit) => (view === "devices" ? api.bi.devices({ ...deviceCols.values, q: applied, filter: flt, source_id: src, os, personal, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
   const list = view === "people" ? people : devices;
   const person = sp.get("person"); const bidev = sp.get("bidev");
   const close = (k: string) => setSp((p) => { p.delete(k); return p; });
@@ -49,11 +69,12 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
         {view === "people" ? <label className="field">Подразделение<input value={dept} onChange={(e) => setDept(e.target.value)} placeholder="Бухгалтерия" /></label> : <>
           <label className="field">ОС<select value={os} onChange={(e) => setOs(e.target.value)}><option value="">Все</option><option value="windows">Windows</option><option value="linux">Linux</option><option value="mac">macOS</option><option value="unknown">Не указана</option></select></label>
           <label className="field">Тип<select value={personal} onChange={(e) => setPersonal(e.target.value)}><option value="">Все</option><option value="yes">Личные</option><option value="no">Корпоративные</option></select></label></>}
+        {columns.controls}
       </>}
-      moreActive={[src, view === "people" ? dept : os, view === "devices" ? personal : ""].filter(Boolean).length} chips={chips}
-      onReset={() => { setQ(""); setSt(""); setFlt(""); setSrc(""); setDept(""); setOs(""); setPersonal(""); }}
+      moreActive={[src, view === "people" ? dept : os, view === "devices" ? personal : ""].filter(Boolean).length + columns.chips.length} chips={[...chips, ...columns.chips]}
+      onReset={() => { setQ(""); setSt(""); setFlt(""); setSrc(""); setDept(""); setOs(""); setPersonal(""); setSp((p) => { columns.clear(p); return p; }); }}
       count={{ n: list.initial ? null : list.total, noun: view === "people" ? ["сотрудник", "сотрудника", "сотрудников"] : ["устройство", "устройства", "устройств"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-      report={{ onClick: () => setReport(true), title: "Отчёт по текущему представлению с учётом фильтров" }} />
+      report={{ disabled: list.refreshing || columns.editing || q !== applied, onClick: () => setReport(true), title: "Отчёт по текущему представлению с учётом фильтров" }} />
     {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
     <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
       {list.initial ? <SkelRows cols={5} /> : view === "people" ? (
@@ -87,7 +108,7 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
     </div>
     {view === "people" ? <ListFoot list={people} /> : <ListFoot list={devices} />}
     {report && <QuickReportPanel kind="quick_bi" title="Отчёт по данным BI" lede="Отчёт строится по фильтрам этой страницы; вид можно сменить" options={{ scope: false, bi: true }}
-      params={{ view: view === "devices" ? (FLT_VIEW[flt] ?? "owners") : "history", q: applied || undefined, source_id: src || undefined, filter: view === "devices" && !FLT_VIEW[flt] ? flt || undefined : undefined, os: view === "devices" ? os || undefined : undefined, personal: view === "devices" ? personal || undefined : undefined }}
+      params={{ ...columns.values, view: view === "devices" ? (FLT_VIEW[flt] ?? "owners") : "people", dept: view === "people" ? dept : undefined, state: view === "people" ? st : undefined, q: applied || undefined, source_id: src || undefined, filter: view === "devices" && !FLT_VIEW[flt] ? flt || undefined : undefined, os: view === "devices" ? os || undefined : undefined, personal: view === "devices" ? personal || undefined : undefined }}
       activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     {person && <PersonModal id={Number(person)} onClose={() => close("person")} onDevice={(id) => open("bidev", id)} activityDays={ctx.me.activity_days} />}
     {bidev && <DeviceModal id={Number(bidev)} onClose={() => close("bidev")} activityDays={ctx.me.activity_days} />}

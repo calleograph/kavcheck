@@ -2,7 +2,7 @@
 from sqlalchemy import text
 
 from ..employee_protection import classify, read
-from ..employee_protection.filters import Filters
+from ..employee_protection.filters import DIAGNOSTIC_NUMBERS, Filters
 from ..ksc.driver import KscError
 from ..services.resources import RES
 from .quick import Ctx, col, metric
@@ -78,10 +78,14 @@ async def build_employee_protection(_client, p: dict, ctx: Ctx) -> dict:
         if db.bind.dialect.name == "postgresql":
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         if view == "diagnostics":
-            data = await read.diagnostics(db, source_id=p.get("source_id", "").lower(), q=filters.q)
+            data = await read.diagnostics(db, source_id=p.get("source_id", "").lower(), q=filters.q, columns=p)
             conditions = [{"label": "Поиск", "text": filters.q}] if filters.q else []
             if p.get("source_id") and data["items"]:
                 conditions.append({"label": "Источник KSC", "text": data["items"][0]["source_name"]})
+            labels = {"diagnosis": "Причина", "diagnosis_state": "Состояние", "polled_from": "Опрос с", "polled_to": "Опрос до",
+                      "snapshot_from": "Снимок с", "snapshot_to": "Снимок до"}
+            labels.update({f"{key}_{bound}": f"{label} {word}" for key, label in DIAGNOSTIC_NUMBERS.items() for bound, word in (("min", "от"), ("max", "до"))})
+            conditions.extend({"label": label, "text": str(p[key])} for key, label in labels.items() if p.get(key) not in ("", None))
             return {"title": "Диагностика защиты сотрудников", "data_at": data["built_at"], "conditions": conditions,
                     "metrics": [metric("sources", "Источники", data["total"])], "notes": data["warnings"],
                     "tables": [_table("rows", "Источники KSC", DIAGNOSTICS, data["items"])], "severity": None}
@@ -89,12 +93,19 @@ async def build_employee_protection(_client, p: dict, ctx: Ctx) -> dict:
         if generation is None:
             raise KscError("no_data", "Для формирования отчёта нужен готовый срез защиты сотрудников")
         selection = read.Selection(generation, filters, workplaces=workplaces, pairs=p.get("pairs") or [])
-        n = await read.workplace_count(db, selection) if workplaces else await read.count(db, selection, view)
+        proposal_rows = None
+        if workplaces and filters.proposal_text:
+            retain = 0 if p.get("detail") == "summary" else 20 if ctx.light else ctx.max_rows
+            n, proposal_rows = await read.workplace_page(db, selection, 0, retain, filters.proposal_text, cancelled=ctx.cancelled)
+        else:
+            n = await read.workplace_count(db, selection) if workplaces else await read.count(db, selection, view)
         if n > ctx.max_rows and not ctx.light and p.get("detail") != "summary":
             raise KscError("params", f"В выборке {n} строк. Уточните фильтры до {ctx.max_rows} строк или выберите краткий отчёт")
         summary = None if workplaces else await read.summary(db, filters, prepared=(generation, meta))
         rows = []
-        if p.get("detail") != "summary":
+        if proposal_rows is not None:
+            rows = list(map(_workplace_export, proposal_rows))
+        elif p.get("detail") != "summary":
             for offset in range(0, min(n, 20) if ctx.light else n, 500):
                 if ctx.cancelled():
                     raise KscError("cancelled", "Формирование отчёта отменено")
@@ -109,10 +120,17 @@ async def build_employee_protection(_client, p: dict, ctx: Ctx) -> dict:
     names = {"q": "Поиск", "organization": "Организация", "department": "Департамент", "division": "Подразделение",
              "zone": "Зона", "kind": "Тип оборудования", "ownership": "Тип собственности", "assignment": "Закрепление сотрудника", "os": "ОС", "status": "Состояние сотрудников",
              "device_status": "Состояние устройств", "freshness": "Актуальность", "employee_id": "Сотрудник", "device_id": "Устройство", "metric": "Показатель",
-             "confidence": "Оценка связи", "asset_id": "Карточка учёта"}
+             "confidence": "Оценка связи", "evidence_text": "Основание связи", "proposal_text": "Предложение по учёту",
+             "workplace_basis": "Источник закрепления", "observed_min": "Подтверждённых дней от", "observed_max": "Подтверждённых дней до", "asset_id": "Карточка учёта", "employee_freshness": "Актуальность сведений о сотруднике",
+             "employee_text": "Имя или должность", "account_text": "Логин или почта", "device_text": "Имя или IP устройства",
+             "av_text": "Антивирус", "os_text": "ОС или её версия", "device_count_min": "Устройств от", "device_count_max": "Устройств до",
+             "account_from": "Учётная запись создана с", "account_to": "Учётная запись создана до (исключая)",
+             "seen_from": "Сведения о сотруднике с", "seen_to": "Сведения о сотруднике до (исключая)",
+             "connected_from": "Подключение к KSC с", "connected_to": "Подключение к KSC до (исключая)"}
     values = {"ownership": read.OWNERSHIP, "assignment": read.ASSIGNMENT, "status": classify.EMPLOYEE_LABELS, "device_status": classify.DEVICE_LABELS,
-              "freshness": read.FRESHNESS, "metric": METRICS, "confidence": read.CONFIDENCE}
-    conditions += [{"label": label, "text": values.get(k, {}).get(p[k], "Не указано" if p[k] == read.EMPTY else str(p[k]))} for k, label in names.items() if p.get(k)]
+              "freshness": read.FRESHNESS, "employee_freshness": read.FRESHNESS, "metric": METRICS, "confidence": read.CONFIDENCE, "workplace_basis": read.ASSIGNMENT}
+    conditions += [{"label": label, "text": values.get(k, {}).get(p[k], "Не указано" if p[k] == read.EMPTY else str(p[k]))}
+                   for k, label in names.items() if p.get(k) is not None and p[k] != ""]
     if workplaces:
         if filters.inventory:
             conditions.append({"label": "Оборудование", "text": "С действующей карточкой учёта"})

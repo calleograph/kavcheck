@@ -6,9 +6,9 @@ import { DetectionDonut } from "../components/Charts";
 import { Modal } from "../components/Dialogs";
 import { DeviceLink } from "../components/EolBits";
 import { ExpandCell, ExpandedRow, ExpandTh, SafeText, useExpanded, XGrid, XItem } from "../components/ExpandRow";
-import { CountButton, FilterBar, ReportButton } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
-import { ListFoot, useInfinite, usePanel, VirtualRows } from "../components/Infinite";
+import { ListFoot, useInfinite, useKept, usePanel, VirtualRows } from "../components/Infinite";
 import { buildQuickReport, downloadReport, QuickReportPanel } from "../components/QuickReport";
 import { Empty, SkelRows, ToTop } from "../components/ui";
 import { maskSecrets, num, plural } from "../util";
@@ -24,11 +24,14 @@ const pct = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDi
 type RankingHost = DetectionSummary["top"][number];
 type Selection = {
   start: string; end: string; snapshot: DetectionSummary["snapshot"]; sourceIds: string[]; scope: string;
-  group: string; category: string; categoryLabel: string; count: number; host?: RankingHost;
+  group: string; category: string; categoryLabel: string; count: number; host?: RankingHost; ranking?: Record<string, string>;
 };
 
+const DETAIL_LABELS = { row_device: "Устройство", detection_q: "Обнаружение", action_q: "Действие", event_from: "Время с", event_to: "Время по" };
+const RANK_LABELS = { device_q: "Устройство", count_min: "Срабатываний от", count_max: "Срабатываний до" };
+
 function DetectionDetails({ selection, listKey, canReport, onClose }: { selection: Selection; listKey: string; canReport: boolean; onClose: () => void }) {
-  const { start, end, scope, snapshot, sourceIds, group, category, categoryLabel, count, host } = selection;
+  const { start, end, scope, snapshot, sourceIds, group, category, categoryLabel, count, host, ranking } = selection;
   const target = host ? { host_id: host.host_key ?? String(host.host_id) } : { top_only: true };
   const subject = host ? `${host.device || `ID ${target.host_id}`} · ${host.source_name}` : "ПК из топ-10";
   const title = `Срабатывания · ${subject}`;
@@ -36,17 +39,31 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
   const scroll = useRef<HTMLDivElement>(null);
   const exp = useExpanded();
   const [report, setReport] = useState(false);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [applied, setApplied] = useState<Record<string, string>>({});
+  const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
+  useEffect(() => {
+    const timer = window.setTimeout(() => setApplied(Object.fromEntries(Object.entries(fields).filter(([, value]) => value))), 300);
+    return () => window.clearTimeout(timer);
+  }, [fields]);
+  const chips = Object.entries(DETAIL_LABELS).filter(([key]) => fields[key]).map(([key, label]) => ({
+    id: key, label: `${label}: ${fields[key]}`, onRemove: () => setField(key, ""),
+  }));
   const closeReport = useCallback(() => setReport(false), []);
-  const list = useInfinite<DetectionEvent & { id: string }>(listKey, [selection], async (offset, limit) => {
-    const page = await api.events.detectionDetails({ start, end, snapshot, group, category, ...target, offset, limit }, scope);
+  const list = useInfinite<DetectionEvent & { id: string }>(listKey, [selection, applied], async (offset, limit) => {
+    const page = await api.events.detectionDetails({ ...ranking, ...applied, start, end, snapshot, group, category, ...target, offset, limit }, scope);
     return { ...page, items: page.items.map((event) => ({ ...event, id: `${event.source_id}:${event.host_id}:${event.event_id}:${event.found_at}` })) };
   }, 50);
   return <>
     <Modal side title={title} lede={lede} onClose={onClose} scrollRef={scroll}>
-      <div className="dp-bar">
-        <span className="dp-count"><b>{num(count)}</b> <span className="muted">{plural(count, "срабатывание", "срабатывания", "срабатываний")}</span></span>
-        {canReport && <ReportButton onClick={() => setReport(true)} title="Сформировать отчёт по срабатываниям из этого списка" />}
-      </div>
+      <FilterBar more={<>
+        {(["row_device", "detection_q", "action_q"] as const).filter((key) => !host || key !== "row_device").map((key) =>
+          <label key={key} className="field">{DETAIL_LABELS[key]}<input value={fields[key] || ""} maxLength={200} onChange={(e) => setField(key, e.target.value)} /></label>)}
+        <FilterRange type="date" label="Время события (МСК)" from={fields.event_from || ""} to={fields.event_to || ""}
+          onFrom={(v) => setField("event_from", v)} onTo={(v) => setField("event_to", v)} />
+      </>} moreActive={chips.length} chips={chips} onReset={() => setFields({})}
+        count={{ n: list.initial ? (chips.length ? null : count) : list.total, noun: ["срабатывание", "срабатывания", "срабатываний"] }}
+        report={canReport ? { onClick: () => setReport(true), disabled: list.initial || list.refreshing, title: "Сформировать отчёт по срабатываниям из этого списка" } : null} />
       {list.initial ? <SkelRows rows={6} cols={4} /> : list.items.length ? <div className="table-scroll"><table className="table compact virt detection-events">
         <thead><tr><ExpandTh /><th scope="col" className="event-time">Время · МСК</th>{!host && <th scope="col" className="event-device">Устройство</th>}<th scope="col">Обнаружение</th><th scope="col" className="event-action">Действие</th></tr></thead>
         <VirtualRows group list={list} colSpan={host ? 4 : 5} estimate={56} scrollEl={scroll} row={(event) => <>
@@ -75,7 +92,7 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
       {list.items.length > 0 && <ListFoot list={list} scrollEl={scroll} />}
       <ToTop target={scroll} after={700} />
     </Modal>
-    {report && <QuickReportPanel kind="quick_detections" title={title} lede={lede} params={{ start, end, snapshot, category, ksc_group: group, ...target }}
+    {report && <QuickReportPanel kind="quick_detections" title={title} lede={lede} params={{ ...ranking, ...applied, start, end, snapshot, category, ksc_group: group, ...target }}
       sourceIds={sourceIds} activityDays={0} options={{ scope: false }} canReport={canReport} onClose={closeReport} />}
   </>;
 }
@@ -102,8 +119,18 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
   const from = sp.get("from") || "", until = sp.get("until") || "";
   const start = from ? `${from}+03:00` : "", end = until ? `${until}+03:00` : "";
   const valid = period !== "custom" || Date.parse(start) < Date.parse(end);
+  const [rankInput, setRankInput] = useKept<Record<string, string>>("detection.ranking.filters", {});
+  const [ranking, setRanking] = useState(rankInput);
+  const setRank = (key: string, value: string) => setRankInput((current) => ({ ...current, [key]: value }));
+  useEffect(() => {
+    const id = window.setTimeout(() => setRanking(Object.fromEntries(Object.entries(rankInput).filter(([, value]) => value))), 300);
+    return () => window.clearTimeout(id);
+  }, [rankInput]);
+  const rankingChips = Object.entries(RANK_LABELS).filter(([key]) => rankInput[key]).map(([key, label]) => ({
+    id: key, label: `${label}: ${rankInput[key]}`, onRemove: () => setRank(key, ""),
+  }));
   const [revision, refresh] = useState(0);
-  const requestKey = JSON.stringify([period, start, end, group, category, scope, revision]);
+  const requestKey = JSON.stringify([period, start, end, group, category, scope, revision, ranking]);
   const [answer, setAnswer] = useState<{ key: string; data?: DetectionSummary; error?: string }>();
   const [report, setReport] = useState(false);
   const [details, setDetails] = usePanel<Selection>(`detection-details:${ctx.me.user.id}`);
@@ -121,11 +148,11 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
     if (!valid) return;
     let active = true;
     const range: Record<string, string> = period === "custom" ? { start, end } : { period };
-    api.events.detections({ ...range, category, group }, scope)
+    api.events.detections({ ...range, ...ranking, category, group }, scope)
       .then((result) => { if (active) setAnswer({ key: requestKey, data: result }); })
       .catch((e: Error) => { if (active) setAnswer({ key: requestKey, error: e.message }); });
     return () => { active = false; };
-  }, [valid, period, start, end, category, group, scope, requestKey]);
+  }, [valid, period, start, end, category, group, scope, requestKey, ranking]);
 
   const choosePeriod = (next: string) => {
     if (next === "custom" && (!from || !until)) {
@@ -134,7 +161,7 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
         until: localInput(data ? Date.parse(data.end) : now) });
     } else set({ period: next });
   };
-  const reportParams = data ? { start: data.start, end: data.end, snapshot: data.snapshot, category, ksc_group: group } : {};
+  const reportParams = data ? { start: data.start, end: data.end, snapshot: data.snapshot, category, ksc_group: group, ...ranking } : {};
   const sourceIds = data?.coverage.map((s) => s.source_id) || [];
   const canExport = !!data && sourceIds.length > 0 && (data.complete || data.total > 0);
   const saveExcel = async () => {
@@ -155,7 +182,7 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
     const { start, end, snapshot } = data;
     setDetails({ start, end, scope: host?.source_id ?? scope,
       snapshot: host ? { [host.source_id]: snapshot[host.source_id] } : snapshot,
-      sourceIds: host ? [host.source_id] : sourceIds, group, category, categoryLabel, count: host?.count ?? totalTop, host });
+      sourceIds: host ? [host.source_id] : sourceIds, group, category, categoryLabel, count: host?.count ?? totalTop, host, ranking });
   };
   return <div className="detections">
     <FilterBar primary={<>
@@ -172,10 +199,13 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
         <option value="">Все группы</option>{[...new Set([...(data?.groups ?? []), ...(group ? [group] : [])])].map((g) => <option key={g}>{g}</option>)}</select></label>
       <label className="field">Вид срабатывания<select aria-label="Вид срабатывания" value={category} onChange={(e) => set({ category: e.target.value })}>
         <option value="">Все виды</option>{categoryOptions.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
-    </>} moreActive={Number(!!group) + Number(!!category)} chips={[
+      <label className="field">Устройство<input value={rankInput.device_q || ""} maxLength={200} onChange={(e) => setRank("device_q", e.target.value)} /></label>
+      <FilterRange type="number" label="Срабатываний на устройстве" min={0} from={rankInput.count_min || ""} to={rankInput.count_max || ""}
+        onFrom={(v) => setRank("count_min", v)} onTo={(v) => setRank("count_max", v)} />
+    </>} moreActive={Number(!!group) + Number(!!category) + rankingChips.length} chips={[...rankingChips,
       ...(group ? [{ id: "group", label: `Группа KSC · ${group}`, onRemove: () => set({ ksc_group: "" }) }] : []),
       ...(category ? [{ id: "category", label: categoryLabel, onRemove: () => set({ category: "" }) }] : []),
-    ]} onReset={() => set({ ksc_group: "", category: "" })} onRefresh={() => refresh((n) => n + 1)} refreshing={valid && !data && !error}
+    ]} onReset={() => { set({ ksc_group: "", category: "" }); setRankInput({}); }} onRefresh={() => refresh((n) => n + 1)} refreshing={valid && !data && !error}
       extra={canReport && <button type="button" className="btn mini" disabled={!canExport || download?.busy} onClick={saveExcel}><Icon name="download" size={15} />Скачать Excel</button>}
       report={canReport ? { onClick: () => setReport(true), disabled: !canExport } : null} />
     {!valid && <p className="alert warn" role="alert">Укажите начало и конец периода. Конец должен быть позже начала.</p>}

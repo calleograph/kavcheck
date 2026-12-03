@@ -36,6 +36,13 @@ def test_filters_match_the_page():
     only = build_doc(res, {"view": "people", "dept": dept}, NOW, "файл")["tables"][0]["rows"]
     assert len(only) == res.depts[0]["n"] and all(r["dept"].startswith(dept) for r in only)
 
+    i, leader = next((i, x) for i, x in enumerate(res.people) if x["id"] == ceo_id)
+    team = [x for x in res.people if x["mgr"] == i]
+    head = team[0]
+    params = {"view": "people", "branch": ceo_id, "direct": True, "direct_only": True, "person_manager": leader["name"],
+              "person_title": head["title"], "person_name": head["name"]}
+    assert [r["name"] for r in build_doc(res, params, NOW, "файл")["tables"][0]["rows"]] == [head["name"]]
+
 
 def test_problems_and_depts_views():
     res = P.build(recs(), RULES)

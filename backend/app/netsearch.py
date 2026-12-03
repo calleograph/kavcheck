@@ -81,3 +81,11 @@ def parse(text: str | None) -> list[Token]:
     if any(not clean(p) for p in parts):           # «*» подходит всему: при условии «любое из значений» отбор не нужен
         return []
     return [parse_token(clean(p)) for p in parts]
+
+
+
+def addresses(text: str | None) -> list[Token]:
+    tokens = parse(text)
+    if any(not t.is_net for t in tokens):
+        raise MaskError("Укажите IPv4, сеть CIDR, диапазон или маску по октетам")
+    return tokens

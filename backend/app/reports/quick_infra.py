@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from ..infra import connectors as K
 from ..infra import sync as S
+from ..infra.filters import FINDINGS_ORDER, FindingColumns, IpColumns, ObjectColumns, findings_where, ip_rows, objects_where
 from ..inventory import core as C
 from ..inventory import model as M
 from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvDoc, InvDocItem, InvHistory, InvLocation, utcnow
@@ -63,6 +64,19 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
         metrics = [metric("all", "Объектов учёта", len(rows)), *[metric(t["id"], t["title"], len(t["rows"])) for t in tables],
                    metric("nomon", "Без мониторинга", sum(1 for r in rows if r["monitoring"] == "нет" and r["_cls"] in ("server", "vm")), "", "warn")]
         notes.append("Поля CPU, ОЗУ, диски, ОС, адреса, хост и кластер — по правилам приоритета источников (настройки раздела); при расхождении источников в карточке видны все значения.")
+    elif view == "infra_objects":
+        filters = ObjectColumns.model_validate(p.get("infra_objects_columns") or {})
+        q = select(InfraObject, InvAsset.inv_no).outerjoin(InvAsset, InvAsset.id == InfraObject.asset_id).where(*objects_where(filters, acc))
+        data = (await db.execute(q.order_by(InfraObject.present.desc(), InfraObject.name, InfraObject.id).limit(ctx.max_rows))).all()
+        rows = [{"name": o.name or o.ext_id, "fqdn": o.fqdn, "kind": K.OBJ_RU.get(o.kind, o.kind), "source": srcs[o.source_id].name,
+                 "present": "да" if o.present else "нет", "ips": ", ".join(o.ips or []), "cpu": (o.attrs or {}).get("cpu"), "ram": (o.attrs or {}).get("ram_mb"),
+                 "power": (o.attrs or {}).get("power", ""), "available": {True: "да", False: "нет"}.get((o.attrs or {}).get("available"), ""),
+                 "asset": no, "match": o.match, "match_basis": o.match_basis} for o, no in data]
+        cols = [col("name", "Объект"), col("fqdn", "FQDN"), col("kind", "Вид"), col("source", "Источник"), col("present", "Есть в источнике"),
+                col("ips", "IP-адреса"), col("cpu", "CPU", "num"), col("ram", "ОЗУ, МБ", "num"), col("power", "Питание"), col("available", "Доступен"),
+                col("asset", "Инв. номер"), col("match", "Сопоставление"), col("match_basis", "Основание")]
+        tables = [{"id": "rows", "title": "Объекты источников", "columns": cols, "rows": rows}]
+        metrics = [metric("rows", "Объектов", len(rows))]
     elif view == "infra_hypervisors":
         objs_all = list((await db.execute(select(InfraObject).where(InfraObject.kind.in_(("server", "cluster", "vm"))))).scalars())
         vm_by_host = Counter((o.source_id, o.parent_ext) for o in objs_all if o.kind == "vm" and o.present)
@@ -73,18 +87,12 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
                        col("ram", "ОЗУ, МБ", "num"), col("vms", "ВМ", "num"), col("power", "Питание"), col("present", "Есть в источнике"), col("last_seen", "Обновлено (UTC)", "date")], "rows": rows})
         metrics = [metric("hosts", "Хостов", sum(1 for r in rows if r["kind"] != "Кластер")), metric("clusters", "Кластеров", sum(1 for r in rows if r["kind"] == "Кластер")), metric("vms", "ВМ", sum(vm_by_host.values()))]
     elif view == "infra_ips":
-        objs_all = list((await db.execute(select(InfraObject).where(InfraObject.present.is_(True)))).scalars())
-        by = defaultdict(lambda: {"objects": set(), "assets": set(), "sources": set()})
-        for o in objs_all:
-            for ip in o.ips or []:
-                r = by[ip]
-                if o.kind != "ip":
-                    r["objects"].add(o.name)
-                if o.asset_id:
-                    r["assets"].add(o.asset_id)
-                r["sources"].add(srcs[o.source_id].name)
-        rows = [{"ip": ip, "objects": ", ".join(sorted(r["objects"]))[:500], "assets": len(r["assets"]), "sources": ", ".join(sorted(r["sources"])), "dup": "да" if len(r["assets"]) > 1 else ""} for ip, r in sorted(by.items())]
-        tables += [{"id": "ips", "title": "IP-адреса", "columns": [col("ip", "IP-адрес"), col("objects", "Объекты"), col("assets", "Учётных единиц", "num"), col("sources", "Источники"), col("dup", "Повтор")], "rows": rows},
+        filters = IpColumns.model_validate(p.get("infra_ips_columns") or {})
+        objs_all = list((await db.execute(select(InfraObject).where(InfraObject.present.is_(True), InfraObject.kind.in_(("prefix", "vlan")))
+                                          .order_by(InfraObject.kind, InfraObject.name))).scalars())
+        rows = [{"ip": row["ip"], "objects": ", ".join(row["objects"]), "assets": ", ".join(f"{a['inv_no']} {a['name']}" for a in row["assets"]),
+                 "sources": ", ".join(row["sources"]), "dup": "да" if row["dup"] else ""} for row in await ip_rows(db, filters, acc)]
+        tables += [{"id": "ips", "title": "IP-адреса", "columns": [col("ip", "IP-адрес"), col("objects", "Объекты"), col("assets", "Учёт"), col("sources", "Источники"), col("dup", "Повтор")], "rows": rows[:ctx.max_rows]},
                    {"id": "prefixes", "title": "Подсети", "columns": [col("name", "Подсеть"), col("vlan", "VLAN"), col("site", "Площадка"), col("status", "Статус")],
                     "rows": [{"name": o.name, "vlan": (o.attrs or {}).get("vlan", ""), "site": (o.attrs or {}).get("site", ""), "status": (o.attrs or {}).get("status", "")} for o in objs_all if o.kind == "prefix"]},
                    {"id": "vlans", "title": "VLAN", "columns": [col("name", "VLAN"), col("site", "Площадка")], "rows": [{"name": o.name, "site": (o.attrs or {}).get("site", "")} for o in objs_all if o.kind == "vlan"]}]
@@ -110,14 +118,8 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
         tabs = [{"id": "racks", "title": "Стойки"}, {"id": "items", "title": "Оборудование"}]
         metrics = [metric("racks", "Стоек", len(racks)), metric("free", "Свободных юнитов", sum(s["free"] for s in summ))]
     elif view == "infra_findings":
-        w = []
-        if p.get("status") == "open" or not p.get("status"):
-            w.append(InfraFinding.status.in_(("attention", "review", "fixing")))
-        elif p.get("status") != "all":
-            w.append(InfraFinding.status.in_(str(p["status"]).split(",")))
-        if p.get("code"):
-            w.append(InfraFinding.code.in_(str(p["code"]).split(",")))
-        fs = list((await db.execute(select(InfraFinding).where(*w).order_by(InfraFinding.code, InfraFinding.last_seen.desc()).limit(ctx.max_rows))).scalars())
+        filters = FindingColumns.model_validate(p.get("infra_findings_columns") or {"status": p.get("status") or "open", "code": p.get("code", ""), "q": p.get("q", "")})
+        fs = list((await db.execute(select(InfraFinding).where(*findings_where(filters, acc)).order_by(*FINDINGS_ORDER).limit(ctx.max_rows))).scalars())
         assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({f.asset_id for f in fs} - {None})))).scalars()} if fs else {}
         rows = [{"title": f.title, "status": S.STATUS_RU.get(f.status, f.status), "severity": {"high": "Высокая", "medium": "Средняя", "low": "Низкая"}.get(f.severity, f.severity),
                  "asset": f"{assets[f.asset_id].inv_no} {assets[f.asset_id].hostname or assets[f.asset_id].name}" if f.asset_id in assets else "", "found": f.found, "expected": f.expected,

@@ -4,12 +4,13 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type CatalogItem, type CatalogState, type ScopedSource } from "../api";
 import type { Ctx } from "../App";
 import { FilterBar } from "../components/FilterBar";
+import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters";
 import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { useToast } from "../components/Toast";
 import { QuickReportPanel } from "../components/QuickReport";
-import { VdbCountBadge, useVdbCounts } from "../components/VdbBits";
+import { VdbCountBadge } from "../components/VdbBits";
 import { Dock, Empty, SkelRows, SortTh } from "../components/ui";
 import { selLabel, useSelection } from "../selection";
 import { fmt, num, plural } from "../util";
@@ -40,6 +41,24 @@ const plural3 = (n: number) => plural(n, "компонент", "компонен
 /** Каталог: продукты источника. Без поиска — основные продукты, у семейства раскрываются связанные компоненты (php-xml, php-pear → PHP);
  *  с поиском — все совпадения с названием семейства. Отметки — выбор для проверки версий и отчёта (сохраняется между разделами);
  *  число компьютеров открывает список в боковой панели. */
+const PRODUCT_COLUMNS: ColumnFilter[] = [
+  { key: "product_name", label: "Название программы" },
+  { key: "publisher_name", label: "Производитель" },
+  { key: "branch_name", label: "Ветка версии" },
+  { key: "versions_min", end: "versions_max", label: "Количество версий", type: "number" },
+  { key: "latest", label: "Новейшая версия" },
+  { key: "oldest", label: "Старейшая версия" },
+  { key: "computers_min", end: "computers_max", label: "Количество компьютеров", type: "number" },
+  { key: "vuln_state", label: "Известные уязвимости", options: [["known", "Есть"], ["none", "Нет"], ["pending", "Расчёт недоступен"], ["kev", "Есть в CISA KEV"]] },
+  { key: "vuln_min", end: "vuln_max", label: "Количество уязвимостей", type: "number" },
+];
+const PUBLISHER_COLUMNS: ColumnFilter[] = [
+  { key: "vendor_name", label: "Производитель" },
+  { key: "products_min", end: "products_max", label: "Количество продуктов", type: "number" },
+  { key: "top_product", label: "Название основного продукта" },
+  { key: "largest_min", end: "largest_max", label: "Компьютеров у основного продукта", type: "number" },
+];
+
 export function CatalogView({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
@@ -61,13 +80,15 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
   const urlQ = sp.get("q");   // переход из поиска в верхней панели на уже открытый каталог
   useEffect(() => { if (urlQ !== null) setQ(urlQ); }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
-  const grouped = !applied.trim() && !publisher;
-  const list = useInfinite<CatalogItem>(`catalog:${sid}`, [applied, publisher, platform, components, all, sort, desc, tick],
-    (offset, limit) => api.catalog.list({ q: applied, publisher, platform, components, all_hosts: all, sort, desc, offset, limit, roots: grouped }, sid) as unknown as Promise<Chunk<CatalogItem>>);
+  const columns = useColumnFilters("catalog", PRODUCT_COLUMNS);
+  const [catalogReport, setCatalogReport] = useState(false);
+  const grouped = !applied.trim() && !publisher && columns.key === "{}";
+  const filters = { ...columns.values, q: applied, publisher, platform, components, all_hosts: all, roots: grouped };
+  const list = useInfinite<CatalogItem>(`catalog:${sid}`, [applied, publisher, platform, components, all, sort, desc, tick, columns.key],
+    (offset, limit) => api.catalog.list({ ...filters, sort, desc, offset, limit }, sid) as unknown as Promise<Chunk<CatalogItem>>);
   const extra = list.extra as { state?: CatalogState; states?: (CatalogState & ScopedSource)[] } | null;
   const states = extra?.states ?? [];
   const state = extra?.state ?? (states.some((s) => s.built_at) ? { status: "ready" as const } : states[0]) ?? null;
-  const vcounts = useVdbCounts(list.items.map((p) => p.key), sid === ctx.current?.id && state?.status === "ready");
   // пока каталог строится — обновляем раз в 5 секунд
   const building = states.some((s) => s.status === "building" || s.status === "empty") || state?.status === "building" || state?.status === "empty";
   useEffect(() => { if (!building) return; const t = window.setInterval(() => setTick((x) => x + 1), 5000); return () => window.clearInterval(t); }, [building]);
@@ -99,16 +120,10 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
     try { const m = await loadMembers(itemKey(p)); sel.toggleFamily(pick(p), [pick(p), ...m.map(pick)]); } catch (e) { show((e as ApiError).message, "error"); }
   };
   const [auditReport, setAuditReport] = useState<Record<string, unknown> | null>(null); const [auditTitle, setAuditTitle] = useState(""); const [reportIds, setReportIds] = useState<string[]>([]);
-  const likeOf = (t: string) => { const v = t.trim(); return v.includes("*") ? v.replace(/\*/g, "%") : `%${v}%`; };
-  /** Отчёт по текущему представлению: выбранные программы или — если выбора нет — все, подходящие под поиск, производителя и платформу. */
   const report = () => {
+    if (!sel.items.length) { setCatalogReport(true); return; }
     setAuditTitle("");
     setReportIds(scopedIds);
-    if (!sel.items.length) {
-      setAuditReport({ items: [{ kind: "pattern" as const, name_like: applied.trim() ? likeOf(applied) : "%", publisher_like: publisher ? `%${list.items[0]?.publisher || publisher}%` : null, platform: platform || null, op: "any" as const, exclude: [], branches: [] }],
-        include_inactive: all, active_days: null, group_contains: null });
-      return;
-    }
     const items = sel.items.map((e) => ({ kind: "product" as const, product_key: e.key, product_keys: e.family?.map((m) => m.key) ?? [],
       product_name: e.family && e.family.length > 1 ? `${e.name} и компоненты` : e.name, op: "any" as const, exclude: [], branches: [] }));
     setAuditReport({ items, include_inactive: all, active_days: null, group_contains: null });
@@ -120,15 +135,16 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
         more={<>
           <label className="check"><input type="checkbox" className="switch" checked={components} onChange={(e) => setComponents(e.target.checked)} />Служебные компоненты</label>
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Учитывать давно не подключавшиеся компьютеры</label>
+          {columns.controls}
           {publisher && canEdit && list.items.length > 0 && <div className="wide"><button type="button" className="link-btn" onClick={() => list.items.forEach((p) => { if (!sel.has(p.key)) sel.toggle(pick(p)); })}>Выбрать все продукты производителя</button></div>}
         </>}
-        moreActive={[components ? "1" : "", all ? "1" : ""].filter(Boolean).length}
+        moreActive={columns.chips.length + Number(components) + Number(all)}
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(platform ? [{ id: "pl", label: `Платформа: ${platform === "linux" ? "Linux" : "Windows"}`, onRemove: () => setPlatform("") }] : []),
           ...(publisher ? [{ id: "pub", label: `Производитель: ${list.items[0]?.publisher || publisher}`, onRemove: () => setSp((p) => { p.delete("publisher"); p.delete("source"); return p; }) }] : []),
-          ...(srcName ? [{ id: "src", label: srcName, onRemove: () => setSp((p) => { p.delete("source"); return p; }) }] : []), ...(components ? [{ id: "cmp", label: "Со служебными компонентами", onRemove: () => setComponents(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные компьютеры", onRemove: () => setAll(false) }] : [])]}
-        onReset={() => { setQ(""); setPlatform(""); setComponents(false); setAll(false); setSp((p) => { p.delete("publisher"); p.delete("source"); return p; }); }}
+          ...(srcName ? [{ id: "src", label: srcName, onRemove: () => setSp((p) => { p.delete("source"); return p; }) }] : []), ...(components ? [{ id: "cmp", label: "Со служебными компонентами", onRemove: () => setComponents(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные компьютеры", onRemove: () => setAll(false) }] : []), ...columns.chips]}
+        onReset={() => { setQ(""); setPlatform(""); setComponents(false); setAll(false); setSp((p) => { p.delete("publisher"); p.delete("source"); p.delete("q"); columns.clear(p); return p; }); }}
         count={{ n: list.initial ? null : list.total, noun: sid === "all" ? ["позиция каталога", "позиции каталога", "позиций каталога"] : ["продукт", "продукта", "продуктов"] }} onRefresh={() => setTick((x) => x + 1)} refreshing={list.refreshing}
-        report={canEdit ? { onClick: report, title: sel.count ? "Отчёт по выбранным программам" : "Отчёт по всем программам текущего представления (поиск, производитель, платформа)" } : null} />
+        report={canEdit ? { disabled: list.refreshing || columns.editing || q !== applied, onClick: report, title: sel.count ? "Отчёт по выбранным программам" : "Отчёт по всем программам текущего представления (поиск, производитель, платформа)" } : null} />
       {states.length ? <div className="row muted small fbar-note">
         {states.map((s) => <span key={s.source_id}>{s.source} · <CatalogStateLine state={s} sourceId={s.source_id} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} /></span>)}
       </div> : <p className="muted small fbar-note"><CatalogStateLine state={state} sourceId={sid} canRebuild={canEdit} onRebuilt={() => setTick((x) => x + 1)} /></p>}
@@ -175,7 +191,8 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
                       <td className="num">{self ? "" : num(p.versions_count)}</td>
                       <td className="mono small hide-sm">{self ? "" : <><span className="nowrap">{p.latest_version}</span>{p.oldest_version && p.oldest_version !== p.latest_version ? <span className="sub muted nowrap">{p.oldest_version}</span> : null}</>}</td>
                       <td className="num">{self ? "" : <button type="button" className="count-btn" onClick={() => openHosts(p)} title="Показать компьютеры">{num(p.hosts)}</button>}{!self && all && p.hidden_hosts > 0 && <span className="sub">{num(p.hidden_hosts)} неакт.</span>}</td>
-                      <td className="hide-sm">{!self && <VdbCountBadge c={sid === ctx.current?.id ? vcounts[p.key] : undefined} productKey={p.key} />}</td>
+                      <td className="hide-sm">{!self && (p.vuln_counts?.total ? <VdbCountBadge c={p.vuln_counts} productKey={p.key} sourceId={p.source_id ?? sid} />
+                        : <span className="muted small" title={p.vuln_counts ? "Известных уязвимостей нет" : "Расчёт недоступен"}>{p.vuln_counts ? "0" : "—"}</span>)}</td>
                       <td className="actions">{canEdit && !self && <Link className="btn mini ghost row-act" to={`/reports?product=${encodeURIComponent(p.key)}&name=${encodeURIComponent(p.name)}${p.latest_version ? `&latest=${encodeURIComponent(p.latest_version)}` : ""}`} title={`Найти устаревшие версии: ${p.name}`} aria-label={`Найти устаревшие версии: ${p.name}`}><Icon name="target" size={15} /><span className="hide-xl-down">Проверить</span></Link>}</td>
                     </tr>);
                 }} />
@@ -190,6 +207,8 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
         report={canEdit ? { onClick: () => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setReportIds(hostsSource ? [hostsSource] : scopedIds); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: "any" as const, exclude: [], branches: [] }], include_inactive: all, active_days: null, group_contains: null }); } } : null}
         onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); x.delete("hosts_source"); return x; })} />}
       {sel.count > 0 && <SelectionDock sel={sel} canEdit={canEdit} onCheck={() => navigate("/reports?sel=1")} onReport={report} />}
+      {catalogReport && <QuickReportPanel kind="quick_catalog" title="Каталог программ" options={{ scope: false }} canReport={canEdit}
+        params={{ ...filters, view: "products", catalog_sort: sort, catalog_desc: desc }} sourceIds={scopedIds} activityDays={ctx.me.activity_days} onClose={() => setCatalogReport(false)} />}
       {auditReport && <QuickReportPanel kind="version_audit" title={(auditTitle || (sel.items.length ? `Установки: ${sel.items.map(selLabel).join(", ")}` : "Установки по текущим фильтрам")).slice(0, 120)} lede="Компьютеры, где установлены программы (любая версия)"
         params={auditReport} sourceIds={reportIds} options={{ scope: true }} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setAuditReport(null)} />}
       {toast}
@@ -215,15 +234,22 @@ export function SelectionDock({ sel, canEdit, onCheck, onReport }: { sel: Return
 export function PublishersView({ ctx }: { ctx: Ctx }) {
   const [, setSp] = useSearchParams();
   const scope = ctx.all ? "all" : ctx.current?.id;
+  const columns = useColumnFilters("catalog_publishers", PUBLISHER_COLUMNS);
+  const [report, setReport] = useState(false);
+  const canReport = ctx.me.user.role !== "viewer";
   const [q, setQ] = useKept("publishers.q", ""); const [applied, setApplied] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${scope}`, [applied],
-    (offset, limit) => api.catalog.publishers({ q: applied, offset, limit }, scope) as unknown as Promise<Chunk<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
+  const list = useInfinite<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${scope}`, [applied, columns.key],
+    (offset, limit) => api.catalog.publishers({ ...columns.values, q: applied, offset, limit }, scope) as unknown as Promise<Chunk<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
   const open = (key: string, sourceId?: string) => setSp((p) => { p.set("tab", "catalog"); p.set("publisher", key); if (sourceId) p.set("source", sourceId); return p; });
   return (
     <>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Производитель или его программа", label: "Поиск производителя" }} chips={q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []} onReset={() => setQ("")}
-        count={{ n: list.initial ? null : list.total, noun: scope === "all" ? ["позиция", "позиции", "позиций"] : ["производитель", "производителя", "производителей"] }} />
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Производитель или его программа", label: "Поиск производителя" }}
+        more={columns.controls} moreActive={columns.chips.length}
+        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...columns.chips]}
+        onReset={() => { setQ(""); setSp((p) => { columns.clear(p); return p; }); }} onRefresh={() => list.reload()} refreshing={list.refreshing}
+        count={{ n: list.initial ? null : list.total, noun: scope === "all" ? ["позиция", "позиции", "позиций"] : ["производитель", "производителя", "производителей"] }}
+        report={canReport ? { disabled: list.refreshing || columns.editing || q !== applied, onClick: () => setReport(true) } : null} />
       <p className="muted small fbar-note">Производители объединяются без учёта формы собственности: «Google LLC» и «Google Inc.» — один производитель. Показаны компьютеры, активные за {ctx.me.activity_days} сут.</p>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -241,6 +267,9 @@ export function PublishersView({ ctx }: { ctx: Ctx }) {
           </table>)}
       </div>
       <ListFoot list={list} />
+      {report && <QuickReportPanel kind="quick_catalog" title="Производители программ" options={{ scope: false }}
+        params={{ ...columns.values, view: "publishers", q: applied }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : scope ? [scope] : []}
+        activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(false)} />}
     </>
   );
 }

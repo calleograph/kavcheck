@@ -7,17 +7,18 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, is_all, require_analyst, require_user, source_scope
 from ..bi.read import attach_owners
+from ..eol import catalog as E
 from ..eol import compute as C
 from ..eol import read as R
 from ..eol.classify import STATUS_RU, classify
-from ..models import CatalogProduct, EolFinding, EolHost, EolHostStat, EolMapping, EolProduct, EolRelease, EolState, KscSource, VdbSource
-from ..search import any_of
+from ..models import EolFinding, EolHost, EolHostStat, EolMapping, EolProduct, EolRelease, EolState, KscSource, VdbSource
 from ..services.audit import write_audit
+from .schemas import EolFindingColumns
 
 router = APIRouter(prefix="/eol", tags=["eol"])
 
@@ -132,37 +133,12 @@ async def _distinct_hosts(db: AsyncSession, sids: list[uuid.UUID]) -> dict:
 # ------------------------------------------------------------------------------------------------ все продукты
 @router.get("/products")
 async def products(q: str = Query("", max_length=200), category: str = Query("", max_length=40), vendor: str = Query("", max_length=80), state: str = Query("", pattern=r"^(supported|eol|installed)?$"),
-                   sort: str = Query("name", pattern=r"^(name|category|releases|installed)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                   su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
-    """Все продукты базы endoflife.date: название, категория, число веток, сколько из них поддерживается, есть ли в инфраструктуре."""
-    sids = [s.id for s in srcs]
-    P = EolProduct
-    today = date.today()
-    cond = []
-    if q:
-        cond.append(any_of(q, P.search, P.label, P.name))
-    if category:
-        cond.append(P.category == category)
-    if vendor:
-        v = vendor.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")             # «palo_alto_networks» — как есть, без подстановочных символов
-        cond.append(P.search.like(f"%:{v}:%", escape="\\"))                       # производитель — из идентификаторов CPE «cpe:2.3:a:<производитель>:…»
-    inst = (select(EolFinding.eol_product.label("p"), func.count().label("cnt"), func.coalesce(func.sum(EolFinding.hosts_active), 0).label("hosts")).where(EolFinding.source_id.in_(sids), EolFinding.eol_product != "",
-            EolFinding.status.in_(R.PROBLEM_STATUSES)).group_by(EolFinding.eol_product).subquery())
-    sup = (select(EolRelease.product.label("p"), func.count().label("n"), func.sum(case((func.coalesce(EolRelease.eol_from, date(9999, 1, 1)) > today, 1), else_=0)).label("supported")).group_by(EolRelease.product).subquery())
-    j = P.__table__.outerjoin(inst, inst.c.p == P.name).outerjoin(sup, sup.c.p == P.name)
-    if state == "installed":
-        cond.append(inst.c.cnt > 0)
-    elif state == "supported":
-        cond.append(sup.c.supported > 0)
-    elif state == "eol":
-        cond.append(func.coalesce(sup.c.supported, 0) == 0)
-    order = {"name": func.lower(P.label), "category": P.category, "releases": P.releases_n, "installed": func.coalesce(inst.c.hosts, 0)}[sort]
-    total = int((await db.execute(select(func.count()).select_from(j).where(*cond))).scalar_one())
-    rows = (await db.execute(select(P, inst.c.cnt, inst.c.hosts, sup.c.supported).select_from(j).where(*cond).order_by(order.desc() if desc else order.asc(), P.name).offset(offset).limit(limit))).all()
-    cats = [c for (c,) in (await db.execute(select(P.category).distinct().order_by(P.category))).all() if c]
-    return {"total": total, "categories": cats, "items": [
-        {"name": p.name, "label": p.label or p.name, "category": p.category, "tags": p.tags, "releases": p.releases_n, "supported": int(sp or 0), "link": (p.links or {}).get("html", ""),
-         "installed_items": int(it or 0), "installed_hosts": int(h or 0), "updated_at": p.updated_at} for p, it, h, sp in rows]}
+                   sort: str = Query("name", pattern=r"^(name|category|releases|supported|installed)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                   cols: E.ProductFilters = Depends(), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope),
+                   db: AsyncSession = Depends(get_db)):
+    """Справочник продуктов, веток и подготовленного EOL-среза."""
+    return await E.products(db, [s.id for s in srcs], q=q, category=category, vendor=vendor, state=state,
+                            sort=sort, desc=desc, offset=offset, limit=limit, cols=cols)
 
 
 @router.get("/products/{name}")
@@ -193,11 +169,15 @@ async def product(name: str, su: SessionUser = Depends(require_user), srcs: list
 async def infra(q: str = Query("", max_length=200), kind: str = Query("", pattern=r"^(app|os)?$"), product: str = Query("", max_length=120), publisher: str = Query("", max_length=200),
                 severity: str = Query("", pattern=r"^(critical|high|warning)?$"), status: str = Query("", pattern=r"^(eol|extended|upcoming|unknown|undetermined)?$"), zone: str = Query("", max_length=40),
                 source_id: str = Query("", max_length=40), all_hosts: bool = False, sort: str = Query("hosts", pattern=r"^(hosts|severity|eol_from|title|release)$"), desc: bool = True,
-                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope),
+                db: AsyncSession = Depends(get_db), columns: EolFindingColumns = Depends()):
     """Программы и ОС инфраструктуры с закончившейся или приближающейся датой окончания поддержки (по каждому источнику отдельно; в режиме «Все источники» у каждой записи указан источник)."""
     sids = _opt_source(srcs, source_id)
-    out = await R.list_findings(db, sids, _names(srcs), q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status, zone=zone, all_hosts=all_hosts, sort=sort, desc=desc,
-                                offset=offset, limit=limit)
+    try:
+        out = await R.list_findings(db, sids, _names(srcs), q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status, zone=zone, all_hosts=all_hosts, sort=sort, desc=desc,
+                                    offset=offset, limit=limit, columns=columns.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     states = (await db.execute(select(func.min(EolState.computed_at)).where(EolState.source_id.in_(sids)))).scalar_one()
     out["computed_at"] = states
     pubs = (await db.execute(select(EolFinding.publisher).where(EolFinding.source_id.in_(sids), EolFinding.publisher != "").distinct().order_by(EolFinding.publisher).limit(300))).scalars().all()
@@ -232,15 +212,9 @@ class MappingIn(BaseModel):
 
 
 @router.get("/mappings")
-async def mappings(su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(select(EolMapping).order_by(EolMapping.created_at.desc()))).scalars().all()
-    names = {}
-    if rows:
-        cp = (await db.execute(select(CatalogProduct.key, func.max(CatalogProduct.name)).where(CatalogProduct.key.in_([m.catalog_key for m in rows])).group_by(CatalogProduct.key))).all()
-        names = dict(cp)
-    labels = await R.labels_for(db, {m.eol_product for m in rows if m.eol_product})
-    return {"items": [{"id": str(m.id), "catalog_key": m.catalog_key, "catalog_name": names.get(m.catalog_key, m.catalog_key), "eol_product": m.eol_product, "eol_label": labels.get(m.eol_product or "", ""),
-                       "action": m.action, "note": m.note, "created_by": m.created_by, "created_at": m.created_at} for m in rows]}
+async def mappings(offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1, le=200),
+                   cols: E.MappingFilters = Depends(), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    return await E.mappings(db, cols=cols, offset=offset, limit=limit)
 
 
 @router.post("/mappings", status_code=201)
@@ -273,36 +247,16 @@ async def del_mapping(mid: str, su: SessionUser = Depends(require_analyst), db: 
 
 
 @router.get("/unmatched")
-async def unmatched(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=300), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope),
-                    db: AsyncSession = Depends(get_db)):
-    """Программы каталога, для которых в базе EOL нет соответствия, а также спорные (подходит несколько продуктов) — для ручного сопоставления. Самые распространённые первыми."""
-    sids = [s.id for s in srcs]
-    ambiguous = (await db.execute(select(EolFinding).where(EolFinding.source_id.in_(sids), EolFinding.kind == "app", EolFinding.status == "unknown").order_by(EolFinding.hosts_active.desc()).limit(limit))).scalars().all()
-    maps = {m.catalog_key: m for m in (await db.execute(select(EolMapping))).scalars()}
-    idx = await C.load_index(db)
-    out, seen = [], set()
-    for src in srcs:
-        prods = await C.light_catalog(db, src.id)
-        from ..vdb import match as M  # noqa: PLC0415
-
-        cand = C.candidates(idx, M.Matcher(prods, []), maps)
-        for p in sorted(prods, key=lambda p: -p.hosts_active):
-            if p.key in cand or p.key in maps or p.key in seen or p.hosts_active <= 0 or p.component:
-                continue
-            if q and not any_of_text(q, p.name, p.publisher):
-                continue
-            seen.add(p.key)
-            out.append({"catalog_key": p.key, "name": p.name, "publisher": p.publisher, "hosts": p.hosts_active, "source": src.name})
-            if len(out) >= limit:
-                break
-    return {"items": out, "ambiguous": [{"catalog_key": f.subject, "name": f.title, "publisher": f.publisher, "hosts": f.hosts_active, "reason": f.condition, "source": _names(srcs).get(f.source_id, "")} for f in ambiguous]}
-
-
-def any_of_text(q: str, *values: str) -> bool:
-    from ..search import any_field  # noqa: PLC0415
-
-    m = any_field(q)
-    return True if m is None else bool(m(*values))
+async def unmatched(q: str = Query("", max_length=200), view: str = Query("both", pattern=r"^(both|unmatched|ambiguous)$"),
+                    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=300), cols: E.MatchFilters = Depends(),
+                    su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+    """Программы без соответствия и спорные кандидаты EOL."""
+    if view == "ambiguous":
+        return await E.candidates(db, srcs, q=q, cols=cols, ambiguous=True, offset=offset, limit=limit)
+    out = await E.candidates(db, srcs, q=q, cols=cols, offset=offset, limit=limit)
+    if view == "both":
+        out["ambiguous"] = (await E.candidates(db, srcs, q=q, cols=cols, ambiguous=True, offset=offset, limit=limit))["items"]
+    return out
 
 
 @router.post("/recalc", status_code=202)

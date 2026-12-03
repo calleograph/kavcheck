@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from pathlib import Path
@@ -18,6 +18,7 @@ from ..search import matcher
 from ..zones.match import ZoneIndex, annotate, ip_int, normalize_rule, parse_net
 from ..zones.service import load_defs
 from .model import FIELD_RU
+from ..sql_filters import utc_date_range
 
 FRESH = timedelta(days=7)
 GEOLITE_MAX_AGE = timedelta(days=30)
@@ -425,6 +426,7 @@ def geo_where(filters, now: datetime) -> list:
         out.append(r["site_id"].as_integer() == filters.site_id)
     if filters.observation_source:
         out.append(InvGeo.source_id == filters.observation_source)
+    out += utc_date_range(InvGeo.observed_at, filters.observed_from, filters.observed_to)
     if filters.freshness == "fresh":
         out.append(InvGeo.observed_at >= now - FRESH)
     elif filters.freshness == "stale":
@@ -446,6 +448,8 @@ class GeoFilters(BaseModel):
     reason: str = Field(default="", max_length=24)
     site_id: int | None = Field(default=None, gt=0)
     observation_source: UUID | None = None
+    observed_from: date | None = None
+    observed_to: date | None = None
     freshness: Literal["", "fresh", "stale", "unknown"] = ""
     fill_available: bool = False
 

@@ -16,7 +16,7 @@ from ..models import (EmployeeProtectionDevice as D, EmployeeProtectionPerson as
 from ..search import any_of, column_like
 from ..services.settings import InventorySettings
 from ..employee_protection import read, service
-from ..employee_protection.filters import Filters
+from ..employee_protection.filters import DiagnosticColumns, Filters
 from ..inventory.core import access_for
 from ..services.audit import write_audit
 
@@ -66,11 +66,17 @@ async def devices(filters: Annotated[PageFilters, Query()], db: AsyncSession = D
     return await read.page(db, filters, "devices", filters.offset, filters.limit)
 
 
+class DiagnosticQuery(DiagnosticColumns):
+    source_id: UUID | None = None
+    q: str = Field(default="", max_length=200)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
 @router.get("/diagnostics", dependencies=[Depends(require_allowed)])
-async def diagnostics(source_id: UUID | None = None, q: Annotated[str, Query(max_length=200)] = "",
-                      offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=500)] = 100,
-                      db: AsyncSession = Depends(get_db)):
-    return await read.diagnostics(db, source_id=str(source_id) if source_id else "", q=q, offset=offset, limit=limit)
+async def diagnostics(filters: Annotated[DiagnosticQuery, Query()], db: AsyncSession = Depends(get_db)):
+    return await read.diagnostics(db, source_id=str(filters.source_id) if filters.source_id else "", q=filters.q,
+                                  offset=filters.offset, limit=filters.limit, columns=filters.model_dump())
 
 
 @router.get("/workplaces", dependencies=[Depends(require_allowed)])
@@ -81,8 +87,7 @@ async def workplaces(filters: Annotated[PageFilters, Query()], db: AsyncSession 
     items, total = [], 0
     if generation:
         selection = read.Selection(generation, filters, workplaces=True)
-        items = await read.workplace_rows(db, selection, filters.offset, filters.limit)
-        total = await read.workplace_count(db, selection)
+        total, items = await read.workplace_page(db, selection, filters.offset, filters.limit, filters.proposal_text)
     pending = await service.request_at(db) > current.get("request", "")
     return {**meta, "generation": generation, "items": items, "total": total, "pending": pending, "can_edit": su.is_admin,
             "apply_blocked": pending or not _proposals_current(current), "snapshot_error": current.get("error")}

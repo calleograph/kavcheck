@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type DeviceCard, type EolFinding, type Host, type HostVulnsAll } from "../api";
 import { HostVulnsTable } from "../components/HostVulnsTable";
@@ -7,7 +7,7 @@ import { NoSource, type Ctx } from "../App";
 import { ActivityBadge, Fetched, OnlineBadge } from "../components/Common";
 import { ListFoot, VirtualRows, staticList, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { Icon } from "../components/Icons";
-import { FilterBar, ReportButton } from "../components/FilterBar";
+import { FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { OwnerBlock, OwnerSub } from "../components/OwnerBlock";
 import { InvHostBlock, useInvHost } from "../components/InvHostBlock";
 import HostOwnerActions from "../components/HostOwnerActions";
@@ -18,12 +18,15 @@ import { maskMatcher } from "../mask";
 import { Empty, HiddenNote, PageHead, Segmented, SkelRows, SortTh, Tabs, MaskHint, BackLink } from "../components/ui";
 import { EventList, type EvFilter } from "./EventsPage";
 import { ProblemBadges } from "./ProtectionPage";
-import { fmt, fmtDate, num } from "../util";
+import { fmt, fmtDate, isCalendarDate, num } from "../util";
 import { HostZones, ZoneSelect } from "../components/ZoneBits";
 import { EolTable } from "../components/EolBits";
 
 const DAYS = [1, 3, 7, 14, 30];
 type Activity = "all" | "active" | "inactive";
+const HOST_COLUMNS = { ip: "", connected_from: "", connected_to: "", online_state: "" };
+const HOST_COLUMN_LABELS = { ip: "IP-адрес", connected_from: "Подключение с", connected_to: "Подключение по", online_state: "Онлайн" };
+const ONLINE_LABEL: Record<string, string> = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" };
 
 export default function HostsPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
@@ -33,8 +36,16 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
   const [customDays, setCustomDays] = useKept("hosts.customDays", "");
   const [sort, setSort] = useKept("hosts.sort", "name"); const [desc, setDesc] = useKept("hosts.desc", false);
   const [zone, setZone] = useKept("hosts.zone", sp.get("zone") ?? "");
-  const [applied, setApplied] = useState({ q, group, os });
-  useEffect(() => { const t = window.setTimeout(() => setApplied({ q, group, os }), 350); return () => window.clearTimeout(t); }, [q, group, os]);
+  const [columns, setColumns] = useKept("hosts.columns", HOST_COLUMNS);
+  const setColumn = (key: keyof typeof HOST_COLUMNS, value: string) => setColumns({ ...columns, [key]: value });
+  const draft = useMemo(() => ({ q, group, os, ...columns,
+    connected_from: isCalendarDate(columns.connected_from) ? columns.connected_from : "",
+    connected_to: isCalendarDate(columns.connected_to) ? columns.connected_to : "" }), [q, group, os, columns]);
+  const [applied, setApplied] = useState(draft);
+  useEffect(() => { const t = window.setTimeout(() => setApplied(draft), 350); return () => window.clearTimeout(t); }, [draft]);
+  const columnChips = (Object.keys(HOST_COLUMNS) as (keyof typeof HOST_COLUMNS)[]).filter((key) => columns[key]).map((key) => ({
+    id: key, label: `${HOST_COLUMN_LABELS[key]}: ${key === "online_state" ? ONLINE_LABEL[columns[key]] : columns[key]}`, onRemove: () => setColumn(key, ""),
+  }));
   const threshold = days === "custom" ? (Number(customDays) || undefined) : days ? Number(days) : undefined;
   const scope = ctx.all ? "all" : ctx.current?.id;
   const list = useInfinite<Host>(`hosts:${scope}`, [applied, activity, threshold, sort, desc, zone],
@@ -42,11 +53,13 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
   const extra = list.extra as { hidden?: number; activity_days?: number; fetched_at?: string; not_ready?: string[]; stale_sources?: string[] } | null;
   const sel = useRowSel<string>(); const [report, setReport] = useState(false);
   const keyOf = (h: Host) => `${h.source_id ?? ctx.current?.id}:${h.host_id}`;
-  useEffect(() => { sel.clear(); setReport(false); }, [scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { sel.clear(); setReport(false); }, [scope, draft, activity, threshold, zone]); // eslint-disable-line react-hooks/exhaustive-deps
   const refs = sel.ids.map((key) => { const [source_id, hostId] = key.split(":"); return { source_id, host_id: Number(hostId) }; });
   const reportFilters = { q: applied.q || undefined, group_contains: applied.group || undefined, os_contains: applied.os || undefined, zone: zone || undefined, include_inactive: activity === "all" || undefined,
-    inactive_only: activity === "inactive" || undefined, active_days: threshold };
+    inactive_only: activity === "inactive" || undefined, active_days: threshold, ip: applied.ip || undefined,
+    connected_from: applied.connected_from || undefined, connected_to: applied.connected_to || undefined, online_state: applied.online_state || undefined };
   const canReport = ctx.me.user.role !== "viewer";
+  const ready = draft === applied && !list.initial && !list.refreshing && !list.error;
   useEffect(() => { setSp((p) => { if (activity === "active") p.delete("activity"); else p.set("activity", activity); return p; }, { replace: true }); }, [activity, setSp]);
   // переход из поиска в верхней панели на уже открытую страницу: запрос и активность берутся из адреса
   const urlQ = sp.get("q"), urlActivity = sp.get("activity") as Activity | null;
@@ -68,6 +81,12 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
           <ZoneSelect value={zone} onChange={setZone} />
         </>}
         more={<>
+          <label className="field">IP-адрес<input value={columns.ip} maxLength={200} onChange={(e) => setColumn("ip", e.target.value)} placeholder="192.0.2.0/24" /></label>
+          <FilterRange label="Подключение к KSC (UTC)" type="date" from={columns.connected_from} to={columns.connected_to}
+            onFrom={(v) => setColumn("connected_from", v)} onTo={(v) => setColumn("connected_to", v)} />
+          <label className="field">Онлайн<select value={columns.online_state} onChange={(e) => setColumn("online_state", e.target.value)}>
+            <option value="">Любое состояние</option>{Object.entries(ONLINE_LABEL).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select></label>
           <label className="field">Группа администрирования<input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Например, *Серверы*" /></label>
           <label className="field">Операционная система<input value={os} onChange={(e) => setOs(e.target.value)} placeholder="Например, *Windows 11*" /></label>
           <label className="field">Порог активности
@@ -76,23 +95,23 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
             </select></label>
           {days === "custom" && <label className="field">Своё значение, суток<input type="number" min={1} max={3650} value={customDays} onChange={(e) => setCustomDays(e.target.value)} placeholder="суток" autoFocus /></label>}
         </>}
-        moreActive={[group, os, days].filter(Boolean).length}
-        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(activity !== "active" ? [{ id: "act", label: `Связь: ${activity === "all" ? "все" : "без связи"}`, onRemove: () => setActivity("active") }] : []),
+        moreActive={[group, os, days].filter(Boolean).length + columnChips.length}
+        chips={[...columnChips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(activity !== "active" ? [{ id: "act", label: `Связь: ${activity === "all" ? "все" : "без связи"}`, onRemove: () => setActivity("active") }] : []),
           ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : []),
           ...(os ? [{ id: "os", label: `ОС: ${os}`, onRemove: () => setOs("") }] : []), ...(days ? [{ id: "days", label: `Порог: ${days === "custom" ? customDays || "?" : days} сут`, onRemove: () => setDays("") }] : [])]}
-        onReset={() => { setQ(""); setActivity("active"); setZone(""); setGroup(""); setOs(""); setDays(""); }}
+        onReset={() => { setQ(""); setActivity("active"); setZone(""); setGroup(""); setOs(""); setDays(""); setColumns(HOST_COLUMNS); }}
         count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={canReport ? { onClick: () => setReport(true), title: sel.count ? `Отчёт по отмеченным компьютерам (${sel.count})` : "Отчёт по всем компьютерам, подходящим под текущие фильтры" } : null} />
+        report={canReport ? { onClick: () => setReport(true), disabled: !ready, title: sel.count ? `Отчёт по отмеченным компьютерам (${sel.count})` : "Отчёт по всем компьютерам, подходящим под текущие фильтры" } : null} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
-            <thead><tr><CheckAll all={sel.allOf(list.items.map(keyOf))} some={sel.someOf(list.items.map(keyOf))} onToggle={() => sel.toggleMany(list.items.map(keyOf))} />
+            <thead><tr><CheckAll all={sel.allOf(list.items.map(keyOf))} some={sel.someOf(list.items.map(keyOf))} disabled={!ready} onToggle={() => sel.toggleMany(list.items.map(keyOf))} />
               <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP-адрес" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="group" label="Группа" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th>Связь</th><th>Онлайн</th></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={46} row={(h) => (
-                <tr className={sel.has(keyOf(h)) ? "sel" : ""}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(keyOf(h))} onChange={() => sel.toggle(keyOf(h))} /></td><td><Link to={`/hosts/${h.host_id}${ctx.all && h.source_id ? `?source_id=${h.source_id}` : ""}`}>{h.name}</Link>{ctx.all && <span className="sub">{h.source}</span>}{h.fqdn && h.fqdn !== h.name && <span className="sub">{h.fqdn}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /><UserSub u={h.user} /></td><td className="mono nowrap hide-sm">{h.ip || "—"}</td><td className="hide-sm">{h.os}{h.os_version && <span className="sub">{h.os_version}</span>}</td><td className="small hide-sm">{h.group}</td>
+                <tr className={sel.has(keyOf(h)) ? "sel" : ""}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(keyOf(h))} disabled={!ready} onChange={() => sel.toggle(keyOf(h))} /></td><td><Link to={`/hosts/${h.host_id}${ctx.all && h.source_id ? `?source_id=${h.source_id}` : ""}`}>{h.name}</Link>{ctx.all && <span className="sub">{h.source}</span>}{h.fqdn && h.fqdn !== h.name && <span className="sub">{h.fqdn}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /><UserSub u={h.user} /></td><td className="mono nowrap hide-sm">{h.ip || "—"}</td><td className="hide-sm">{h.os}{h.os_version && <span className="sub">{h.os_version}</span>}</td><td className="small hide-sm">{h.group}</td>
                   <td className="nowrap hide-sm">{fmt(h.last_connected)}</td><td><ActivityBadge days={h.days_since_connection} activityDays={eff} /></td><td><OnlineBadge online={h.online} seen={h.last_visible} /></td></tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={8}><Empty icon="monitor" title="Компьютеров не найдено">Измените поиск или фильтр связи с KSC.</Empty></td></tr>}
             </tbody>
@@ -100,7 +119,7 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
       </div>
       <ListFoot list={list} />
       {extra && (activity === "active" || activity === "all") && <HiddenNote hidden={extra.hidden ?? 0} days={eff} all={activity === "all"} onToggle={() => setActivity(activity === "all" ? "active" : "all")} />}
-      <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport(true)} />
+      <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} disabled={!ready} onClear={sel.clear} onReport={() => setReport(true)} />
       {report && <QuickReportPanel kind="quick_hosts" title={sel.count ? `Отчёт по компьютерам (${sel.count})` : "Отчёт по компьютерам"}
         options={{ sections: !ctx.all, scope: false }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
         params={ctx.all ? { prepared: true, ...(sel.count ? { host_refs: refs, include_inactive: true } : reportFilters) } : sel.count ? { host_ids: refs.map((r) => r.host_id) } : reportFilters}

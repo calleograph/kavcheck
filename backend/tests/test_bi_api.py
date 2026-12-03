@@ -120,6 +120,30 @@ async def test_match_decisions_are_audited(client, app, tmp_path):
         assert acts == ["bi.match.confirm", "bi.match.reset"]
 
 
+async def test_bi_column_filters_match_api_and_report(client, app, tmp_path):
+    sid, _ = await setup(client, app, tmp_path)
+    await ksc(app, "KSC A", [(1, "WS-001", "Windows 10", True, True, ""), (4, "MAC-007", "", False, False, "")])
+    await M.run(app.state.session_maker, uuid.UUID(sid))
+    for endpoint, view, filters, key, expected in (
+        ("people", "people", {"current_device": "WS-001", "person_name": "i.ivanov@example.local"}, "name", "Иванов Иван Иванович"),
+        ("devices", "owners", {"device_name": "WS-001", "owner_name": "i.ivanov@example.local", "os_name": "Windows"}, "id", None),
+        ("matches", "matches", {"level": "exact", "bi_device": "MAC-007", "ksc_name": "KSC A", "match_name": "exact"}, "device", "MAC-007"),
+    ):
+        result = await client.get(f"/api/v1/bi/{endpoint}", params={**filters, "limit": 1})
+        assert result.status_code == 200 and result.json()["total"] == 1, (endpoint, result.text)
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_bi", "params": {"view": view, **filters}})
+        assert report.status_code == 200 and report.json()["total"] == 1, (endpoint, report.text)
+        if expected is not None:
+            assert result.json()["items"][0][key] == report.json()["items"][0][key] == expected
+        else:
+            assert result.json()["items"][0]["name"] == report.json()["items"][0]["host"] == "WS-001"
+
+    results = (await client.get("/api/v1/bi/matches", params={"level": "exact", "bi_device": "MAC-007"})).json()["items"]
+    basis = results[0]["signals"][0].split(" ", 1)[-1]
+    query = await client.get("/api/v1/bi/matches", params={"level": "exact", "bi_device": "MAC-007", "match_basis": basis})
+    assert query.status_code == 200 and query.json()["total"] == 1, query.text
+
+
 async def test_reports_all_views(client, app, tmp_path):
     sid, _ = await setup(client, app, tmp_path)
     k = await ksc(app, "KSC A", [(1, "WS-001", "Windows 10", True, True, ""), (9, "orphan", "Windows 10", False, False, "")], users=[(1, "i.ivanov")])

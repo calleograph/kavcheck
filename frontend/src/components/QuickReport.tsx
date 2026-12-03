@@ -27,12 +27,12 @@ export function useRowSel<K extends string | number>() {
 }
 
 /** Панель над выбранными строками: количество, «Сформировать отчёт», снять выбор. */
-export function ReportDock({ label, count, noun, canReport, onReport, onClear }: { label: string; count: number; noun: [string, string, string]; canReport: boolean; onReport: () => void; onClear: () => void }) {
+export function ReportDock({ label, count, noun, canReport, onReport, onClear, disabled }: { label: string; count: number; noun: [string, string, string]; canReport: boolean; onReport: () => void; onClear: () => void; disabled?: boolean }) {
   if (!count) return null;
   return (
     <Dock label={label}>
       <span><b>{num(count)}</b> <span className="muted">{plural(count, ...noun)}</span></span>
-      <button className="btn mini primary" onClick={onReport}><Icon name="file" size={15} />Сформировать отчёт</button>
+      <button className="btn mini primary" onClick={onReport} disabled={disabled}><Icon name="file" size={15} />Сформировать отчёт</button>
       <button className="btn mini icon" onClick={onClear} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
       {!canReport && <span className="muted small">Просмотр доступен, выгрузка — аналитику и администратору</span>}
     </Dock>
@@ -57,7 +57,7 @@ function cell(c: QuickCol, v: string | number | null | undefined) {
 export type QuickScopeOpts = { bi?: boolean; hunt?: boolean; levels?: boolean; period?: boolean; severity?: boolean; patchable?: boolean; scope?: boolean; sections?: boolean; ext?: boolean; zone?: boolean; zoneFilter?: boolean; eol?: boolean; hier?: boolean; ad?: boolean; hierDepts?: string[]; aside?: ReactNode };
 const EXT_STATUSES: [string, string][] = [["confirmed", "Подтверждено источником"], ["potential", "Потенциально затронуто"], ["clarify", "Требуется уточнение"], ["insufficient", "Данных недостаточно"], ["fixed", "Исправлено (показать отдельно)"]];
 const EOL_STATUSES: [string, string][] = [["eol", "Стандартная поддержка закончилась (EOL)"], ["extended", "Только расширенная (платная) поддержка"], ["upcoming", "Окончание поддержки приближается"], ["undetermined", "ОС: не удалось определить EOL (причина указана)"]];
-export const BI_VIEWS: [string, string][] = [["owners", "Устройства и владельцы"], ["history", "История принадлежности устройств"], ["unknown", "Неопределённые владельцы"], ["discrepancies", "Расхождения BI и KSC"], ["problems", "Проблемы защиты и контактные лица"]];
+export const BI_VIEWS: [string, string][] = [["owners", "Устройства и владельцы"], ["people", "Сотрудники BI"], ["matches", "Сопоставления BI и KSC"], ["history", "История принадлежности устройств"], ["unknown", "Неопределённые владельцы"], ["discrepancies", "Расхождения BI и KSC"], ["problems", "Проблемы защиты и контактные лица"]];
 const SECTIONS: [string, string][] = [["protection", "Состояние защиты"], ["software", "Установленное ПО"], ["vulns", "Уязвимости"], ["eol", "EOL"], ["events", "События безопасности (30 суток)"], ["hardware", "Аппаратная часть"]];
 const FORMATS: [string, string][] = [["xlsx", "Excel (XLSX)"], ["csv", "CSV"], ["pdf", "PDF"], ["html", "HTML для руководства"]];
 const PREVIEW_SHOWN = 60;
@@ -110,19 +110,30 @@ export const HIER_VIEWS: [string, [string, string][]][] = [
 const HIER_FILTERS: [string, string][] = [["branch", "Только выбранный руководитель"], ["q", "Только найденные по поиску"]];
 const BUILDABLE = ["quick_vulns", "quick_hosts", "quick_protection", "quick_events", "quick_extvulns", "quick_eol", "quick_devices", "quick_overview", "quick_hunt", "quick_bi", "quick_hier", "quick_ad"];
 // выбор строк и фильтры страницы в шаблон не попадают: они берутся с той страницы, откуда открыт конструктор
-const CONTEXT_KEYS = ["host_ids", "descr_ids", "cves", "vp_ids", "product_names", "vuln_keys", "product_keys", "event_ids", "host_id", "finding", "q", "host_q", "zone", "group_contains", "threat", "product", "build", "problem", "dept", "branch"];
+const TEMPLATE_KEYS = new Set(["detail", "columns", "sort", "desc", "group_by", "statuses", "kinds", "severity", "sections", "levels", "devices",
+  "categories", "level", "show_excluded", "active_days", "include_inactive", "online_only", "days", "bases_days", "scan_days", "patchable", "ext"]);
+const PRESENTATION_KEYS = new Set(["detail", "columns", "sort", "desc", "group_by"]);
 
 /** Конструктор отчёта: подробность (краткий — показатели и сводные таблицы, подробный — все записи, полные перечни CVE, устройств и пользователей), столбцы основной таблицы и шаблоны. */
-function Builder({ kind, params, columnsAll, onChange, canSave }: { kind: string; params: Record<string, unknown>; columnsAll: { key: string; title: string }[]; onChange: (patch: Record<string, unknown>) => void; canSave: boolean }) {
+function Builder({ kind, base, params, columnsAll, onChange, canSave }: { kind: string; base: Record<string, unknown>; params: Record<string, unknown>; columnsAll: { key: string; title: string }[]; onChange: (patch: Record<string, unknown>) => void; canSave: boolean }) {
   const detail = (params.detail as string) ?? "full";
   const picked = (params.columns as string[] | undefined) ?? [];
   const [tpls, setTpls] = useState<Template[]>([]); const [name, setName] = useState(""); const [saving, setSaving] = useState(false); const [note, setNote] = useState("");
   const load = useCallback(() => { api.reports.templates().then((r) => setTpls(r.items.filter((t) => t.kind === kind))).catch(() => setTpls([])); }, [kind]);
   useEffect(load, [load]);
-  const apply = (id: string) => { const t = tpls.find((x) => x.id === id); if (t) { const keep = Object.fromEntries(Object.entries(t.params as Record<string, unknown>).filter(([k]) => !CONTEXT_KEYS.includes(k))); onChange({ detail: "full", columns: [], sort: "", desc: false, group: "", ...keep }); setNote(`Применён шаблон «${t.name}»`); } };
+  const templateKey = (k: string) => TEMPLATE_KEYS.has(k) && (PRESENTATION_KEYS.has(k) || base[k] == null);
+  const legacyGroup = (p: Record<string, unknown>) => kind === "quick_ad" || kind === "quick_events" ? "" : p.group ?? "";
+  const apply = (id: string) => {
+    const t = tpls.find((x) => x.id === id);
+    if (!t) return;
+    const settings = t.params as Record<string, unknown>;
+    const keep = Object.fromEntries(Object.entries(settings).filter(([k]) => templateKey(k)));
+    onChange({ detail: "full", columns: [], sort: "", desc: false, group_by: legacyGroup(settings), ...keep });
+    setNote(`Применён шаблон «${t.name}»`);
+  };
   const save = async () => {
     setSaving(true); setNote("");
-    try { const settings = Object.fromEntries(Object.entries(params).filter(([k]) => !CONTEXT_KEYS.includes(k))); await api.reports.saveTemplate(name.trim(), kind as QuickKind, settings); setName(""); setNote("Шаблон сохранён: он хранит настройки отчёта, а фильтры берутся со страницы."); load(); }
+    try { const settings = Object.fromEntries(Object.entries(params).filter(([k]) => templateKey(k))); await api.reports.saveTemplate(name.trim(), kind as QuickKind, settings); setName(""); setNote("Шаблон сохранён: он хранит настройки отчёта, а фильтры берутся со страницы."); load(); }
     catch (e) { setNote((e as ApiError).message); } finally { setSaving(false); }
   };
   const toggle = (k: string) => { const cur = picked.length ? picked : columnsAll.map((c) => c.key); onChange({ columns: cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k] }); };
@@ -144,7 +155,7 @@ function Builder({ kind, params, columnsAll, onChange, canSave }: { kind: string
           <label className="inline">Сортировка<select value={String(params.sort ?? "")} onChange={(e) => onChange({ sort: e.target.value })} aria-label="Сортировка по столбцу">
             <option value="">как в отчёте</option>{columnsAll.map((c) => <option key={c.key} value={c.key}>{c.title}</option>)}</select></label>
           {!!params.sort && <label className="check"><input type="checkbox" checked={!!params.desc} onChange={(e) => onChange({ desc: e.target.checked })} />по убыванию</label>}
-          <label className="inline">Группировка<select value={String(params.group ?? "")} onChange={(e) => onChange({ group: e.target.value })} aria-label="Группировка по столбцу">
+          <label className="inline">Группировка<select value={String(params.group_by ?? legacyGroup(params))} onChange={(e) => onChange({ group_by: e.target.value })} aria-label="Группировка по столбцу">
             <option value="">нет</option>{columnsAll.map((c) => <option key={c.key} value={c.key}>{c.title}</option>)}</select></label>
         </div>)}
       <div className="qr-build-row qr-tpl">
@@ -160,7 +171,7 @@ function Builder({ kind, params, columnsAll, onChange, canSave }: { kind: string
 
 /** Боковая панель быстрого отчёта: предпросмотр (число компьютеров, условия, замечания, первые строки) и выгрузка в Excel/HTML/CSV.
  *  Просмотр и выгрузка строятся на сервере из одного документа — числа совпадают. Дополнительные условия — в «Дополнительно». */
-const AD_VIEWS: [string, string][] = [["users", "Пользователи Active Directory"], ["disabled", "Отключённые учётные записи"], ["locked", "Заблокированные учётные записи"], ["expiring", "Учётные записи с истекающим сроком"],
+const AD_VIEWS: [string, string][] = [["users", "Пользователи Active Directory"], ["groups", "Группы Active Directory"], ["disabled", "Отключённые учётные записи"], ["locked", "Заблокированные учётные записи"], ["expiring", "Учётные записи с истекающим сроком"],
   ["memberships", "Членство пользователей в группах"], ["group_members", "Состав выбранной группы"], ["mismatch", "Расхождения Exchange и AD"]];
 /** Отчёты по Active Directory: вид, маска поиска пользователей, срок для истекающих, вложенные участники группы. */
 function AdOptions({ params, onChange }: { params: Record<string, unknown>; onChange: (p: Record<string, unknown>) => void }) {
@@ -171,6 +182,7 @@ function AdOptions({ params, onChange }: { params: Record<string, unknown>; onCh
       <label className="field">Отчёт<select value={view} onChange={(e) => onChange({ view: e.target.value })}>{AD_VIEWS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
       {userViews.includes(view) && <label className="field">Отбор пользователей<input value={String(params.q ?? "")} onChange={(e) => onChange({ q: e.target.value })} placeholder="пусто — все; например *support* или ivan*" />
         <span className="help">Маска с *: ФИО, CN, логин, UPN, почта, подразделение, должность. Минимум 3 символа без звёздочки.</span></label>}
+      {view === "groups" && <label className="field">Отбор групп<input value={String(params.q ?? "")} maxLength={200} onChange={(e) => onChange({ q: e.target.value })} placeholder="Название, CN или DN группы" /></label>}
       {view === "expiring" && <label className="field">Срок истекает<select value={String(params.days ?? 30)} onChange={(e) => onChange({ days: Number(e.target.value) })}>{[7, 14, 30, 60, 90, 180].map((d) => <option key={d} value={d}>в ближайшие {d} суток</option>)}</select></label>}
       {view === "group_members" && <>
         <p className="muted small">{params.group ? "Группа выбрана в карточке на вкладке «Active Directory»." : "Откройте группу на вкладке «Active Directory» и нажмите «Отчёт» в списке участников."}</p>
@@ -306,7 +318,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
             <span className="qr-cap">{kesUnavailable ? "по выбранным источникам" : employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
               {hosts?.hint && <span className="muted small"> · {hosts.hint}</span>}</span>
           </div>
-          {BUILDABLE.includes(kind) && <Builder kind={kind} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} />}
+          {BUILDABLE.includes(kind) && <Builder kind={kind} base={base} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} />}
           {data && (kind === "quick_extvulns" || kind === "quick_vulns" || kind === "version_audit" || kind === "quick_eol") && <AffectedHosts rows={data.items} total={data.total} expected={hosts ? Number(hosts.value) : null} link={sourceIds.length <= 1 && kind !== "quick_eol"} onClose={onClose} />}
           <dl className="qr-cond">{doc.conditions.map((c) => <div key={c.label}><dt>{c.label}</dt><dd>{c.text}</dd></div>)}</dl>
           <div className="qr-metrics">{doc.metrics.filter((m) => m !== hosts).map((m) => (
@@ -396,11 +408,11 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
 }
 
 /** «Сформировать отчёт» для таблиц администрирования: вид quick_admin с условиями текущей вкладки (журналы, пользователи, лицензии, компоненты, импорт BI). */
-export function AdminReportButton({ view, params = {}, title, className = "btn" }: { view: string; params?: Record<string, unknown>; title: string; className?: string }) {
+export function AdminReportButton({ view, params = {}, title, className = "btn", disabled }: { view: string; params?: Record<string, unknown>; title: string; className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className={className} onClick={() => setOpen(true)}><Icon name="file" size={15} />Сформировать отчёт</button>
+      <button type="button" className={className} onClick={() => setOpen(true)} disabled={disabled}><Icon name="file" size={15} />Сформировать отчёт</button>
       {open && <QuickReportPanel kind="quick_admin" title={`Отчёт: ${title}`} lede="Отчёт строится по условиям этой страницы, по всем подходящим записям" options={{ scope: false }}
         params={{ view, ...params }} activityDays={0} canReport onClose={() => setOpen(false)} />}
     </>

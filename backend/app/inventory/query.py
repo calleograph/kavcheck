@@ -2,24 +2,31 @@
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 from datetime import date, timedelta
+from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InvAsset, InvDoc, InvDocItem, InvLicAssign, InvLicense, InvLocation, InvProp, utcnow
-from ..search import column_like
+from ..models import InvAsset, InvCount, InvDoc, InvDocItem, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
+from ..search import any_of, column_like
+from ..sql_filters import range_where, utc_date_range
 from ..services.settings import InventorySettings
 from . import core as C
 from . import model as M
 
-REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff"}
+REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff", "count_registry", "people", "infra_objects"}
 
 
 class Filters(BaseModel):
     """Отбор реестра — общий для списка, группировки, массовых операций и отчётов (тот же набор параметров передаётся в конструктор отчёта)."""
     q: str = Field(default="", max_length=300)
+    inv_no_q: str = Field(default="", max_length=120)
+    asset_name_q: str = Field(default="", max_length=200)
+    serial_q: str = Field(default="", max_length=120)
+    loc_detail_q: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)                # через запятую
     type_id: int | None = None
     model_id: int | None = None
@@ -37,6 +44,8 @@ class Filters(BaseModel):
     ksc: str = Field(default="", pattern=r"^(|linked|unlinked|lost|auto)$")
     ksc_source_id: uuid.UUID | None = None
     warranty: str = Field(default="", pattern=r"^(|soon|expired|none|valid)$")
+    warranty_from: date | None = None
+    warranty_to: date | None = None
     transit: bool = False
     no_owner: bool = False
     owner_missing: bool = False
@@ -56,6 +65,16 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
     for word in f.q.split()[:8]:
         if (c := column_like(InvAsset.search, word)) is not None:
             w.append(c)
+    if (number := column_like(InvAsset.inv_no, f.inv_no_q)) is not None:
+        w.append(or_(number, column_like(InvAsset.acc_no, f.inv_no_q)))
+    if (name := column_like(InvAsset.name, f.asset_name_q)) is not None:
+        matches = select(InvRef.id).where(column_like(InvRef.name, f.asset_name_q))
+        w.append(or_(name, column_like(InvAsset.hostname, f.asset_name_q), InvAsset.type_id.in_(matches),
+                     InvAsset.model_id.in_(matches), InvAsset.manufacturer_id.in_(matches)))
+    if (serial := column_like(InvAsset.serial, f.serial_q)) is not None:
+        w.append(serial)
+    if (detail := column_like(InvAsset.loc_detail, f.loc_detail_q)) is not None:
+        w.append(detail)
     if f.cls:
         w.append(InvAsset.cls.in_([x for x in f.cls.split(",") if x in M.CLS_RU]))
     for col, v in ((InvAsset.type_id, f.type_id), (InvAsset.model_id, f.model_id), (InvAsset.manufacturer_id, f.manufacturer_id), (InvAsset.status_id, f.status_id),
@@ -93,6 +112,7 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(InvAsset.warranty_until >= today)
     elif f.warranty == "none":
         w.append(InvAsset.warranty_until.is_(None))
+    w += range_where(InvAsset.warranty_until, f.warranty_from, f.warranty_to)
     if f.transit:
         w.append(InvAsset.transit_doc_id.is_not(None))
     if f.no_owner:
@@ -106,22 +126,41 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
     if f.ids:
         w.append(InvAsset.id.in_(f.ids))
     if f.props:
-        defs = {p.code: p for p in (await db.execute(select(InvProp))).scalars()}
-        for code, v in list(f.props.items())[:10]:
+        defs = {p.code: p for p in (await db.execute(select(InvProp).where(InvProp.code.in_(f.props)))).scalars()}
+        postgres = db.get_bind().dialect.name == "postgresql"
+        for code, v in f.props.items():
             p = defs.get(code)
-            if p is None:
+            if p is None or not v:
                 continue
-            el = InvAsset.props[code].as_string()
-            if p.type in ("text", "multiline", "url", "multiselect"):
-                w.append(func.lower(func.coalesce(el, "")).like(f"%{v.casefold().replace('%', '').replace('_', '')}%"))
+            prop = InvAsset.props[code]
+            el = prop.as_string()
+            kind = func.jsonb_typeof(prop) if postgres else func.json_type(InvAsset.props, f'$."{code}"')
+            if p.type == "multiselect" and v in p.options:
+                array = case((kind == "array", prop))
+                options = (func.jsonb_array_elements_text(array) if postgres else func.json_each(array)).table_valued("value")
+                w.append(select(1).select_from(options).where(options.c.value == v).correlate(InvAsset).exists())
+            elif p.type in ("text", "multiline", "url", "multiselect"):
+                if (term := column_like(el, v)) is not None:
+                    w.append(term)
             elif p.type == "bool":
-                w.append(InvAsset.props[code].as_boolean().is_(v.lower() in ("1", "true", "да")))
+                is_boolean = kind == "boolean" if postgres else kind.in_(("true", "false"))
+                w.append(case((is_boolean, prop.as_boolean())).is_(C.prop_value(p, v)))
+            elif p.type in ("number", "money"):
+                try:
+                    value = C.prop_value(p, v)
+                except ValueError:
+                    w.append(false())
+                else:
+                    # После смены типа старые значения остаются в карточках. Приведение разрешено только для JSON-чисел.
+                    is_number = kind == "number" if postgres else kind.in_(("integer", "real"))
+                    w.append(case((is_number, prop.as_float())) == value)
             else:
                 w.append(el == v)
     return w
 
 
-def document_where(acc: C.Access, actor: str, *, kind="", status="", q="", open_only=False, asset=None, person=None) -> list:
+def document_where(acc: C.Access, actor: str, *, kind="", status="", q="", open_only=False, asset=None, person=None,
+                   doc_no="", doc_party="", date_from=None, date_to=None, doc_items_min=None, doc_items_max=None) -> list:
     scope = acc.document_filter(actor)
     w = [scope] if scope is not None else []
     if kind:
@@ -139,19 +178,159 @@ def document_where(acc: C.Access, actor: str, *, kind="", status="", q="", open_
         w.append(InvDoc.id.in_(select(InvDocItem.doc_id).where(InvDocItem.asset_id == asset)))
     if person:
         w.append(or_(InvDoc.from_person_id == person, InvDoc.to_person_id == person, InvDoc.resp_id == person))
+    if (number := column_like(InvDoc.no, doc_no)) is not None:
+        w.append(number)
+    if (party := column_like(InvPerson.name, doc_party)) is not None:
+        people = select(InvPerson.id).where(party)
+        locs = select(InvLocation.id).where(column_like(InvLocation.path, doc_party))
+        w.append(or_(
+            InvDoc.from_person_id.in_(people),
+            InvDoc.to_person_id.in_(people),
+            and_(InvDoc.from_person_id.is_(None), InvDoc.from_location_id.in_(locs)),
+            and_(InvDoc.to_person_id.is_(None), InvDoc.to_location_id.in_(locs)),
+        ))
+    w += range_where(InvDoc.doc_date, date_from, date_to)
+    if doc_items_min is not None or doc_items_max is not None:
+        count = select(func.count()).where(InvDocItem.doc_id == InvDoc.id).scalar_subquery()
+        w += range_where(count, doc_items_min, doc_items_max)
     return w
 
 
-def license_where(q: str, state: str, today: date, soon_days: int) -> list:
+class CountColumns(BaseModel):
+    q: str = Field(default="", max_length=200)
+    status: str = Field(default="", max_length=40)
+    scope_q: str = Field(default="", max_length=200)
+    scope_cls: str = Field(default="", max_length=80)
+    expected_min: int | None = Field(default=None, ge=0)
+    expected_max: int | None = Field(default=None, ge=0)
+    started_from: date | None = None
+    started_to: date | None = None
+    closed_from: date | None = None
+    closed_to: date | None = None
+
+
+def count_where(acc: C.Access, filters: CountColumns) -> list:
+    w = []
+    if (scope := acc.count_filter()) is not None:
+        w.append(scope)
+    if filters.status:
+        w.append(InvCount.status.in_(filters.status.split(",")))
+    if (number := column_like(InvCount.no, filters.q)) is not None:
+        w.append(or_(number, column_like(InvCount.title, filters.q)))
+    if (location := column_like(InvLocation.path, filters.scope_q)) is not None:
+        scope_path = select(InvLocation.id).where(location)
+        w.append(InvCount.location_id.in_(scope_path))
+    if filters.scope_cls:
+        w.append(or_(InvCount.cls == "", (literal(",") + InvCount.cls + literal(",")).contains(f",{filters.scope_cls},", autoescape=True)))
+    w += range_where(InvCount.stats["expected"].as_integer(), filters.expected_min, filters.expected_max)
+    w += utc_date_range(InvCount.started_at, filters.started_from, filters.started_to)
+    w += utc_date_range(InvCount.closed_at, filters.closed_from, filters.closed_to)
+    return w
+
+
+class PeopleColumns(BaseModel):
+    person_q: str = Field(default="", max_length=200)
+    dept: str = Field(default="", max_length=200)
+    person_source: Literal["", "manual", "bi", "hier", "ad"] = ""
+    person_state: Literal["", "active", "inactive"] = ""
+    linked_role: Literal["", "user", "owner", "resp", "mol", "it"] = ""
+    linked_min: int | None = Field(default=None, ge=0)
+    linked_max: int | None = Field(default=None, ge=0)
+
+
+def _active_asset_scope(acc: C.Access) -> list:
+    w = [InvAsset.st_cls.in_(M.ST_ACTIVE)]
+    if (scope := acc.asset_filter()) is not None:
+        w.append(scope)
+    return w
+
+
+def people_where(q: str, filters: PeopleColumns, acc: C.Access) -> list:
+    w = [c for word in q.split()[:5] if (c := column_like(InvPerson.search, word)) is not None]
+    if (person := any_of(filters.person_q, InvPerson.name, InvPerson.login, InvPerson.email, InvPerson.title)) is not None:
+        w.append(person)
+    if (dept := column_like(InvPerson.dept, filters.dept)) is not None:
+        w.append(dept)
+    if filters.person_source:
+        w.append(InvPerson.source == filters.person_source)
+    if filters.person_state:
+        w.append(InvPerson.active.is_(filters.person_state == "active"))
+    if filters.linked_role or filters.linked_min is not None or filters.linked_max is not None:
+        fields = (f"{filters.linked_role}_id",) if filters.linked_role else M.PEOPLE_FIELDS
+        links = or_(*(getattr(InvAsset, field) == InvPerson.id for field in fields))
+        count = select(func.count()).where(links, *_active_asset_scope(acc)).scalar_subquery()
+        lower = filters.linked_min if filters.linked_min is not None else (1 if filters.linked_role and filters.linked_max is None else None)
+        w += range_where(count, lower, filters.linked_max)
+    return w
+
+
+async def people_counts(db: AsyncSession, ids: list[int], acc: C.Access) -> dict[int, dict]:
+    counts: dict[int, dict] = defaultdict(dict)
+    if ids:
+        scope = _active_asset_scope(acc)
+        for field in M.PEOPLE_FIELDS:
+            column = getattr(InvAsset, field)
+            for pid, n in (await db.execute(select(column, func.count()).where(column.in_(ids), *scope).group_by(column))).all():
+                counts[pid][field[:-3]] = n
+    return counts
+
+
+class LicenseColumns(BaseModel):
+    license_type: int | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+    license_term: Literal["", "perpetual", "limited"] = ""
+    license_qty: Literal["", "unlimited", "limited"] = ""
+    qty_min: int | None = Field(default=None, ge=0)
+    qty_max: int | None = Field(default=None, ge=0)
+    assigned_min: int | None = Field(default=None, ge=0)
+    assigned_max: int | None = Field(default=None, ge=0)
+    installs_min: int | None = Field(default=None, ge=0)
+    installs_max: int | None = Field(default=None, ge=0)
+    install_status: Literal["", "known", "unknown"] = ""
+    issue_status: Literal["", "none", "late", "soon", "assigned", "installed", "unassigned"] = ""
+
+
+def license_where(q: str, state: str, today: date, soon_days: int, columns: LicenseColumns | None = None) -> list:
+    columns = columns or LicenseColumns()
     w = [InvLicense.active.is_(state != "inactive")]
     for word in q.split()[:5]:
-        conds = [f for col in (InvLicense.name, InvLicense.vendor) if (f := column_like(col, word)) is not None]
+        conds = [f for col in (InvLicense.name, InvLicense.vendor, InvLicense.version, InvLicense.edition) if (f := column_like(col, word)) is not None]
         if conds:
             w.append(or_(*conds))
     if state == "soon":
         w += [InvLicense.valid_until >= today, InvLicense.valid_until <= today + timedelta(days=soon_days)]
     elif state == "expired":
         w.append(InvLicense.valid_until < today)
+    if columns.license_type is not None:
+        w.append(InvLicense.type_id == columns.license_type)
+    if columns.license_term:
+        w.append(InvLicense.valid_until.is_(None) if columns.license_term == "perpetual" else InvLicense.valid_until.is_not(None))
+    if columns.license_qty:
+        w.append(InvLicense.qty.is_(None) if columns.license_qty == "unlimited" else InvLicense.qty.is_not(None))
+    assigned = select(func.count()).where(InvLicAssign.license_id == InvLicense.id).scalar_subquery()
+    installs = InvLicense.usage["installs"].as_integer()
+    w += range_where(InvLicense.valid_until, columns.valid_from, columns.valid_to)
+    w += range_where(InvLicense.qty, columns.qty_min, columns.qty_max)
+    w += range_where(assigned, columns.assigned_min, columns.assigned_max)
+    w += range_where(installs, columns.installs_min, columns.installs_max)
+    if columns.install_status:
+        w.append(installs.is_not(None) if columns.install_status == "known" else installs.is_(None))
+    if state == "issues" or columns.issue_status:
+        issues = {
+            "late": InvLicense.valid_until < today,
+            "soon": InvLicense.valid_until.between(today, today + timedelta(days=soon_days)),
+            "assigned": assigned > InvLicense.qty,
+            "installed": and_(InvLicense.metric == "device", installs > InvLicense.qty),
+            "unassigned": and_(InvLicense.metric == "device", installs > assigned, assigned > 0),
+        }
+        any_issue = or_(*(func.coalesce(issue, False) for issue in issues.values()))
+        if state == "issues":
+            w.append(any_issue)
+        if columns.issue_status == "none":
+            w.append(~any_issue)
+        elif columns.issue_status:
+            w.append(issues[columns.issue_status])
     return w
 
 

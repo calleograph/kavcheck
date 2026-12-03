@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 
 from ..eol import read as R
 from ..eol.os_labels import label_join, os_display
@@ -27,18 +27,17 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is None or not (ctx.source_ids or ctx.source_id):
         raise KscError("params", "Отчёт EOL недоступен: нет доступа к локальной базе")
     sids = list(ctx.source_ids or [ctx.source_id])
+    if p.get("catalog_view"):
+        from .eol_catalog import build_catalog
+
+        return await build_catalog(p, ctx, sids)
     host_q = p.get("host_q") or ""
     statuses = [s for s in (p.get("statuses") or ["eol", "extended", "upcoming"]) if s in (*R.PROBLEM_STATUSES, R.UNDETERMINED)]
     kinds = p.get("kinds") or ["app", "os"]
     async with ctx.sm() as db:
         names = {s.id: s.name for s in (await db.execute(select(KscSource).where(KscSource.id.in_(sids)))).scalars()}
         cond = [EolFinding.source_id.in_(sids), EolFinding.status.in_(statuses), EolFinding.kind.in_(kinds)]
-        if p.get("publisher"):
-            cond.append(any_of(p["publisher"], EolFinding.publisher))
-        if p.get("q"):
-            cond.append(any_of(p["q"], EolFinding.title, EolFinding.publisher, EolFinding.eol_product, EolFinding.subject))
-        if p.get("severity"):
-            cond.append(EolFinding.severity == p["severity"])
+        cond.extend(R.finding_text_conditions(p.get("q"), p.get("product"), p.get("publisher"), p.get("severity"), p))
         fnd = p.get("finding")
         if fnd:                                         # отчёт по устройствам одной находки (из боковой панели)
             try:
@@ -46,6 +45,18 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             except (KeyError, ValueError):
                 raise KscError("params", "Неверно указана находка EOL") from None
         zone = p.get("zone") or ""
+        all_hosts = bool(p.get("include_inactive"))
+        if not fnd:
+            if zone and any(p.get(key) is not None for key in ("hosts_min", "hosts_max")):
+                scoped = R.zone_agg_query(zone, sids).cte("eol_zone_count")
+                shown = scoped.c.hosts_all if all_hosts else scoped.c.hosts_active
+                cond.append(select(scoped.c.source_id).where(
+                    scoped.c.source_id == EolFinding.source_id, scoped.c.kind == EolFinding.kind,
+                    scoped.c.subject == EolFinding.subject, scoped.c.version == EolFinding.version,
+                    *R.finding_count_conditions(shown, p)).exists())
+            elif not zone:
+                shown = EolFinding.hosts_all if all_hosts else EolFinding.hosts_active
+                cond.extend(R.finding_count_conditions(shown, p))
         # Устройство и его поиск берутся из тех же подготовленных данных, что и боковая панель EOL.
         J = (EolHost.__table__.join(EolFinding.__table__, and_(EolFinding.source_id == EolHost.source_id, EolFinding.kind == EolHost.kind, EolFinding.subject == EolHost.subject, EolFinding.version == EolHost.version))
              .outerjoin(ZcSource.__table__, and_(ZcSource.source_id == EolHost.source_id, ZcSource.gen > 0))
@@ -80,7 +91,7 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         if p.get("devices", True) and est > ctx.max_rows:
             raise KscError("too_many_rows", f"Строк в таблице устройств около {est}, предел отчёта — {ctx.max_rows}: отключите таблицу устройств, выберите зону, состояние или критичность либо повысьте предел в «Администрирование → Общие настройки»")
         if not p.get("include_inactive"):
-            dcond.append(EolHost.active.is_(True) if fnd else or_(ZcHost.active.is_(True), ZcHost.host_id.is_(None)))
+            dcond.append(EolHost.active.is_(True))
         agg_hosts: tuple[int, dict[int, int]] | None = None
         if p.get("devices", True):
             # одним потоковым запросом
@@ -122,6 +133,11 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         conditions.append({"label": "Зона ответственности", "text": zone})
     if host_q:
         conditions.append({"label": "Поиск по устройствам", "text": host_q})
+    for key, label in {"q": "Поиск", "publisher": "Производитель", "severity": "Критичность", "product": "Код продукта EOL",
+                       "title_text": "Программа или ОС", "product_text": "Продукт EOL или ветка", "eol_from": "Окончание поддержки с",
+                       "eol_to": "Окончание поддержки по", "hosts_min": "Устройств от", "hosts_max": "Устройств до"}.items():
+        if (value := p.get(key)) is not None and value != "":
+            conditions.append({"label": label, "text": SEV_LABEL.get(value, value) if key == "severity" else str(value)})
     tables = [{"id": "rows", "title": "Программы и ОС с EOL", "columns": FINDING_COLS, "rows": rows,
                "note": "Одна строка — программа (версия каталога) или ОС источника. «Устройств» — все, «Из них активных» — со связью за период."},
               {"id": "devices", "title": "Устройства", "columns": DEVICE_COLS, "rows": devices, "note": "Одна строка — устройство × программа или ОС. Список полный."}]

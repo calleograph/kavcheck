@@ -265,6 +265,12 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
             sources = [s for s, _ in software_params(params, sources)]
         except KscError as exc:
             raise HTTPException(status_code=422, detail=exc.message) from None
+    elif body.kind == "quick_catalog":
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+
+        sources = await _sources(db, su, body.source_ids, None) if body.source_ids else await source_scope(request, su, db)
+        sources, _ = deduplicate_sources(sources)
     elif body.kind == "quick_vulns" and (body.source_ids or request.headers.get("x-source-id") == "all"):
         from ..auth.deps import source_scope
         from ..ksc.driver import KscError
@@ -485,15 +491,17 @@ async def list_templates(request: Request, su: SessionUser = Depends(require_use
     return {"items": [tpl_out(t) for t in rows if (t.shared or t.owner_id == su.user_id) and (t.kind != "quick_employee_protection" or employee)]}
 
 
-# Выбор строк и фильтры страницы шаблон не хранит: они берутся с той страницы, откуда открыт конструктор. В шаблоне — настройки отчёта (подробность, столбцы, состояния, критичность…).
-CONTEXT_KEYS = {"host_ids", "descr_ids", "cves", "vp_ids", "product_names", "vuln_keys", "product_keys", "event_ids", "host_id", "ids", "exclude_ids", "geo_rule_preview", "finding", "q", "host_q", "zone", "group_contains", "threat", "product", "build", "problem"}
+# Храним только настройки представления, известные конструктору.
+TEMPLATE_KEYS = {"detail", "columns", "sort", "desc", "group", "group_by", "statuses", "kinds", "severity", "sections", "levels", "devices",
+                 "categories", "level", "show_excluded", "active_days", "include_inactive", "online_only", "days", "bases_days", "scan_days",
+                 "patchable", "ext", "view"}
 
 
-def template_settings(params: dict) -> dict:
+def template_settings(params: dict, kind: str = "") -> dict:
     """Настройки быстрого отчёта для шаблона: без контекста страницы, только простые значения (строки, числа, флаги и списки строк/чисел) — проверка полей выполняется при запуске отчёта."""
     out: dict = {}
     for k, v in params.items():
-        if k in CONTEXT_KEYS or not isinstance(k, str) or len(k) > 40 or len(out) >= 40:
+        if k not in TEMPLATE_KEYS or k == "group" and kind in quick.GROUP_FILTER_KINDS:
             continue
         if isinstance(v, (bool, int, float)) or v is None or (isinstance(v, str) and len(v) <= 200) or (isinstance(v, list) and len(v) <= 60 and all(isinstance(x, (str, int)) and len(str(x)) <= 120 for x in v)):
             out[k] = v
@@ -502,7 +510,7 @@ def template_settings(params: dict) -> dict:
 
 @templates.post("", status_code=201)
 async def create_template(body: TemplateIn, request: Request, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
-    params = template_settings(body.params) if body.kind in QUICK_PARAMS else validate_params(body.kind, body.params)
+    params = template_settings(body.params, body.kind) if body.kind in QUICK_PARAMS else validate_params(body.kind, body.params)
     if body.kind == "quick_employee_protection":
         await require_employee_protection(request, su, db)
         params = {key: value for key, value in params.items() if key in {"view", "detail", "columns", "sort", "desc", "group"}}

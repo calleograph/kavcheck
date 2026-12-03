@@ -58,6 +58,16 @@ def test_versions_newest_first():
     assert v[-1]["code"] == "1103" and v[-1]["hosts"] == 3
 
 
+def test_pick_combines_table_columns_before_paging():
+    base = rec(online=False, rtp_label="выполняется", agent_build="", problems=[], host_id=1)
+    rows = [base, {**base, "host_id": 2, "online": True},
+            {**base, "host_id": 3, "last_full_scan": NOW - timedelta(days=3)},
+            {**base, "host_id": 4, "av": None}]
+    columns = {"online_state": "offline", "product_text": "Endpoint Security", "rtp_text": "выполняется",
+               "scan_from": "2026-10-22T00:00:00+00:00", "scan_to": "2026-10-23T00:00:00+00:00"}
+    assert protection.pick(rows, columns=columns) == [base]
+
+
 def test_event_row_and_where():
     a = events.event_row({"event_id": 1, "type": "GNRL_EV_ATTACK_DETECTED", "par1": "Scan.Generic.PortScan.TCP", "par2": "TCP", "par3": "3325256824", "par4": "22"})
     assert (a["type"], a["threat"], a["attacker"], a["port"]) == ("attack", "Scan.Generic.PortScan.TCP", "198.51.100.120", "22")

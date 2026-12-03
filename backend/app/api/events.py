@@ -13,6 +13,7 @@ from ..detections import read as D
 from ..ksc import events as E
 from ..ksc.driver import KscError
 from ..models import KscSource, utcnow
+from .schemas import DetectionColumns, SecurityEventColumns
 from .vulns import _ksc, unsupported
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -36,13 +37,16 @@ async def summary(request: Request, days: int = DAYS, refresh: bool = False, su:
 @router.get("")
 async def events(request: Request, days: int = DAYS, type_: str = Query("", alias="type", max_length=200), host_id: int | None = Query(None, ge=1),
                  q_: str = Query("", alias="q", max_length=200), threat: str = Query("", max_length=300), offset: int = Query(0, ge=0, le=100_000),
-                 limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source)):
+                 limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
+                 columns: SecurityEventColumns = Depends()):
     """События обнаружений за период: новые сверху. type — ключи из ksc.events.TYPES через запятую, threat — точное имя угрозы или атаки."""
     miss = unsupported(src, "events")
     if miss:
         return {"items": [], "total": 0, "offset": offset, "limit": limit, "unsupported": miss}
     try:
-        return await E.page(request.app.state.sources.client(src), days=days, types=[t.strip() for t in type_.split(",") if t.strip()], host_id=host_id, qtext=q_, threat=threat, offset=offset, limit=limit)
+        return await E.page(request.app.state.sources.client(src), days=days, types=[t.strip() for t in type_.split(",") if t.strip()], host_id=host_id, qtext=q_, threat=threat, offset=offset, limit=limit, columns=columns.model_dump())
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except KscError as exc:
         raise _ksc(exc) from None
 
@@ -50,7 +54,8 @@ async def events(request: Request, days: int = DAYS, type_: str = Query("", alia
 @router.get("/detections")
 async def detections(start: datetime | None = None, end: datetime | None = None, period: str = "week",
                      category: str = Query("", max_length=12), group: str = Query("", max_length=512),
-                     snapshot: str | None = Query(None, max_length=16000), db=Depends(get_db),
+                     snapshot: str | None = Query(None, max_length=16000), device_q: str = Query("", max_length=200),
+                     count_min: int | None = Query(None, ge=0, le=2**31 - 1), count_max: int | None = Query(None, ge=0, le=2**31 - 1), db=Depends(get_db),
                      sources: list[KscSource] = Depends(source_scope)):
     source_ids = [s.id for s in sources]
     try:
@@ -62,12 +67,12 @@ async def detections(start: datetime | None = None, end: datetime | None = None,
             until = min((s.until_at for s in selected.values() if s.until_at), default=None)
             start, end = D.period_bounds(period, utcnow(), until)
             token = {str(sid): selected[sid].revision if sid in selected else 0 for sid in source_ids}
-        return await D.summary(db, source_ids, start, end, category=category, group=group, snapshot=token)
+        return await D.summary(db, source_ids, start, end, category=category, group=group, snapshot=token, device_q=device_q, count_min=count_min, count_max=count_max)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
-class DetectionDetailsIn(BaseModel):
+class DetectionDetailsIn(DetectionColumns):
     start: datetime
     end: datetime
     snapshot: dict[str, Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]] = Field(max_length=1000)

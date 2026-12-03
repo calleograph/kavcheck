@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, type ApiError, type SettingsValues, type SystemStatus, type TechJob, type TechLevel, type TechRes, type TechService, type TechState } from "../../api";
+import { useColumnFilters, type ColumnFilter } from "../../components/ColumnFilters";
+import { FilterBar } from "../../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../../components/ExpandRow";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
@@ -277,13 +279,70 @@ function Resources({ s }: { s: TechState }) {
 
 function Services({ s, onOpen }: { s: TechState; onOpen: (t: string) => void }) { return <ServiceTable s={s} onOpen={onOpen} />; }
 
+const JOB_FILTERS: ColumnFilter[] = [
+  { key: "job_name", label: "Задание или область" },
+  { key: "exact_state", label: "Точное состояние", options: [["waiting", "Ожидает исполнителя"], ["captured", "Захвачено исполнителем"],
+    ["running", "Выполняется"], ["expired", "Аренда просрочена"]] },
+  { key: "reason", label: "Причина состояния" },
+  { key: "stage", label: "Этап или ход этапа" },
+  { key: "wait_min", end: "wait_max", label: "Ожидание, с", type: "number" },
+  { key: "duration_min", end: "duration_max", label: "Длительность, с", type: "number" },
+  { key: "progress_min", end: "progress_max", label: "С последнего шага, с", type: "number" },
+  { key: "pulse_min", end: "pulse_max", label: "С последнего пульса, с", type: "number" },
+  { key: "executor", label: "Исполнитель или очередь" },
+];
+const TIMING_FILTERS: ColumnFilter[] = [
+  { key: "kind", label: "Тип задания" },
+  { key: "count_min", end: "count_max", label: "Выполнений", type: "number" },
+  { key: "failed_min", end: "failed_max", label: "Ошибок", type: "number" },
+  { key: "avg_min", end: "avg_max", label: "Средняя длительность, с", type: "number" },
+  { key: "max_min", end: "max_max", label: "Максимальная длительность, с", type: "number" },
+  { key: "wait_min", end: "wait_max", label: "Среднее ожидание, с", type: "number" },
+];
+
+function within(value: number | null | undefined, min: string | number | undefined, max: string | number | undefined) {
+  return (min === undefined || value != null && value >= Number(min)) && (max === undefined || value != null && value <= Number(max));
+}
+function containsPart(filter: string | number | undefined, ...fields: (string | null | undefined)[]) {
+  return filter === undefined || fields.some((field) => field?.toLowerCase().includes(String(filter).toLowerCase()));
+}
+
 function Jobs({ s }: { s: TechState }) {
   const [grp, setGrp] = useState("");
   const [st, setSt] = useState("");
   const ex = useExpanded<string>();
+  const [, setSp] = useSearchParams();
+  const columns = useColumnFilters("tech_jobs", JOB_FILTERS);
+  const momentCols = useColumnFilters("tech_timings", TIMING_FILTERS);
+  const [exporting, setExporting] = useState(false);
+  const [toast, show] = useToast();
   const j = s.jobs, c = j.counts;
   const groups = ["", ...Object.keys(j.groups).filter((g) => j.items.some((i) => i.group === g) || j.by_kind.some((k) => k.group === g))];
-  const items = j.items.filter((i) => (!grp || i.group === grp) && (!st || (st === "running" ? ["running", "captured"].includes(i.state) : st === "problem" ? i.stalled || i.state === "expired" : i.state === st)));
+  const f = columns.values;
+  const items = j.items.filter((i) => (!grp || i.group === grp) &&
+    (!st || (st === "running" ? ["running", "captured"].includes(i.state) : st === "problem" ? i.stalled || i.state === "expired" : i.state === st)) &&
+    (!f.exact_state || f.exact_state === i.state) &&
+    containsPart(f.job_name, i.kind_ru, i.scope) && containsPart(f.reason, i.reason, i.state_ru) &&
+    containsPart(f.stage, i.stage, i.progress) && containsPart(f.executor, i.executor, i.owner, i.lane) &&
+    within(i.wait_s, f.wait_min, f.wait_max) && within(i.duration_s, f.duration_min, f.duration_max) &&
+    within(i.progress_age_s, f.progress_min, f.progress_max) && within(i.heartbeat_age_s, f.pulse_min, f.pulse_max));
+  const stats = momentCols.values;
+  const timings = j.by_kind.filter((k) => (!grp || k.group === grp) && containsPart(stats.kind, k.kind_ru) &&
+    within(k.n, stats.count_min, stats.count_max) && within(k.failed, stats.failed_min, stats.failed_max) &&
+    within(k.avg_s, stats.avg_min, stats.avg_max) && within(k.max_s, stats.max_min, stats.max_max) &&
+    within(k.wait_avg_s, stats.wait_min, stats.wait_max));
+  const download = async (table: "jobs" | "timings", rows: (string | number | null | undefined)[][]) => {
+    setExporting(true);
+    try {
+      const sources = [...s.sources.ksc.map((source) => source.name), ...s.sources.bi.map((source) => source.name)];
+      const { csv, filename } = await api.admin.techJobsReport(table, rows, sources);
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { show((e as ApiError).message, "error"); }
+    finally { setExporting(false); }
+  };
   return (<>
     <div className="meters">
       <div className="meter"><span className="l">Всего сейчас</span><span className="v">{num(c.total)}</span><span className="t">выполняются {c.running}, ожидают {c.waiting}</span></div>
@@ -295,9 +354,17 @@ function Jobs({ s }: { s: TechState }) {
     </div>
     {j.worker_pulse_age_s == null || j.worker_pulse_age_s > s.thresholds.heartbeat_seconds ? <div className="alert error"><Icon name="alert" /><div className="alert-body">Нет пульса worker {j.worker_pulse_age_s != null ? `${secs(j.worker_pulse_age_s)}` : ""}: список ожидающих мест недоступен, задания не продвигаются. Проверьте контейнер worker.</div></div> : null}
     <div className="card flush">
-      <div className="card-head wrap"><h2>Фоновые задания</h2><div className="spacer" />
-        <Segmented label="Тип заданий" value={grp} onChange={setGrp} options={groups.map((g) => [g, g ? j.groups[g] : "Все"] as [string, string])} />
-        <Segmented label="Состояние" value={st} onChange={setSt} options={[["", "Все"], ["waiting", "Ожидают"], ["running", "Выполняются"], ["problem", "Без хода"]]} /></div>
+      <div className="card-head"><h2>Фоновые задания</h2></div>
+      <FilterBar primary={<>
+          <Segmented label="Тип заданий" value={grp} onChange={setGrp} options={groups.map((g) => [g, g ? j.groups[g] : "Все типы"] as [string, string])} />
+          <Segmented label="Состояние" value={st} onChange={setSt} options={[["", "Все состояния"], ["waiting", "Ожидают"], ["running", "Выполняются"],
+            ["problem", "Без хода"], ["expired", "Аренда просрочена"]]} />
+        </>} more={columns.controls} moreActive={columns.chips.length} chips={columns.chips}
+        count={{ n: items.length, noun: ["задание", "задания", "заданий"] }}
+        onReset={() => { setGrp(""); setSt(""); setSp((p) => { columns.clear(p); return p; }); }}
+        report={{ disabled: exporting || columns.editing, title: "Скачать обезличенную выборку заданий в CSV",
+          onClick: () => void download("jobs", items.map((i) => [i.kind_ru, i.scope, i.state_ru, i.reason, i.stage, i.progress,
+            i.wait_s, i.duration_s, i.progress_age_s, i.heartbeat_age_s, i.executor, i.lane, i.res?.cpu_pct, i.res?.mem])) }} />
       {!items.length ? <Empty icon="checkCircle" title={j.items.length ? "Нет заданий с этим отбором" : "Сейчас заданий нет"}>Завершённые — в истории ниже.</Empty> : (
         <div className="table-scroll flat"><table className="table compact">
           <thead><tr><ExpandTh /><th>Задание</th><th>Состояние</th><th>Этап</th><th className="num">Ожидание</th><th className="num">Длительность</th><th className="num" title="Последний полезный шаг: порция, этап, запрос к KSC">Ход выполнения</th><th className="num hide-sm" title="Продление аренды исполнителем">Пульс</th><th className="hide-md">Исполнитель</th></tr></thead>
@@ -308,9 +375,14 @@ function Jobs({ s }: { s: TechState }) {
     <div className="split even">
       <div className="card flush">
         <div className="card-head"><h2>Время выполнения по типам · сутки</h2><span className="muted small">история хранит последние 20 выполнений каждой задачи по каждому источнику: для частых задач число — нижняя оценка</span></div>
-        {!j.by_kind.length ? <p className="muted small pad">Завершённых заданий за сутки нет.</p> : <div className="table-scroll flat"><table className="table compact">
+        <FilterBar more={momentCols.controls} moreActive={momentCols.chips.length} chips={momentCols.chips}
+          count={{ n: timings.length, noun: ["тип задания", "типа заданий", "типов заданий"] }}
+          onReset={() => setSp((p) => { momentCols.clear(p); return p; })}
+          report={{ disabled: exporting || momentCols.editing, title: "Скачать обезличенную выборку времени выполнения в CSV",
+            onClick: () => void download("timings", timings.map((k) => [k.kind_ru, k.n, k.failed, k.avg_s, k.max_s, k.wait_avg_s])) }} />
+        {!timings.length ? <p className="muted small pad">Завершённых заданий по этим условиям нет.</p> : <div className="table-scroll flat"><table className="table compact">
           <thead><tr><th>Тип</th><th className="num">Раз</th><th className="num">Среднее</th><th className="num">Максимум</th><th className="num hide-sm">Ожидание</th></tr></thead>
-          <tbody>{j.by_kind.filter((k) => !grp || k.group === grp).map((k) => <tr key={k.kind}><td>{k.kind_ru}{k.failed > 0 && <span className="sub small bad-text">с ошибкой: {k.failed}</span>}</td><td className="num">{k.n}</td><td className="num">{secs(k.avg_s)}</td><td className="num">{secs(k.max_s)}</td><td className="num hide-sm">{secs(k.wait_avg_s)}</td></tr>)}</tbody></table></div>}
+          <tbody>{timings.map((k) => <tr key={k.kind}><td>{k.kind_ru}{k.failed > 0 && <span className="sub small bad-text">с ошибкой: {k.failed}</span>}</td><td className="num">{k.n}</td><td className="num">{secs(k.avg_s)}</td><td className="num">{secs(k.max_s)}</td><td className="num hide-sm">{secs(k.wait_avg_s)}</td></tr>)}</tbody></table></div>}
       </div>
       <div className="card flush">
         <div className="card-head"><h2>Последние завершённые</h2></div>
@@ -319,6 +391,7 @@ function Jobs({ s }: { s: TechState }) {
             <span className="r-sub">{r.status_ru} · {fmt(r.finished_at)} · {secs(r.duration_s)}{r.wait_s ? `, ожидание ${secs(r.wait_s)}` : ""}{r.error ? ` · ${r.error}` : ""}</span></div></li>))}</ul>
       </div>
     </div>
+    {toast}
   </>);
 }
 

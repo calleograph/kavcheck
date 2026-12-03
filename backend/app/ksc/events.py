@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from ..search import mssql_like
+from ..search import matcher, mssql_like
 from . import queries as q
 from .driver import SourceClient
 from .hosts import _utc, ip_str
@@ -26,6 +26,8 @@ THREAT_KIND = {"60": "вирус", "61": "троянская программа"
 GROUPS = ("detections", "notcured", "resolved", "attacks")
 GROUP_TYPES = {g: [k for k, t in TYPES.items() if t[2] == g] for g in GROUPS}      # группа результата → ключи типов (для фильтров и отчётов)
 PERIODS = {1: "hour", 7: "day", 30: "day", 90: "day"}
+COLUMN_LABELS = {"event_from": "Время с (UTC)", "event_to": "Время до (исключая, UTC)", "computer": "Компьютер",
+                 "event_type": "Событие", "threat_text": "Угроза или атака", "object_text": "Объект / источник атаки", "user_text": "Пользователь"}
 
 
 def _attacker(v) -> str:
@@ -91,7 +93,8 @@ async def summary(client: SourceClient, *, days: int) -> dict:
             "top_threats": [{"kind": r["kind"], "name": r.get("name") or "(без названия)", "n": int(r["n"]), "hosts": int(r["hosts"]), "last": _utc(r.get("last"))} for r in threats]}
 
 
-def where(*, days: int, types: list[str], host_id: int | None, qtext: str, threat: str, event_ids: list[int] | None = None) -> tuple[str, dict]:
+def where(*, days: int, types: list[str], host_id: int | None, qtext: str, threat: str,
+          event_ids: list[int] | None = None, columns: dict | None = None) -> tuple[str, dict]:
     keys = [k for k in types if k in TYPES] or list(TYPES)
     parts = [q.EV_PERIOD, "e.strEventType IN (" + ", ".join(f"'{TYPES[k][0]}'" for k in keys) + ")"]   # только константы из TYPES
     params: dict = {"hours": days * 24}
@@ -105,22 +108,49 @@ def where(*, days: int, types: list[str], host_id: int | None, qtext: str, threa
         parts.append("(h.wstrDisplayName LIKE %(q)s OR e.wstrPar2 LIKE %(q)s OR e.wstrPar5 LIKE %(q)s OR e.wstrPar1 LIKE %(q)s OR e.wstrPar7 LIKE %(q)s)")
         params["q"] = like
     if threat.strip():
-        parts.append("(e.wstrPar5 = %(threat)s OR (e.strEventType = 'GNRL_EV_ATTACK_DETECTED' AND e.wstrPar1 = %(threat)s))")
+        parts.append(f"{q.EV_THREAT_NAME} = %(threat)s")
         params["threat"] = threat.strip()
+    columns = columns or {}
+    for k in COLUMN_LABELS:
+        value = columns.get(k)
+        if not value:
+            continue
+        if k.startswith("event_") and k != "event_type":
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is None:
+                raise ValueError("Укажите часовой пояс времени события")
+            value = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+        elif k == "event_type":
+            value = TYPES[value][0]
+        else:
+            value = mssql_like(value)
+        if value is None:
+            continue
+        condition = q.EV_FILTERS[k]
+        if k == "threat_text":
+            match = matcher(columns[k])
+            kinds = [code for code, name in THREAT_KIND.items() if match and match(name)]
+            if kinds:
+                codes = ", ".join(f"'{code}'" for code in kinds)  # коды из THREAT_KIND
+                condition += f" OR (NOT ({q.EV_ATTACK}) AND e.wstrPar8 IN ({codes}))"
+        parts.append(f"({condition})")
+        params[k] = value
+    if "event_from" in params and "event_to" in params and params["event_from"] >= params["event_to"]:
+        raise ValueError("Начало периода событий должно быть раньше окончания")
     return " AND ".join(parts), params
 
 
 async def page(client: SourceClient, *, days: int, types: list[str], host_id: int | None = None, qtext: str = "", threat: str = "", event_ids: list[int] | None = None,
-               offset: int, limit: int) -> dict:
-    w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids)
+               offset: int, limit: int, columns: dict | None = None) -> dict:
+    w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids, columns=columns)
     rows = await client.run(q.EVENTS_PAGE.format(where=w), {**params, "offset": offset, "limit": limit}, max_rows=limit)
     cnt = await client.run(q.EVENTS_COUNT.format(where=w), params, max_rows=1)
     return {"items": [event_row(r) for r in rows], "total": int(cnt[0]["n"]) if cnt else 0, "offset": offset, "limit": limit, "days": days}
 
 
 async def all_rows(client: SourceClient, *, days: int, types: list[str], host_id: int | None = None, qtext: str = "", threat: str = "", event_ids: list[int] | None = None,
-                   max_rows: int) -> list[dict]:
+                   max_rows: int, columns: dict | None = None) -> list[dict]:
     """Все события выборки одним запросом (для отчётов). Больше max_rows — ошибка «слишком много строк», как у остальных отчётов."""
-    w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids)
+    w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids, columns=columns)
     rows = await client.run(q.EVENTS_ALL.format(where=w), {**params, "cap": max_rows + 1}, max_rows=max_rows)
     return [event_row(r) for r in rows]

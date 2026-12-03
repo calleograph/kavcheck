@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 
-from ..search import mssql_like
+from ..search import any_field, matcher, mssql_like
+from . import hosts as H
 from . import queries as q
 from .driver import SourceClient
 from .hosts import _utc
@@ -21,14 +23,17 @@ def vuln_where(*, cve: str = "", product: str = "", product_id: int | None = Non
         where.append(q.VULN_DESCR_EQ)
         params["descr_id"] = descr_id
     if mssql_like(product):
-        where.append("(vp.wstrName LIKE %(prod)s OR p.wstrDisplayName LIKE %(prod)s)")
+        where.append(q.VULN_PRODUCT_LIKE)
         params["prod"] = mssql_like(product)
     if product_id:
         where.append("vp.nId = %(vpid)s")
         params["vpid"] = int(product_id)
     elif product_name is not None:
-        where.append("vp.nId IS NULL AND p.wstrDisplayName = %(pname)s")
-        params["pname"] = product_name
+        if product_name == PRODUCT_NOT_IDENTIFIED:
+            where.append(q.VULN_PRODUCT_UNKNOWN)
+        else:
+            where.append("vp.nId IS NULL AND p.wstrDisplayName = %(pname)s")
+            params["pname"] = product_name
     if severity in (1, 2, 4):
         where.append("d.nKlSeverity = %(sev)s")
         params["sev"] = severity
@@ -40,6 +45,18 @@ async def hosts_aggregate(client: SourceClient, **filters) -> list[dict]:
     where, params = vuln_where(**filters)
     join = q.VULN_JOIN_INVENTORY if (filters.get("product") or filters.get("product_name") is not None) else ""
     return await client.run(q.VULN_HOSTS_AGG.format(where=where, join_inventory=join), params, max_rows=500_000)
+
+
+def host_aggregate_rows(rows: list[dict], groups: dict, now: datetime, exclude_slaves: bool) -> list[dict]:
+    fields = ("host_id", "name", "fqdn", "ip", "os", "os_version", "group", "last_connected", "days_since_connection", "activity", "online")
+    counts = ("critical", "high", "warning", "total", "patchable", "products")
+    out = []
+    for r in rows:
+        if exclude_slaves and r.get("is_slave"):
+            continue
+        h = H.host_row(r, groups, now)
+        out.append({**{k: h.get(k) for k in fields}, **{k: int(r.get(k) or 0) for k in counts}, "last_detected": r.get("last_detected")})
+    return out
 
 
 async def products_aggregate(client: SourceClient, *, active_days: int | None, exclude_slaves: bool = True, **filters) -> list[dict]:
@@ -128,7 +145,7 @@ async def resolve_cves(client: SourceClient, cves: list[str]) -> dict[str, int |
 
 
 async def detail_rows(client: SourceClient, *, descr_ids: list[int], vp_ids: list[int], product_names: list[str], host_ids: list[int], severity: int | None, patchable: bool,
-                      max_rows: int, progress=lambda _t: None, cancelled=lambda: False) -> list[dict]:
+                      max_rows: int, progress=lambda _t: None, cancelled=lambda: False, cve_like: str = "", product_like: str = "", unidentified_product: bool = False) -> list[dict]:
     """Действующие обнаружения выбранных уязвимостей и программ (или всех уязвимостей выбранных компьютеров). Один проход по ключу o.nId, порциями по 50 000;
     активность и сеть — в приложении (по строкам), чтобы отчёт мог сказать, сколько компьютеров не вошло и почему."""
     sel, params = [], {}
@@ -141,6 +158,8 @@ async def detail_rows(client: SourceClient, *, descr_ids: list[int], vp_ids: lis
         keys = ", ".join(f"%(n{i})s" for i in range(len(names)))
         sel.append(f"(vp.nId IS NULL AND p.wstrDisplayName IN ({keys}))")
         params.update({f"n{i}": n for i, n in enumerate(names)})
+    if unidentified_product:
+        sel.append(q.VULN_PRODUCT_UNKNOWN)
     extra = []
     if sel:
         extra.append("(" + " OR ".join(sel) + ")")
@@ -152,6 +171,12 @@ async def detail_rows(client: SourceClient, *, descr_ids: list[int], vp_ids: lis
         params["sev"] = severity
     if patchable:
         extra.append("o.bPatchesAvailable = 1")
+    if like := mssql_like(cve_like):
+        extra.append(q.VULN_CVE_EXISTS)
+        params["cve"] = like
+    if like := mssql_like(product_like):
+        extra.append(q.VULN_PRODUCT_LIKE)
+        params["prod"] = like
     sql = q.VULN_DETAIL.format(top=50000, extra=(" AND " + " AND ".join(extra)) if extra else "")
     out: list[dict] = []
     after = 0
@@ -198,9 +223,90 @@ async def descr_list(client: SourceClient, *, active_days: int | None, exclude_s
         nm = names.get(did, {"cve": [], "kb": []})
         pr = sorted(by_descr.get(did, []), key=lambda x: -x[1])
         out.append({"descr_id": did, "kla_id": r.get("kla_id") or "", "severity": SEVERITY_KEY.get(r.get("severity"), "warning"), "severity_label": SEVERITY.get(r.get("severity"), ""),
-                    "url": r.get("url") or "", "cve": sorted(nm["cve"]), "kb": nm["kb"], "products": [p for p, _ in pr if p][:6], "hosts": int(r["hosts"]), "total": int(r["total"]),
+                    "url": r.get("url") or "", "cve": sorted(nm["cve"]), "kb": nm["kb"], "products": [p for p, _ in pr if p], "hosts": int(r["hosts"]), "total": int(r["total"]),
                     "patchable": int(r.get("patchable") or 0), "last_detected": _utc(r.get("last_detected"))})
     return out
+
+
+def select_descriptions(rows: list[dict], columns: dict) -> list[dict]:
+    needle = any_field(columns.get("vuln_search"))
+    software = any_field(columns.get("software"))
+    severity = columns.get("severity")
+    fix = columns.get("fix") or ("available" if columns.get("patchable") else "")
+    selected = rows
+    if needle:
+        selected = [r for r in selected if needle(r["kla_id"], *r["cve"], *r["products"])]
+    if software:
+        selected = [r for r in selected if software(*r["products"])]
+    if severity:
+        selected = [r for r in selected if r["severity"] == severity]
+    if fix:
+        selected = [r for r in selected if bool(r["patchable"]) == (fix == "available")]
+    for field, query in (("hosts", "hosts"), ("total", "detections")):
+        if (lo := columns.get(f"{query}_min")) is not None:
+            selected = [r for r in selected if r[field] >= lo]
+        if (hi := columns.get(f"{query}_max")) is not None:
+            selected = [r for r in selected if r[field] <= hi]
+    return selected
+
+
+HOST_COLUMN_LABELS = {"host_os": "Операционная система", "host_connected_from": "Подключение к KSC с", "host_connected_to": "Подключение к KSC до (исключая)",
+                      "host_total_min": "Всего уязвимостей от", "host_total_max": "Всего уязвимостей до", "host_patch_min": "С исправлением от", "host_patch_max": "С исправлением до"}
+
+
+def select_hosts(rows: list[dict], *, q: str = "", group: str = "", severity: str = "", patchable=False, columns: dict) -> list[dict]:
+    needle = any_field(q)
+    gneedle = matcher(group)
+    os_needle = any_field(columns.get("host_os"))
+    if needle:
+        rows = [r for r in rows if needle(r["name"], r["fqdn"], r["ip"])]
+    if gneedle:
+        rows = [r for r in rows if gneedle(r["group"])]
+    if os_needle:
+        rows = [r for r in rows if os_needle(r["os"], r["os_version"], f'{r["os"]} {r["os_version"]}')]
+    if severity:
+        rows = [r for r in rows if r[severity] > 0]
+    if patchable:
+        rows = [r for r in rows if r["patchable"] > 0]
+    for field, query in (("total", "host_total"), ("patchable", "host_patch")):
+        if (lo := columns.get(f"{query}_min")) is not None:
+            rows = [r for r in rows if r[field] >= lo]
+        if (hi := columns.get(f"{query}_max")) is not None:
+            rows = [r for r in rows if r[field] <= hi]
+    start, end = columns.get("host_connected_from"), columns.get("host_connected_to")
+    lower = _utc(datetime.fromisoformat(start)) if start else None
+    upper = _utc(datetime.fromisoformat(end)) if end else None
+    if lower is not None and upper is not None and lower >= upper:
+        raise ValueError("Начало периода должно быть раньше окончания")
+    if lower is not None or upper is not None:
+        rows = [r for r in rows if (at := r["last_connected"]) is not None and (lower is None or at >= lower) and (upper is None or at < upper)]
+    return rows
+
+
+PRODUCT_NOT_IDENTIFIED = "(не определена)"
+PRODUCT_COUNTS = {"hosts": "product_hosts", "vulns": "product_vulns", "total": "product_total", "patchable": "product_patch"}
+PRODUCT_COUNT_NAMES = {"hosts": "Компьютеров", "vulns": "Уязвимостей", "total": "Обнаружений", "patchable": "С исправлением"}
+PRODUCT_COLUMN_LABELS = {f"{key}_{part}": f"{PRODUCT_COUNT_NAMES[field]} {label}"
+                         for field, key in PRODUCT_COUNTS.items() for part, label in (("min", "от"), ("max", "до"))}
+
+
+def product_aggregate_rows(rows: list[dict]) -> list[dict]:
+    return [{"product_id": int(r["vp_id"] or 0) or None, "name": r.get("name") or PRODUCT_NOT_IDENTIFIED,
+             **{k: int(r.get(k) or 0) for k in ("hosts", "vulns", "critical", "high", "warning", "total", "patchable")},
+             "last_detected": r.get("last_detected")} for r in rows]
+
+
+def select_products(rows: list[dict], columns: dict) -> list[dict]:
+    if needle := matcher(columns.get("product_like")):
+        rows = [r for r in rows if needle(r["name"])]
+    if severity := columns.get("severity"):
+        rows = [r for r in rows if r[severity] > 0]
+    for field, query in PRODUCT_COUNTS.items():
+        if (lo := columns.get(f"{query}_min")) is not None:
+            rows = [r for r in rows if r[field] >= lo]
+        if (hi := columns.get(f"{query}_max")) is not None:
+            rows = [r for r in rows if r[field] <= hi]
+    return rows
 
 
 async def iter_detail_pages(client: SourceClient, *, host_ids: list[int] | None = None, exclude_slaves: bool = True, page: int = 20000, cancelled=lambda: False):

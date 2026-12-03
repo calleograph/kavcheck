@@ -23,14 +23,14 @@ from .catalog import audit_preview
 from .employee_protection import require_allowed as require_employee_protection
 from .hier import allowed as hier_allowed
 from .schemas import QUICK_PARAMS, AuditParams, QuickZone as AuditParamsZone, report_source_limit
-from .vulns import _ksc, groups_cached, unsupported
+from .vulns import _ksc, descriptions_cached, groups_cached, unsupported, vulnerability_hosts_cached, vulnerability_products_cached
 
 router = APIRouter(prefix="/quick", tags=["quick"])
 PREVIEW_ROWS = 1000          # строк в просмотре; полный список — в отчёте
 
 
 class QuickPreviewIn(BaseModel):
-    kind: str = Field(pattern=r"^(version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
+    kind: str = Field(pattern=r"^(version_audit|quick_zone|quick_triage|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections|quick_catalog)$")
     params: dict
     source_ids: Annotated[list[str], AfterValidator(report_source_limit)] = Field(default_factory=list, max_length=1000)
     refresh: bool = False
@@ -72,6 +72,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         from uuid import UUID
         from ..auth.deps import source_scope
         from ..reports.detection_export import detection_summary, document
+        from .schemas import DetectionColumns
         from .reports import _sources, validate_params
 
         if not su.is_analyst:
@@ -82,7 +83,8 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             sources = await _sources(db, su, ids, None) if ids else await source_scope(request, su, db)
             ids = [s.id for s in sources]
             data = await detection_summary(db, ids, p["start"], p["end"], group=p["ksc_group"], category=p["category"],
-                                           snapshot=p["snapshot"], host_id=p["host_id"], top_only=p["top_only"], include_comments=False)
+                                           snapshot=p["snapshot"], host_id=p["host_id"], top_only=p["top_only"], include_comments=False,
+                                           columns=DetectionColumns.model_validate(p).model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         doc = document(data, p["start"], p["end"])
@@ -110,6 +112,28 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             out.update(total=total, preview_rows=20)
             out["doc"]["tables"][0]["n"] = total
         return out
+    if body.kind == "quick_catalog":
+        from uuid import UUID
+        from ..auth.deps import source_scope
+        from ..services.sources import deduplicate_sources
+        from .reports import _sources, validate_params
+
+        params = validate_params(body.kind, body.params)
+        try:
+            sources = await _sources(db, su, [UUID(x) for x in body.source_ids], None) if body.source_ids else await source_scope(request, su, db)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        sources, _ = deduplicate_sources(sources)
+        ctx = quick.Ctx(source_name=", ".join(s.name for s in sources), activity_days=0, sm=request.app.state.session_maker,
+                        source_ids=[s.id for s in sources], light=True)
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)
+        except KscError as exc:
+            raise _ksc(exc) from None
+        total = doc.pop("selection_total")
+        out = _answer(doc, ctx.now)
+        out["total"] = out["doc"]["tables"][0]["n"] = total
+        return out
     if body.kind == "quick_vulns" and (body.source_ids or request.headers.get("x-source-id") == "all"):
         from uuid import UUID
         from ..auth.deps import source_scope
@@ -135,9 +159,24 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             async with sm() as session:
                 return await zone_host_ids(request, session, src, params["zone"]), await zd(request).zone_name(session, params["zone"])
 
+        source_by_id = {src.id: src for src in sources}
+
+        async def vuln_list_loader(source_id, days):
+            rows, _at = await descriptions_cached(request, source_by_id[source_id], days, rcfg.exclude_slave_servers)
+            return rows
+
+        async def vuln_hosts_loader(source_id, filters):
+            rows, _at = await vulnerability_hosts_cached(request, source_by_id[source_id], filters, rcfg.exclude_slave_servers)
+            return rows
+
+        async def vuln_products_loader(source_id, days, cve):
+            rows, _at = await vulnerability_products_cached(request, source_by_id[source_id], days, rcfg.exclude_slave_servers, cve)
+            return rows
+
         ctx = quick.Ctx(source_name=", ".join(s.name for s in sources), activity_days=general.activity_days, exclude_slaves=rcfg.exclude_slave_servers,
                         max_rows=rcfg.max_rows, sm=sm, source_ids=[s.id for s in sources], records_for=zone_scope,
-                        client_for=request.app.state.sources.client, light=True)
+                        client_for=request.app.state.sources.client, vuln_list_loader=vuln_list_loader, vuln_hosts_loader=vuln_hosts_loader,
+                        vuln_products_loader=vuln_products_loader, light=True)
         await db.commit()
         try:
             doc = await quick.build(body.kind, None, params, ctx)
@@ -250,9 +289,16 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
                 srcs, _duplicates = deduplicate_sources(srcs)
         ids = [s.id for s in srcs]
         general = await request.app.state.settings_svc.get(db, "general")
-        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids)
-        doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
-        return _answer(doc, ctx.now)
+        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids, light=bool(params.get("catalog_view")))
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
+        except KscError as exc:
+            raise _ksc(exc) from None
+        total = doc.pop("selection_total", None)
+        out = _answer(doc, ctx.now)
+        if total is not None:
+            out["total"] = out["doc"]["tables"][0]["n"] = total
+        return out
     if body.kind == "quick_bi":                         # BI: персональные данные — аналитик и администратор с доступом ко всем источникам KSC
         if su.role == "viewer" or not (su.is_admin or su.all_sources):
             raise HTTPException(status_code=403, detail="Отчёты BI доступны аналитику и администратору с доступом ко всем источникам KSC")
@@ -391,6 +437,21 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             out.update(total=total, preview_rows=len(out["items"]))
             out["doc"]["tables"][0]["n"] = total
         return out
+    if body.kind == "quick_triage":
+        from uuid import UUID
+        from .reports import _sources, validate_params
+
+        try:
+            chosen = await _sources(db, su, [UUID(x) for x in body.source_ids[:1]], src.id if src else None)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        params = validate_params(body.kind, body.params)
+        ctx = quick.Ctx(source_name=chosen[0].name, activity_days=0, sm=request.app.state.session_maker, source_id=chosen[0].id, light=True)
+        doc = await quick.build(body.kind, None, params, ctx)
+        total = doc.pop("selection_total")
+        answer = _answer(doc, ctx.now)
+        answer["total"] = answer["doc"]["tables"][0]["n"] = total
+        return answer
     miss = unsupported(src, FEATURE[body.kind])
     if miss:
         return {"unsupported": miss, "doc": None, "items": [], "total": 0}

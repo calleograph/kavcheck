@@ -6,44 +6,60 @@ import { ApiError } from "../../api";
 import { Modal } from "../../components/Dialogs";
 import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
+import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { CheckAll, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
 import { BackLink, Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { LocationPicker, PersonPicker, useInv } from "./InvBits";
 import { Camera, hasDetector } from "./InvCamera";
+import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
 import { useInvReport } from "./InvReport";
 import { inv, type Count, type CountItem, type CountStats } from "./invApi";
 
 const TONE: Record<string, string> = { found: "ok", moved: "warn", extra: "accent", unknown: "err", missing: "err", pending: "" };
 const RES_RU: Record<string, string> = { found: "Найдено на месте", moved: "Найдено в другом месте", extra: "Не ожидалось здесь", unknown: "Код не найден в учёте", again: "Уже отмечено", queued: "Сохранено на устройстве — отправится при связи" };
+const COUNT_COLUMNS = [
+  ["q", "Номер или название", 200], ["scope_q", "Местоположение", 200],
+  ["expected_min", "Ожидалось", "number", "expected_max"],
+  ["started_from", "Начата (UTC)", "date", "started_to"],
+  ["closed_from", "Завершена (UTC)", "date", "closed_to"],
+] as const;
+const COUNT_STATES = { draft: "Подготовка", active: "Идёт сканирование", closed: "Завершена", cancelled: "Отменена" };
 
 export default function InvCounts() {
   const { can, meta } = useInv(); const nav = useNavigate();
   const [params, setParams] = useSearchParams();
-  const activeOnly = params.get("status") === "active";
-  const [items, setItems] = useState<Count[] | null>(null); const [err, setErr] = useState(""); const [form, setForm] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setItems(null); setErr("");
-    inv.counts(activeOnly ? "active" : undefined).then((r) => { if (active) setItems(r.items); })
-      .catch((e: ApiError) => { if (active) setErr(e.message); });
-    return () => { active = false; };
-  }, [activeOnly]);
+  const filters = columnFilterValues(params, COUNT_COLUMNS, "status", "scope_cls");
+  const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
+  const [form, setForm] = useState(false);
+  const rep = useInvReport();
+  const list = useInfinite<Count>("inv-counts", [filters], (offset, limit) => inv.counts({ ...filters, offset, limit }));
+  const chips = [...columnFilterChips(COUNT_COLUMNS, filters, set),
+    ...(filters.scope_cls ? [{ id: "scope_cls", label: meta.cls[filters.scope_cls] ?? "Класс оборудования", onRemove: () => set("scope_cls", "") }] : [])];
+  const statusChip = filters.status ? [{ id: "status", label: COUNT_STATES[filters.status as keyof typeof COUNT_STATES] ?? filters.status, onRemove: () => set("status", "") }] : [];
   return (
     <div className="inv-page">
       <div className="inv-head"><h1>Инвентаризации</h1>{can("count") && <button className="btn primary" onClick={() => setForm(true)}><Icon name="plus" size={16} />Новая инвентаризация</button>}</div>
-      <FilterBar primary={<label className="field"><span className="sr-only">Состояние инвентаризации</span><select value={activeOnly ? "active" : ""} onChange={(e) => setParams(e.target.value ? { status: e.target.value } : {}, { replace: true })}>
-        <option value="">Все состояния</option><option value="active">В работе</option></select></label>} />
-      {err && <p className="field-err">{err}</p>}
-      {!items ? !err && <div className="card"><SkelRows rows={4} cols={5} /></div> : !items.length && activeOnly ? <div className="card"><Empty icon="target" title="Инвентаризаций в работе нет" /></div> : !items.length ? <div className="card"><Empty icon="target" title="Инвентаризаций ещё не было"
+      <FilterBar primary={<label className="field"><span className="sr-only">Состояние инвентаризации</span><select value={filters.status ?? ""} onChange={(e) => set("status", e.target.value)}>
+        <option value="">Все состояния</option>{Object.entries(COUNT_STATES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+        more={<div className="inv-more wide"><ColumnFilters columns={COUNT_COLUMNS} values={filters} onChange={set} />
+          <label className="field">Класс оборудования<select value={filters.scope_cls ?? ""} onChange={(e) => set("scope_cls", e.target.value)}>
+            <option value="">Любой класс</option>{Object.entries(meta.cls).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select></label>
+        </div>} moreActive={chips.length} chips={[...statusChip, ...chips]} onReset={() => setParams(new URLSearchParams(), { replace: true })}
+        count={{ n: list.initial ? null : list.total, noun: ["инвентаризация", "инвентаризации", "инвентаризаций"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        report={{ onClick: () => rep.open(["count_registry"], { count_columns: filters }, "Журнал инвентаризаций"), disabled: list.refreshing }} />
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={6} /></div> : !list.items.length && Object.keys(filters).length ? <div className="card"><Empty icon="target" title="Инвентаризаций по этим условиям нет" /></div> : !list.items.length ? <div className="card"><Empty icon="target" title="Инвентаризаций ещё не было"
         action={can("count") ? <button className="btn primary" onClick={() => setForm(true)}>Начать первую</button> : undefined}>
         Выберите здание или помещение — список ожидаемого оборудования зафиксируется. Затем отмечайте найденное камерой телефона или сканером; этикетка помещения переключает текущее помещение.</Empty></div> :
         <div className="table-scroll"><table className="table"><thead><tr><th>Номер</th><th>Область</th><th>Статус</th><th className="num">Ожидалось</th><th className="hide-sm">Начата</th><th className="hide-sm">Завершена</th></tr></thead>
-          <tbody>{items.map((c) => <tr key={c.id} className="clickable" onClick={() => nav(`/inventory/counts/${c.id}`)}><td><Link to={`/inventory/counts/${c.id}`} className="mono">{c.no}</Link><span className="sub">{c.title}</span></td>
+          <tbody><VirtualRows list={list} colSpan={6} estimate={44} row={(c) => <tr key={c.id} className="clickable" onClick={() => nav(`/inventory/counts/${c.id}`)}><td><Link to={`/inventory/counts/${c.id}`} className="mono">{c.no}</Link><span className="sub">{c.title}</span></td>
             <td className="small">{c.location}{c.cls && <span className="sub">{c.cls.split(",").map((x) => meta.cls[x]).join(", ")}</span>}</td><td><span className={`badge ${c.status === "active" ? "accent" : c.status === "closed" ? "ok" : ""}`}>{c.status_ru}</span></td>
-            <td className="num">{num((c.stats as { expected?: number }).expected ?? null)}</td><td className="hide-sm nowrap">{fmtDate(c.started_at)}</td><td className="hide-sm nowrap">{fmtDate(c.closed_at)}</td></tr>)}</tbody></table></div>}
+            <td className="num">{num((c.stats as { expected?: number }).expected ?? null)}</td><td className="hide-sm nowrap">{fmtDate(c.started_at)}</td><td className="hide-sm nowrap">{fmtDate(c.closed_at)}</td></tr>} /></tbody></table></div>}
+      <ListFoot list={list} />
       {form && <CountForm onClose={() => setForm(false)} onCreated={(c) => nav(`/inventory/counts/${c.id}`)} />}
+      {rep.node}
     </div>
   );
 }

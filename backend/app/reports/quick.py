@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
-from ..eol.os_labels import attach_os_labels
+from ..eol.os_labels import attach_os_labels, matching_label_ids
 from ..ksc import events as EV
 from ..ksc import hosts as H
 from ..ksc import protection as P
@@ -25,12 +25,13 @@ from ..ksc import vulns as V
 from ..ksc.driver import KscError, SourceClient
 from ..search import any_field, matcher
 
-QUICK_KINDS = ("quick_detections", "quick_sessions", "quick_vulns", "quick_hosts", "quick_protection", "quick_events", "quick_extvulns", "quick_eol", "quick_devices", "quick_overview", "quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")
+QUICK_KINDS = ("quick_catalog", "quick_triage", "quick_detections", "quick_sessions", "quick_vulns", "quick_hosts", "quick_protection", "quick_events", "quick_extvulns", "quick_eol", "quick_devices", "quick_overview", "quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")
 NO_KSC = ("quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")          # строятся без источника KSC (своя внутренняя база)
+GROUP_FILTER_KINDS = {"quick_ad", "quick_events"}
 LOCAL_SOURCE_NAMES = {"quick_bi": "BI", "quick_hier": "Иерархия", "quick_ad": "Active Directory",
                       "quick_adaudit": "Аудит домена", "quick_admin": "KAV Checker", "quick_inv": "Инвентаризация",
                       "quick_employee_protection": "Защита сотрудников"}
-KIND_TITLE = {"quick_detections": "Топ-10 ПК по срабатываниям", "quick_sessions": "Сейчас в системе", "quick_zone": "Состояние безопасности зоны", "quick_vulns": "Уязвимости", "quick_hosts": "Компьютеры", "quick_protection": "Состояние защиты", "quick_events": "События безопасности", "quick_extvulns": "Уязвимости по внешним базам", "quick_eol": "EOL в инфраструктуре", "quick_devices": "Устройства и пользователи", "quick_overview": "Сводка инфраструктуры", "quick_pentest": "Результаты Pentest", "quick_hunt": "Результаты целевого поиска уязвимостей", "quick_bi": "Владельцы устройств (BI)", "quick_hier": "Иерархия. Предприятие", "quick_ad": "Active Directory", "quick_adaudit": "Аудит домена", "quick_admin": "Администрирование", "quick_inv": "Инвентаризация", "quick_employee_protection": "Антивирусная защита сотрудников"}
+KIND_TITLE = {"quick_catalog": "Каталог программ", "quick_triage": "Решения по уязвимостям", "quick_detections": "Топ-10 ПК по срабатываниям", "quick_sessions": "Сейчас в системе", "quick_zone": "Состояние безопасности зоны", "quick_vulns": "Уязвимости", "quick_hosts": "Компьютеры", "quick_protection": "Состояние защиты", "quick_events": "События безопасности", "quick_extvulns": "Уязвимости по внешним базам", "quick_eol": "EOL в инфраструктуре", "quick_devices": "Устройства и пользователи", "quick_overview": "Сводка инфраструктуры", "quick_pentest": "Результаты Pentest", "quick_hunt": "Результаты целевого поиска уязвимостей", "quick_bi": "Владельцы устройств (BI)", "quick_hier": "Иерархия. Предприятие", "quick_ad": "Active Directory", "quick_adaudit": "Аудит домена", "quick_admin": "Администрирование", "quick_inv": "Инвентаризация", "quick_employee_protection": "Антивирусная защита сотрудников"}
 SEV_RU = {"critical": "Критическая", "high": "Высокая", "warning": "Предупреждение"}
 SEV_RANK = {"critical": 3, "high": 2, "warning": 1}
 ONLINE_RU = {True: "в сети", False: "не в сети", None: "нет данных"}
@@ -46,6 +47,9 @@ class Ctx:
     progress: Callable[[str], None] = lambda _t: None
     cancelled: Callable[[], bool] = lambda: False
     protection_loader: Callable | None = None         # асинхронный источник набора «Состояния защиты» (кэш страницы); без него набор читается из KSC
+    vuln_list_loader: Callable | None = None
+    vuln_hosts_loader: Callable | None = None
+    vuln_products_loader: Callable | None = None
     sm: object | None = None                          # фабрика сессий внутренней базы (отчёты по внешним базам уязвимостей)
     source_id: object | None = None
     zone_name: str = ""
@@ -152,12 +156,68 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             notes.append(f"В KSC нет уязвимости с идентификатором: {', '.join(missing)}. По ним в отчёте данных нет.")
     sev = {"critical": 4, "high": 2, "warning": 1}.get(p.get("severity") or "")
     vp_ids, host_ids, names = [int(i) for i in p.get("vp_ids") or []], [int(i) for i in p.get("host_ids") or []], list(p.get("product_names") or [])
-    if cves and not (descr_ids or vp_ids or host_ids or names):
-        raw = []                                                                    # выбраны только CVE, которых в KSC нет: пустой результат с пояснением, не ошибка
-    else:
-        raw = await V.detail_rows(client, descr_ids=descr_ids, vp_ids=vp_ids, product_names=names, host_ids=host_ids, severity=sev, patchable=bool(p.get("patchable")),
-                                  max_rows=ctx.max_rows, progress=ctx.progress, cancelled=ctx.cancelled)
     groups = await H.groups_map(client)
+    if p.get("describe_hosts"):
+        ctx.progress("отбор компьютеров по условиям списка")
+        filters = {"cve": p.get("cve_like") or "", "product": p.get("product_like") or "",
+                   "product_id": vp_ids[0] if vp_ids else None, "product_name": names[0] if names else None, "descr_id": None}
+        if ctx.vuln_hosts_loader:
+            aggregate = await ctx.vuln_hosts_loader(ctx.source_id, filters)
+        else:
+            rows = await V.hosts_aggregate(client, **filters)
+            aggregate = V.host_aggregate_rows(rows, groups, ctx.now, ctx.exclude_slaves)
+        selected = set(host_ids)
+        candidates = {r["host_id"]: r for r in aggregate if not selected or r["host_id"] in selected}
+        allowed, _ = apply_scope(candidates, p, ctx)
+        matched = V.select_hosts([r for hid, r in candidates.items() if hid in allowed], q=p.get("q"), group=p.get("group_contains"), severity=p.get("severity"),
+                                  patchable=bool(p.get("patchable")), columns=p)
+        host_ids = [r["host_id"] for r in matched]
+        if len(host_ids) > 5000:
+            raise KscError("too_many_rows", f"Компьютеров в выборке {len(host_ids)}. Уточните фильтры до 5 000 компьютеров.")
+    if p.get("describe_selection"):
+        days = None if p.get("include_inactive") else _days(p, ctx)
+        ctx.progress("отбор уязвимостей по условиям списка")
+        base = await ctx.vuln_list_loader(ctx.source_id, days) if ctx.vuln_list_loader else await V.descr_list(client, active_days=days, exclude_slaves=ctx.exclude_slaves)
+        eligible = {r["descr_id"] for r in V.select_descriptions(base, p)}
+        descr_ids = sorted(eligible.intersection(descr_ids) if descr_ids else eligible)
+        if len(descr_ids) > 5000:
+            raise KscError("too_many_rows", f"Уязвимостей в выборке {len(descr_ids)}. Уточните фильтры до 5 000 уязвимостей.")
+    unidentified_product = bool(p.get("describe_hosts") and V.PRODUCT_NOT_IDENTIFIED in names)
+    if unidentified_product:
+        names = [name for name in names if name != V.PRODUCT_NOT_IDENTIFIED]
+    if p.get("describe_products"):
+        days = None if p.get("include_inactive") else _days(p, ctx)
+        cve = p.get("cve_like") or ""
+        ctx.progress("отбор программ по условиям списка")
+        base = (await ctx.vuln_products_loader(ctx.source_id, days, cve) if ctx.vuln_products_loader
+                else await V.products_aggregate(client, active_days=days, exclude_slaves=ctx.exclude_slaves, cve=cve))
+        chosen_ids, chosen_names = set(vp_ids), set(names)
+        matching = V.select_products(V.product_aggregate_rows(base), p)
+        if chosen_ids or chosen_names:
+            matching = [r for r in matching if r["product_id"] in chosen_ids or (r["product_id"] is None and r["name"] in chosen_names)]
+        vp_ids = [r["product_id"] for r in matching if r["product_id"] is not None]
+        names = [r["name"] for r in matching if r["product_id"] is None and r["name"] != V.PRODUCT_NOT_IDENTIFIED]
+        unidentified_product = any(r["product_id"] is None and r["name"] == V.PRODUCT_NOT_IDENTIFIED for r in matching)
+        if len(vp_ids) > 5000 or len(names) > 50:
+            raise KscError("too_many_rows", "Уточните фильтры. В отчёт может войти до 5 000 программ справочника KSC и до 50 программ без кода справочника.")
+    no_selection = ((p.get("describe_selection") and not descr_ids) or (p.get("describe_hosts") and not host_ids)
+                    or (p.get("describe_products") and not (vp_ids or names or unidentified_product)))
+    if no_selection or (cves and not (descr_ids or vp_ids or host_ids or names)):
+        raw = []
+    else:
+        extra_scope = {}
+        if p.get("describe_hosts") or p.get("describe_products"):
+            extra_scope["cve_like"] = p.get("cve_like") or ""
+        if p.get("describe_hosts"):
+            extra_scope["product_like"] = p.get("product_like") or ""
+        if unidentified_product:
+            extra_scope["unidentified_product"] = True
+        # В списках компьютеров и программ опасность относится к группе обнаружений.
+        # У компьютера исправление может относиться к другой уязвимости этой же группы.
+        row_severity = None if p.get("describe_hosts") or p.get("describe_products") else sev
+        row_patchable = bool(p.get("patchable") and not p.get("describe_hosts"))
+        raw = await V.detail_rows(client, descr_ids=descr_ids, vp_ids=vp_ids, product_names=names, host_ids=host_ids, severity=row_severity, patchable=row_patchable,
+                                  max_rows=ctx.max_rows, progress=ctx.progress, cancelled=ctx.cancelled, **extra_scope)
     hosts: dict[int, dict] = {}
     not_computers = 0
     for r in raw:
@@ -175,7 +235,7 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if gneedle:
         used = [r for r in used if gneedle(hosts[int(r["host_id"])]["group"])]
     pneedle = matcher(p.get("product_like"))
-    if pneedle:
+    if pneedle and not (p.get("describe_hosts") or p.get("describe_products")):
         used = [r for r in used if pneedle(r.get("product") or r.get("app_name") or "")]
     names = await V.names_for(client, sorted({int(r["descr_id"]) for r in used}))
     rows: list[dict] = []
@@ -220,9 +280,26 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                              "уязвимые программы: " + (", ".join(sorted({r['product'] for r in rows})[:10]) or "выбранные") if p.get("vp_ids") or p.get("product_names") else
                                              f"все действующие уязвимости на выбранных компьютерах ({len(p.get('host_ids') or [])})")}]
     if p.get("severity"):
-        conds.append({"label": "Опасность", "text": SEV_RU[p["severity"]]})
+        group_severity = p.get("describe_hosts") or p.get("describe_products")
+        conds.append({"label": "Опасность хотя бы одного обнаружения" if group_severity else "Опасность", "text": SEV_RU[p["severity"]]})
     if p.get("patchable"):
-        conds.append({"label": "Исправление", "text": "только уязвимости, для которых KSC сообщает о доступном исправлении"})
+        conds.append({"label": "Исправление", "text": "компьютеры хотя бы с одной уязвимостью с доступным исправлением" if p.get("describe_hosts")
+                      else "только уязвимости, для которых KSC сообщает о доступном исправлении"})
+    if p.get("describe_selection"):
+        for key, title in {"vuln_search": "Поиск уязвимостей", "software": "Затронутая программа", "hosts_min": "Компьютеров от", "hosts_max": "Компьютеров до",
+                           "detections_min": "Обнаружений от", "detections_max": "Обнаружений до"}.items():
+            if (value := p.get(key)) is not None and value != "":
+                conds.append({"label": title, "text": str(value)})
+        if fix := p.get("fix"):
+            conds.append({"label": "Исправление в карточке", "text": "доступно" if fix == "available" else "сведений нет"})
+    if p.get("describe_hosts"):
+        for key, title in {**V.HOST_COLUMN_LABELS, "cve_like": "CVE", "product_like": "Затронутая программа"}.items():
+            if (value := p.get(key)) is not None and value != "":
+                conds.append({"label": title, "text": str(value)})
+    if p.get("describe_products"):
+        for key, title in {**V.PRODUCT_COLUMN_LABELS, "cve_like": "CVE", "product_like": "Программа"}.items():
+            if (value := p.get(key)) is not None and value != "":
+                conds.append({"label": title, "text": str(value)})
     conds += scope_conditions(p, ctx)
     notes += scope_notes(info, p, ctx)
     if not_computers:
@@ -297,19 +374,30 @@ async def _host_protection(client: SourceClient, ids: list[int], groups: dict, c
 
 async def _hosts_by_filter(client: SourceClient, p: dict, ctx: Ctx) -> list[int]:
     """Компьютеры по условиям страницы (без ручного выбора): все подходящие, постранично, не больше предела отчёта; зона — по подготовленному составу."""
-    where, params = H.hosts_where(qtext=p.get("q") or "", group_contains=p.get("group_contains") or "", os_contains=p.get("os_contains") or "",
-                                  active_days=None if p.get("include_inactive") else _days(p, ctx), inactive_only=bool(p.get("inactive_only")), exclude_slaves=ctx.exclude_slaves)
+    os_labels = []
+    os = p.get("os_contains") or ""
+    if os and ctx.sm is not None and ctx.source_id is not None:
+        async with ctx.sm() as db:
+            os_labels = await matching_label_ids(db, ctx.source_id, os, limit=30_001)
+        if len(os_labels) > 30_000:
+            raise KscError("params", "По выпуску ОС найдено больше 30 000 компьютеров: сузьте условие")
+    where, params = H.hosts_where(qtext=p.get("q") or "", group_contains=p.get("group_contains") or "", os_contains=os, os_labels=os_labels,
+                                  active_days=None if p.get("include_inactive") else _days(p, ctx), inactive_only=bool(p.get("inactive_only")), exclude_slaves=ctx.exclude_slaves,
+                                  search_users=ctx.features.get("users", {}).get("ok", False), ip=p.get("ip") or "", connected_from=p.get("connected_from"), connected_to=p.get("connected_to"), online_state=p.get("online_state") or "")
     if ctx.zone_hosts is not None:
         where += f" AND h.nId IN ({q.ids_list(sorted(ctx.zone_hosts))})" if ctx.zone_hosts else " AND 1 = 0"
     out: list[int] = []
-    step = 2000
-    while len(out) < ctx.max_rows:
-        rows = await client.run(q.HOSTS_PAGE.format(where=where, order="h.nId"), {**params, "offset": len(out), "limit": step}, max_rows=step)
+    while True:
+        if ctx.cancelled():
+            raise RuntimeError("cancelled")
+        limit = min(2000, ctx.max_rows - len(out) + 1)
+        rows = await client.run(q.HOSTS_PAGE.format(where=where, order="h.nId"), {**params, "offset": len(out), "limit": limit}, max_rows=limit)
         out += [int(r["host_id"]) for r in rows]
+        if len(out) > ctx.max_rows:
+            raise KscError("too_many_rows", f"Под условия подходит больше {ctx.max_rows} компьютеров: сузьте условия или повысьте предел в «Администрирование → Общие настройки»")
         ctx.progress(f"компьютеры: {len(out)}")
-        if len(rows) < step:
+        if len(rows) < limit:
             return out
-    raise KscError("too_many_rows", f"Под условия подходит больше {ctx.max_rows} компьютеров: сузьте условия или повысьте предел в «Администрирование → Общие настройки»")
 
 
 EVENT_DAYS = 30                 # как вкладка «События» карточки компьютера
@@ -517,6 +605,13 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     conds = [{"label": "Компьютеры", "text": ", ".join(r["name"] for r in rows[:10]) + (f" и ещё {len(rows) - 10}" if len(rows) > 10 else "")},
              {"label": "Разделы", "text": ", ".join(label for key, label in HOST_SECTION_TITLE if key == "protection" or (asked if ctx.light else avail).get(key))},
              {"label": "Источник KSC", "text": ctx.source_name}, {"label": "Порог баз / полной проверки", "text": f"{bases_days} / {scan_days} сут"}]
+    if by_filter:
+        for key, label in (("q", "Поиск"), ("group_contains", "Группа администрирования"), ("os_contains", "ОС"),
+                           ("zone", "Зона ответственности"), ("ip", "IP-адрес"), ("connected_from", "Подключение с (UTC)"), ("connected_to", "Подключение по (UTC)")):
+            if value := p.get(key):
+                conds.append({"label": label, "text": (ctx.zone_name or value) if key == "zone" else value})
+        if state := p.get("online_state"):
+            conds.append({"label": "Онлайн", "text": P.ONLINE_LABEL[state]})
     metrics = [metric("hosts", "Компьютеров в отчёте", len(rows)), metric("online", "В сети сейчас", on, f"не в сети: {sum(1 for r in rows if r['online_raw'] is False)}; нет данных: {sum(1 for r in rows if r['online_raw'] is None)}"),
                metric("problems", "С проблемами защиты", sum(1 for r in rows if r["problems_n"]), "", "danger" if any(r["problems_n"] for r in rows) else "ok")]
     if avail["software"]:
@@ -588,7 +683,8 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         base = [h for h in base if h["host_id"] in ctx.zone_hosts]
     hosts, sc = P.scope(base, now=ctx.now, activity_days=_days(p, ctx), include_inactive=bool(p.get("include_inactive")), online_only=bool(p.get("online_only")), bases_days=bases_days, scan_days=scan_days)
     problem = p.get("problem") or ""
-    items = P.pick(hosts, problem=problem, product=p.get("product") or "", build=p.get("build") or "", q=p.get("q") or "", group=p.get("group_contains") or "", host_ids=[int(i) for i in p.get("host_ids") or []])
+    items = P.pick(hosts, problem=problem, product=p.get("product") or "", build=p.get("build") or "", q=p.get("q") or "", group=p.get("group_contains") or "",
+                   host_ids=[int(i) for i in p.get("host_ids") or []], hw_level=p.get("hw_level") or "", columns=p)
     counts = Counter(x for h in hosts for x in h["problems"])
     rows = []
     for h in sorted(items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower())):
@@ -601,6 +697,11 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     conds = [{"label": "Категория", "text": title if problem else "все компьютеры области"}]
     if p.get("product"):
         conds.append({"label": "Версия продукта", "text": f"{p['product']} {p.get('build') or ''}".strip()})
+    for key, label in P.COLUMN_LABELS.items():
+        if value := p.get(key):
+            conds.append({"label": label, "text": P.ONLINE_LABEL[value] if key == "online_state" else str(value)})
+    if p.get("hw_level"):
+        conds.append({"label": "Уровень проблемы ресурсов", "text": "Критический" if p["hw_level"] == "critical" else "Предупреждение"})
     if p.get("host_ids"):
         conds.append({"label": "Выбрано компьютеров", "text": str(len(p["host_ids"]))})
     conds += scope_conditions(p, ctx) + [{"label": "Порог баз / полной проверки", "text": f"{bases_days} / {scan_days} сут"}]
@@ -648,7 +749,7 @@ async def build_events(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     event_ids = [int(i) for i in p.get("event_ids") or []]
     ctx.progress("чтение событий")
     try:
-        rows_raw = await EV.all_rows(client, days=days, types=types, host_id=p.get("host_id") or None, qtext=p.get("q") or "", threat=p.get("threat") or "", event_ids=event_ids, max_rows=ctx.max_rows)
+        rows_raw = await EV.all_rows(client, days=days, types=types, host_id=p.get("host_id") or None, qtext=p.get("q") or "", threat=p.get("threat") or "", event_ids=event_ids, max_rows=ctx.max_rows, columns=p)
     except KscError as exc:
         if exc.code != "too_many_rows":
             raise
@@ -670,6 +771,9 @@ async def build_events(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         conds.append({"label": "Угроза", "text": p["threat"]})
     if p.get("q"):
         conds.append({"label": "Поиск", "text": f"«{p['q']}»"})
+    for key, label in EV.COLUMN_LABELS.items():
+        if value := p.get(key):
+            conds.append({"label": label, "text": EV.TYPES[value][1] if key == "event_type" else value})
     if event_ids:
         conds.append({"label": "Выбрано событий", "text": str(len(event_ids))})
     top_h: dict = {}
@@ -750,6 +854,10 @@ BUILDERS = {"quick_vulns": build_vulns, "quick_hosts": build_hosts, "quick_prote
 
 
 async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict:
+    if kind == "quick_triage" and kind not in BUILDERS:
+        from .quick_triage import build_triage
+
+        BUILDERS[kind] = build_triage
     if kind == "quick_extvulns" and kind not in BUILDERS:
         from .quick_ext import build_extvulns  # noqa: PLC0415 — отложенный импорт: модуль использует помощники этого файла
 
@@ -778,6 +886,10 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
         from .quick_hunt import build_hunt  # noqa: PLC0415
 
         BUILDERS[kind] = build_hunt
+    if kind == "quick_catalog" and kind not in BUILDERS:
+        from .quick_catalog import build_catalog  # noqa: PLC0415
+
+        BUILDERS[kind] = build_catalog
     if kind == "quick_bi" and kind not in BUILDERS:
         from .quick_bi import build_bi  # noqa: PLC0415
 
@@ -815,16 +927,16 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
     else:
         doc = await BUILDERS[kind](client, params, ctx)
     if (kind in ("quick_employee_protection", "quick_hosts", "quick_pentest") and ctx.light and doc.get("selection_total", 0) > len(doc["tables"][0]["rows"])
-            and (params.get("sort") or params.get("group"))):
+            and (params.get("sort") or params.get("group_by") or params.get("group"))):
         doc["notes"].append("Предпросмотр показывает образец строк. Сортировка и группировка применяются ко всему готовому отчёту.")
-        params = {**params, "sort": "", "group": ""}
+        params = {**params, "sort": "", "group_by": ""}
     doc.update(kind=kind, generated_at=ctx.now.isoformat(timespec="seconds"), source="" if kind in NO_KSC else ctx.source_name, org=ctx.org)      # автономный Pentest не принадлежит источнику KSC
     return shape(kind, doc, params)
 
 
 # Таблицы, которые входят только в подробный отчёт: построчные перечни (обнаружения, компьютеры, устройства, события). В кратком остаются сводные таблицы и показатели.
 DETAIL_TABLES = {"quick_vulns": {"rows", "hosts"}, "quick_extvulns": {"rows", "hosts"}, "quick_hosts": {"hosts", "protection", "software", "vulns", "vulns_groups", "eol", "events", "hardware"}, "quick_protection": {"hosts"}, "quick_events": {"rows", "hosts"},
-                 "quick_eol": {"devices"}, "quick_devices": {"devices"}, "quick_overview": {"hosts"}, "quick_pentest": {"hosts", "ports", "hits", "skipped"}, "quick_hunt": {"coverage"}, "quick_bi": {"rows"}, "quick_hier": {"rows"}, "quick_ad": {"rows"}, "quick_adaudit": {"rows"}, "quick_admin": {"rows"}, "quick_inv": {"rows"}, "quick_employee_protection": {"rows"}}
+                 "quick_eol": {"devices"}, "quick_devices": {"devices"}, "quick_overview": {"hosts"}, "quick_pentest": {"hosts", "ports", "hits", "skipped"}, "quick_hunt": {"coverage"}, "quick_bi": {"rows"}, "quick_catalog": {"rows"}, "quick_hier": {"rows"}, "quick_ad": {"rows"}, "quick_adaudit": {"rows"}, "quick_admin": {"rows"}, "quick_inv": {"rows"}, "quick_employee_protection": {"rows"}}
 
 
 def shape(kind: str, doc: dict, p: dict) -> dict:
@@ -847,7 +959,10 @@ def shape(kind: str, doc: dict, p: dict) -> dict:
         picked = [by[k] for k in p["columns"] if k in by]
         if picked:
             tables[0] = {**main, "columns": picked}
-    tables = _order_and_group(tables, p)
+    group_by = p.get("group_by")
+    if group_by is None and kind not in GROUP_FILTER_KINDS:
+        group_by = p.get("group")
+    tables = _order_and_group(tables, p.get("sort") or "", bool(p.get("desc")), group_by or "")
     return {**doc, "tables": tables}
 
 
@@ -860,16 +975,15 @@ def _sort_key(v):
     return (0, 0, str(v).casefold())
 
 
-def _order_and_group(tables: list[dict], p: dict) -> list[dict]:
+def _order_and_group(tables: list[dict], srt: str, desc: bool, grp: str) -> list[dict]:
     """Сортировка и группировка основной таблицы по выбору пользователя в конструкторе: строки упорядочиваются (группа — первой), а к отчёту добавляется сводка «число строк по группам»."""
     main = tables[0] if tables else None
     keys = {c["key"] for c in main["columns"]} if main else set()
-    srt, grp = p.get("sort") or "", p.get("group") or ""
     if main is None or ((srt not in keys) and (grp not in keys)):
         return tables
     rows = list(main["rows"])
     if srt in keys:
-        rows.sort(key=lambda r: _sort_key(r.get(srt)), reverse=bool(p.get("desc")))
+        rows.sort(key=lambda r: _sort_key(r.get(srt)), reverse=desc)
     out = [{**main, "rows": rows}, *tables[1:]]
     if grp in keys:
         rows.sort(key=lambda r: _sort_key(r.get(grp)))                            # устойчивая: внутри группы порядок сортировки сохраняется

@@ -7,6 +7,7 @@ import hashlib
 import re
 from collections import defaultdict
 from datetime import timedelta, timezone
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -23,6 +24,7 @@ from ..devices.users import qualified_address
 from ..employee_protection import service as protection
 from ..inventory import core as C
 from ..inventory import model as M
+from ..inventory.query import PeopleColumns, people_counts, people_where
 from ..inventory import logon_import, owners
 from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource, utcnow
 from ..search import column_like
@@ -494,22 +496,23 @@ async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depend
     return {"owner_id": person.id, "owner": person.name, "version": asset.version}
 
 
+class PeoplePage(PeopleColumns):
+    q: str = Field(default="", max_length=200)
+    with_bi: bool = True
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=500)
+
+
 @router.get("/people")
-async def people(q: str = Query("", max_length=200), with_bi: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
-                 ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+async def people(filters: Annotated[PeoplePage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Сотрудники учёта с числом закреплённых единиц по ролям. При поиске — также сотрудники BI, ещё не перенесённые в учёт (можно выбрать — запись создастся)."""
-    w = [c for word in q.split()[:5] if (c := column_like(InvPerson.search, word)) is not None]
+    q, offset, limit = filters.q, filters.offset, filters.limit
+    w = people_where(q, filters, ix.acc)
     total = (await db.execute(select(func.count()).select_from(InvPerson).where(*w))).scalar_one()
-    rows = (await db.execute(select(InvPerson).where(*w).order_by(InvPerson.active.desc(), InvPerson.name).offset(offset).limit(limit))).scalars().all()
-    counts: dict[int, dict] = defaultdict(dict)
-    if rows:
-        ids = [p.id for p in rows]
-        for f in M.PEOPLE_FIELDS:
-            col = getattr(InvAsset, f)
-            for pid, n in (await db.execute(select(col, func.count()).where(col.in_(ids), InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(col))).all():
-                counts[pid][f[:-3]] = n
+    rows = (await db.execute(select(InvPerson).where(*w).order_by(InvPerson.active.desc(), InvPerson.name, InvPerson.id).offset(offset).limit(limit))).scalars().all()
+    counts = await people_counts(db, [p.id for p in rows], ix.acc)
     bi = []
-    if q.strip() and with_bi and ix.su.is_analyst and offset == 0:
+    if q.strip() and filters.with_bi and ix.su.is_analyst and offset == 0:
         have = {(p.email or "").casefold() for p in rows if p.email}
         bw = [c for word in q.split()[:5] if (c := column_like(BiPerson.search, word)) is not None]
         for b in (await db.execute(select(BiPerson).where(*bw, BiPerson.present.is_(True)).order_by(BiPerson.full_name).limit(15))).scalars():

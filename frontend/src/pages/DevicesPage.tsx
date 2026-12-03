@@ -5,7 +5,7 @@ import { NoSource, type Ctx } from "../App";
 import { CompactList } from "../components/CompactList";
 import { Modal } from "../components/Dialogs";
 import { EolBadge, EolDates, EolSev } from "../components/EolBits";
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
@@ -56,17 +56,26 @@ export default function DevicesPage({ ctx }: { ctx: Ctx }) {
 }
 
 /** Устройства KSC: единая таблица устройств с пользователями, зонами и EOL; поиск по имени, IP (адрес, сеть CIDR, диапазон, маска) и логину. */
+const DEVICE_COLUMNS = { group: "", ip: "", connected_from: "", connected_to: "", week_min: "", week_max: "", critical_min: "", critical_max: "" };
+const DEVICE_COLUMN_LABELS = { group: "Группа", ip: "IP-адрес", connected_from: "Подключение с", connected_to: "Подключение по",
+  week_min: "За 7 суток от", week_max: "За 7 суток до", critical_min: "Критических EOL от", critical_max: "Критических EOL до" };
+
 function DeviceList({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const [q, setQ] = useKept("dev.q", ""); const [applied, setApplied] = useState(q);
   const [zone, setZone] = useKept("dev.zone", ""); const [eol, setEol] = useKept("dev.eol", ""); const [osq, setOsq] = useKept("dev.os", ""); const [uq, setUq] = useKept("dev.user", "");
   const [srcId, setSrcId] = useKept("dev.src", ""); const [all, setAll] = useKept("dev.all", false); const [service, setService] = useKept("dev.service", false);
+  const [columns, setColumns] = useKept("dev.columns", DEVICE_COLUMNS);
+  const setColumn = (key: keyof typeof DEVICE_COLUMNS, value: string) => setColumns({ ...columns, [key]: value });
+  const columnChips = (Object.keys(DEVICE_COLUMNS) as (keyof typeof DEVICE_COLUMNS)[]).filter((key) => columns[key]).map((key) => ({
+    id: key, label: `${DEVICE_COLUMN_LABELS[key]}: ${columns[key]}`, onRemove: () => setColumn(key, ""),
+  }));
   const [sort, setSort] = useKept("dev.sort", "name"); const [desc, setDesc] = useKept("dev.desc", false);
   const [status, setStatus] = useState<DevicesStatus | null>(null); const [toast, show] = useToast(); const [report, setReport] = useState(false);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 400); return () => window.clearTimeout(t); }, [q]);
   useEffect(() => { if (ctx.current) api.devices.status().then(setStatus).catch(() => setStatus(null)); }, [ctx.current, ctx.all]);
-  const list = useInfinite<DeviceRow>(`dev:${ctx.current?.id}:${ctx.all}`, [applied, zone, eol, osq, uq, srcId, all, service, sort, desc],
-    (offset, limit) => api.devices.list({ q: applied, zone, eol, os: osq, user: uq, source_id: ctx.all ? srcId : "", all_hosts: all || undefined, show_service: service || undefined, sort, desc, offset, limit }), 50, { snapshotKey: "snapshot" });
+  const list = useInfinite<DeviceRow>(`dev:${ctx.current?.id}:${ctx.all}`, [applied, zone, eol, osq, uq, srcId, all, service, sort, desc, columns],
+    (offset, limit) => api.devices.list({ ...columns, q: applied, zone, eol, os: osq, user: uq, source_id: ctx.all ? srcId : "", all_hosts: all || undefined, show_service: service || undefined, sort, desc, offset, limit }), 50, { snapshotKey: "snapshot" });
   const extra = list.extra as { limits?: string; not_ready?: string[]; stale_sources?: string[] } | null;
   const multi = ctx.all;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
@@ -82,6 +91,14 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя, логин или IP: srv-*, ivanov, 192.0.2.0/24, 10.1.2.5-40, 10.1.*", label: "Поиск устройств" }}
         primary={<Segmented<string> label="EOL" value={eol} onChange={setEol} options={[["", "Все"], ["any", "С проблемами поддержки"], ["eol", "С EOL"], ["none", "Без проблем"]]} />}
         more={<>
+          <label className="field">IP-адрес<input value={columns.ip} onChange={(e) => setColumn("ip", e.target.value)} placeholder="192.0.2.0/24" /></label>
+          <label className="field">Группа администрирования<input value={columns.group} onChange={(e) => setColumn("group", e.target.value)} /></label>
+          <FilterRange label="Подключение к KSC (UTC)" type="date" from={columns.connected_from} to={columns.connected_to}
+            onFrom={(v) => setColumn("connected_from", v)} onTo={(v) => setColumn("connected_to", v)} />
+          <FilterRange label="Пользователей за 7 суток" type="number" min={0} from={columns.week_min} to={columns.week_max}
+            onFrom={(v) => setColumn("week_min", v)} onTo={(v) => setColumn("week_max", v)} />
+          <FilterRange label="Критических EOL" type="number" min={0} from={columns.critical_min} to={columns.critical_max}
+            onFrom={(v) => setColumn("critical_min", v)} onTo={(v) => setColumn("critical_max", v)} />
           <label className="field">ОС<input value={osq} onChange={(e) => setOsq(e.target.value)} placeholder="Windows 10*" /></label>
           <label className="field">Пользователь<input value={uq} onChange={(e) => setUq(e.target.value)} placeholder="логин" /></label>
           {ctx.all && <label className="field">Источник KSC<select value={srcId} onChange={(e) => setSrcId(e.target.value)}><option value="">Все</option>{ctx.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
@@ -89,12 +106,12 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
           <label className="check"><input type="checkbox" className="switch" checked={service} onChange={(e) => setService(e.target.checked)} />Показывать служебные и системные учётные записи</label>
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Включая давно не подключавшиеся устройства</label>
         </>}
-        moreActive={[osq, uq, srcId && ctx.all ? srcId : "", zone, service ? "1" : "", all ? "1" : ""].filter(Boolean).length}
-        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(eol ? [{ id: "eol", label: `EOL: ${{ any: "с проблемами", eol: "с EOL", none: "без проблем" }[eol]}`, onRemove: () => setEol("") }] : []),
+        moreActive={[osq, uq, srcId && ctx.all ? srcId : "", zone, service ? "1" : "", all ? "1" : ""].filter(Boolean).length + columnChips.length}
+        chips={[...columnChips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(eol ? [{ id: "eol", label: `EOL: ${{ any: "с проблемами", eol: "с EOL", none: "без проблем" }[eol]}`, onRemove: () => setEol("") }] : []),
           ...(osq ? [{ id: "os", label: `ОС: ${osq}`, onRemove: () => setOsq("") }] : []), ...(uq ? [{ id: "user", label: `Пользователь: ${uq}`, onRemove: () => setUq("") }] : []),
           ...(srcId && ctx.all ? [{ id: "src", label: `Источник: ${ctx.sources.find((s) => s.id === srcId)?.name ?? ""}`, onRemove: () => setSrcId("") }] : []), ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []),
           ...(service ? [{ id: "svc", label: "Со служебными учётными записями", onRemove: () => setService(false) }] : []), ...(all ? [{ id: "all", label: "Включая неактивные", onRemove: () => setAll(false) }] : [])]}
-        onReset={() => { setQ(""); setEol(""); setOsq(""); setUq(""); setSrcId(""); setZone(""); setService(false); setAll(false); }}
+        onReset={() => { setQ(""); setEol(""); setOsq(""); setUq(""); setSrcId(""); setZone(""); setService(false); setAll(false); setColumns(DEVICE_COLUMNS); }}
         count={{ n: list.initial ? null : list.total, noun: ["устройство", "устройства", "устройств"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
         extra={canPoll ? <button type="button" className="btn ghost mini" onClick={poll} title="Опросить KSC о вошедших пользователях сейчас"><Icon name="refresh" size={15} />Опросить пользователей</button> : undefined}
         report={canPoll ? { onClick: () => setReport(true), title: "Отчёт по всем устройствам, подходящим под фильтры страницы (пользователи — полными списками)" } : null} />
@@ -131,7 +148,7 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
       {extra?.limits && <details className="disclosure"><summary>Что известно о пользователях и чего нет в KSC</summary><p className="small">{extra.limits}</p>
         {status && <ul className="small">{status.items.map((s) => <li key={s.source_id}>{s.source}: {s.polled_at ? `последний опрос ${fmt(s.polled_at)}` : "опроса ещё не было"}{s.first_poll_at ? `, наблюдения ведутся с ${fmtDate(s.first_poll_at)}` : ""}.</li>)}</ul>}</details>}
       {report && <QuickReportPanel kind="quick_devices" title="Отчёт: устройства и пользователи" lede="Все устройства, подходящие под фильтры страницы, с пользователями, зонами и признаком EOL" options={{ scope: false }}
-        params={{ q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined }}
+        params={{ ...Object.fromEntries(Object.entries(columns).filter(([key, value]) => key !== "group" && value)), ksc_group: columns.group || undefined, q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined }}
         sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canPoll} onClose={() => setReport(false)} />}
       {card && <CardModal id={card} service={service} onClose={() => setSp((p) => { p.delete("card"); return p; }, { replace: true })} ctx={ctx} />}
       {toast}

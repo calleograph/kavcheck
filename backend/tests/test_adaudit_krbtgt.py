@@ -1,11 +1,11 @@
 """Давность пароля основной записи Kerberos в снимке аудита."""
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 
 from app.ad import filters as F
 from app.adaudit import krbtgt as KR
 from app.adaudit import service as AS
-from app.models import AdAuditAccount, AdAuditRun
+from app.models import AdAuditAccount, AdAuditDecision, AdAuditRun
 from app.reports.quick import Ctx
 from app.reports.quick_adaudit import build_adaudit
 from tests.ad_fake import BASE, DOM_SID, entry, user
@@ -32,15 +32,45 @@ async def test_root_krbtgt_health_survives_ou_and_active_filters(client, app, mo
     health = {"password_set_at": ago(181).isoformat(), "age_days": 181, "threshold_days": 180, "status": "overdue"}
     assert run.coverage["krbtgt_password_set_at"] == health["password_set_at"]
     assert (await client.get(endpoint)).json() == {"krbtgt": health, "run_id": str(run.id), "run_at": NOW.isoformat(), "domain": run.domain}
-    assert (await client.get("/api/v1/adaudit/state")).json()["krbtgt"] == health
+    state = (await client.get("/api/v1/adaudit/state", params={"exclude_ou": "Users"})).json()
+    assert state["krbtgt"] == health
+    assert any(row["code"] == KR.CODE and row["severity"] == "critical" and row["open"] == 1 for row in state["by_code"])
     assert (await client.get("/api/v1/adaudit/accounts", params={"q": "krbtgt", "include_inactive": True})).json()["total"] == 2
+
+    findings_url = "/api/v1/adaudit/findings"
+    p = {"run": str(run.id), "exclude_ou": "Users", "decision": "unresolved", "code": KR.CODE, "limit": 1}
+    found = (await client.get(findings_url, params=p)).json()
+    assert found["total"] == 1 and found["items"][0]["guid"] == ""
+    assert found["items"][0]["severity"] == "critical" and "181" in found["items"][0]["basis"]
+    assert (await client.get(findings_url, params={**p, "offset": 1})).json()["items"] == []
+    for option in ({"ou": "Users"}, {"severity": "high"}, {"decision": "exception"}, {"finding_basis": "absent"},
+                   {"q": "example"}, {"status": "review"}, {"carried": True}):
+        assert (await client.get(findings_url, params={**p, **option})).json()["total"] == 0
+
+    # Page size one exercises the offset adjustment for rows after the domain violation.
+    all_rows = (await client.get(findings_url)).json()
+    assert all_rows["items"][0]["code"] == KR.CODE and all_rows["total"] > 1
+    assert (await client.get(findings_url, params={"q": "*", "ou": "***"})).json() == all_rows
+    page2 = (await client.get(findings_url, params={"offset": 1, "limit": 1})).json()
+    assert page2["total"] == all_rows["total"] and page2["items"][0]["key"] == all_rows["items"][1]["key"]
+    row = page2["items"][0]
+    async with app.state.session_maker() as db:
+        db.add(AdAuditDecision(key=row["key"], guid=row["guid"], code=row["code"], state="exception", due=date.today() - timedelta(days=1)))
+        await db.commit()
+    unresolved = (await client.get(findings_url, params={"decision": "unresolved"})).json()
+    scoped = (await client.get("/api/v1/adaudit/state")).json()
+    assert scoped["exceptions"] == 0 and scoped["open"] == unresolved["total"]
 
     preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_adaudit", "params": {
         "view": "krbtgt", "run": str(run.id), "include_inactive": False, "ou": "demonstration-only"}})
     assert preview.status_code == 200 and preview.json()["items"][0]["age_days"] == 181
     ctx = Ctx("Аудит домена", 30, sm=app.state.session_maker)
     report = await build_adaudit(None, {"view": "summary", "run": str(run.id)}, ctx)
-    assert any(t["id"] == "krbtgt" and t["rows"][0]["password_set_at"] == health["password_set_at"] for t in report["tables"])
+    tables = {t["id"]: t["rows"] for t in report["tables"]}
+    assert tables["top"][0]["code"] == KR.CODE and tables["top"][0]["basis"] == found["items"][0]["basis"]
+    assert any(row["title"] == KR.TITLE and row["n"] == 1 for row in tables["codes"])
+    report = await build_adaudit(None, {"view": "findings", "run": str(run.id), "code": KR.CODE, "exclude_ou": ["Users"]}, ctx)
+    assert [row["code"] for row in report["tables"][0]["rows"]] == [KR.CODE]
 
     await login(client, "an1", "Sec-Passw0rd-1234")
     assert (await client.get(endpoint)).status_code == 403

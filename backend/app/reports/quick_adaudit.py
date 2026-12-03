@@ -19,6 +19,7 @@ from ..adaudit import diff as DF
 from ..adaudit import group_scope as G
 from ..adaudit import krbtgt as KR
 from ..adaudit import query as Q
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns
 from ..adaudit.service import KIND_RU
 from ..ksc.driver import KscError
 from ..models import AdAuditAccount as A
@@ -91,6 +92,9 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             p = {}  # Общий показатель домена не зависит от отбора учётных записей.
         include = p.get("include_inactive", False)
         exclude_group = p.get("exclude_group") or ()
+        exclude_ou = p.get("exclude_ou") or ()
+        if exclude_ou:
+            cond.append({"label": "Исключая OU", "text": ", ".join(exclude_ou)})
         if exclude_group:
             scope = await G.available(db, run, exclude_group, limit=0)
             cond.append({"label": "Исключить участников групп", "text": ", ".join(
@@ -109,6 +113,9 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                          else "Только с истёкшим сроком действия" if p.get("account_view") == "expired"
                          else "Только активные" if not include or state == "enabled" or view == "active" else "Все состояния"})
         order = (Fd.sev_rank.desc(), Fd.runs_n.desc(), Fd.login)
+        acc_cols = AccountColumns.model_validate(p)
+        find_cols = FindingColumns.model_validate(p)
+        event_cols = EventColumns.model_validate(p)
 
         async def findings(snapshot, *, resolved=False, **kwargs):
             if (snapshot != run and G.membership(snapshot) == "legacy"
@@ -116,14 +123,14 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 note = "Для предыдущей проверки сохранены только названия прямых групп. Отбор по идентификаторам применён там, где есть сведения."
                 if note not in notes:
                     notes.append(note)
-            stmt = Q.findings(snapshot, include_inactive=include, exclude_group=exclude_group, **kwargs)
+            stmt = Q.findings(snapshot, include_inactive=include, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=find_cols, **kwargs)
             if resolved:
-                stmt = Q.resolved(stmt, run, include_inactive=include, state=kwargs.get("state", ""), exclude_group=exclude_group)
+                stmt = Q.resolved(stmt, run, include_inactive=include, state=kwargs.get("state", ""), exclude_group=exclude_group, exclude_ou=exclude_ou)
             return (await db.execute(stmt.order_by(*order))).all()
 
         filters = {k: p[k] for k in ("q", "ou", "category", "code", "severity", "status", "decision", "carried", "state") if p.get(k)}
         async def accs(acc_view="", *, bucket="", where=True):
-            stmt = Q.accounts(run, include_inactive=include, q=q, category=cat, view=acc_view, bucket=bucket, ou=ou, exclude_group=exclude_group).where(where)
+            stmt = Q.accounts(run, include_inactive=include, q=q, category=cat, view=acc_view, bucket=bucket, ou=ou, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=acc_cols).where(where)
             fcount: dict[str, list[str]] = {}
             fq = select(Fd.guid, Fd.title).where(Fd.run_id == run.id, Fd.guid.in_(stmt.with_only_columns(A.guid))).order_by(Fd.sev_rank.desc())
             for guid, title in (await db.execute(fq)).all():
@@ -160,7 +167,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                                "note": "Штатный порядок — смена пароля пользователем (Change Password, событие 4723). Сброс (4724) требует проверки."})
                 metrics.append(metric("pending", "Сброс без последующей смены", len(pend), "", "bad" if pend else ""))
             stmt = Q.event_query(run, include_inactive=include, kind="reset" if view == "resets" else p.get("event_kind") or "",
-                                 q=q, exclude_group=exclude_group)
+                                 q=q, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=event_cols)
             evs = (await db.execute(stmt.order_by(AdPwdEvent.at.desc()).limit(ctx.max_rows + 1))).scalars().all()
             if len(evs) > ctx.max_rows:
                 raise KscError("params", f"Событий больше {ctx.max_rows}. Уточните отбор.")
@@ -175,6 +182,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
         elif view in ("findings", "audit"):
             snapshot = await DF.prev_run(db, run) if p.get("gone") else run
             rows = [_find_row(row, snapshot.started_at) for row in await findings(snapshot, resolved=p.get("gone", False), **filters)] if snapshot else []
+            if snapshot and not p.get("gone") and (domain := await KR.finding(db, snapshot, cols=find_cols, **filters)):
+                rows.insert(0, domain)
             tables.append({"id": "rows", "title": "Устранены с предыдущей проверки" if p.get("gone") else "Замечания", "columns": FIND_COLS, "rows": rows,
                            "note": "Одна строка — замечание (учётная запись × проверка)."})
             if view == "audit":
@@ -188,7 +197,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 sev = Counter(r["severity_ru"] for r in rows)
                 metrics = [metric("all", "Замечаний", len(rows)), *[metric(k, f"Важность: {k}", v) for k, v in sev.most_common(4)]]
         elif view == "groups":
-            g = await DF.groups(db, run, include_inactive=include, exclude_group=exclude_group)
+            g = await DF.groups(db, run, include_inactive=include, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=GroupColumns.model_validate(p), acc=acc_cols)
             rows = []
             for grp in g["items"]:
                 rows += [{"group": grp["group"], **m, "change": "добавлена с прошлой проверки" if m["added"] else ""} for m in grp["members"] if ou_ok(m["ou"]) and (text_ok(m["login"]) or text_ok(m["name"]))]
@@ -203,8 +212,12 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             metrics = [metric("groups", "Групп", len(g["items"])), metric("members", "Участников (уникальных)", len({r["guid"] for r in rows if r["change"] != "исключена с прошлой проверки"})),
                        metric("added", "Добавлено", sum(1 for r in rows if r["change"].startswith("добавлена")), "", "warn"), metric("removed", "Исключено", sum(1 for r in rows if r["change"].startswith("исключена")))]
         elif view == "changes":
-            c = await DF.changes(db, run, include_inactive=include, limit=ctx.max_rows, exclude_group=exclude_group)
-            rows = [x for x in c["items"] if ou_ok(x["ou"]) and (text_ok(x["login"]) or text_ok(x["name"])) and (not p.get("change_kind") or x["kind"] == p["change_kind"])]
+            change_cols = ChangeColumns.model_validate(p)
+            change_cols.change_query = change_cols.change_query or q
+            change_cols.change_ou = change_cols.change_ou or ou
+            c = await DF.changes(db, run, include_inactive=include, limit=ctx.max_rows, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=change_cols,
+                                 state=acc_cols.account_state, kind=p.get("change_kind") or "")
+            rows = c["items"]
             tables.append({"id": "rows", "title": TITLE[view], "columns": [col("kind_ru", "Изменение"), col("login", "Логин"), col("name", "Имя"), col("ou", "Подразделение (OU)"), col("category_ru", "Категория"),
                            col("before", "Было"), col("after", "Стало"), col("state", "Состояние сейчас"), col("created", "Создана (UTC)", "date")], "rows": rows,
                            "note": (f"По сравнению с проверкой от {c['prev'][:10]}." if c["prev"] else "Предыдущей проверки нет: изменения не определяются.") + (f" Показаны первые {ctx.max_rows} записей каждого вида." if c["truncated"] else "")})
@@ -213,7 +226,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             table, indicator = _krbtgt_report(await KR.snapshot(db, run), "rows")
             tables, metrics = [table], [indicator]
         else:
-            tables, metrics, more = await _summary(db, run, await findings(run), include_inactive=include, exclude_group=exclude_group)
+            tables, metrics, more = await _summary(db, run, await findings(run), include_inactive=include, exclude_group=exclude_group, exclude_ou=exclude_ou)
             notes += more
     return {"title": TITLE[view], "subtitle": run.domain, "conditions": cond + ([{"label": "Отбор", "text": p["q"]}] if p.get("q") else []) + ([{"label": "Категория", "text": K.CATEGORY_RU.get(cat, cat)}] if cat else [])
             + ([{"label": "Подразделение (OU)", "text": p["ou"]}] if p.get("ou") else []),
@@ -240,23 +253,27 @@ def policy_text(pol: dict) -> str:
     return "; ".join(p for p in parts if p) or "не сохранена (проверка до версии 0.38.0)"
 
 
-async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_group=()) -> tuple[list[dict], list[dict], list[str]]:
-    s = await Q.stats(db, run, include_inactive=include_inactive, exclude_group=exclude_group)
+async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_group=(), exclude_ou=()) -> tuple[list[dict], list[dict], list[str]]:
+    s = await Q.stats(db, run, include_inactive=include_inactive, exclude_group=exclude_group, exclude_ou=exclude_ou)
     today = date.today()
     active = [row for row in fl if not ((d := row[1]) is not None and d.state == "exception" and (d.due is None or d.due >= today))]
     state_rows = [{"k": k, "v": s.get(key, 0)} for k, key in (("Учётных записей", "accounts"), ("Активных", "enabled"), ("Отключённых", "disabled"), ("Заблокированных", "locked"),
                   ("Пароль без срока действия", "pne"), ("Пароль старше 180 дней", "pwd_gt180"), ("Неиспользуемых", "inactive"),
                   ("Привилегированных", "privileged"), ("Сброс пароля без последующей смены", "reset_pending"), ("Недавно созданных", "new")) if include_inactive or key not in ("disabled", "locked")]
+    domain = await KR.finding(db, run)
     by_code = Counter((f.code, f.title, f.severity) for f, *_rest in active)
+    if domain:
+        by_code[(KR.CODE, KR.TITLE, "critical")] = 1
     code_rows = [{"title": t, "severity_ru": K.SEV_RU[sv], "n": n} for (c, t, sv), n in sorted(by_code.items(), key=lambda x: (-K.SEV_RANK[x[0][2]], -x[1]))]
     by_cat = Counter(K.CATEGORY_RU.get(f.category, f.category) for f, *_rest in active)
     runs = (await db.execute(select(AdAuditRun).where(AdAuditRun.status == "ok", AdAuditRun.started_at <= run.started_at).order_by(AdAuditRun.started_at.desc()).limit(12))).scalars().all()
-    totals = ({r.id: (r.stats or {}) for r in runs} if include_inactive and not exclude_group
-              else await Q.totals(db, runs, include_inactive=include_inactive, exclude_group=exclude_group))
+    totals = ({r.id: (r.stats or {}) for r in runs} if include_inactive and not (exclude_group or exclude_ou)
+              else await Q.totals(db, runs, include_inactive=include_inactive, exclude_group=exclude_group, exclude_ou=exclude_ou))
     dyn = [{"at": _d(r.started_at), "kind": KIND_RU.get(r.kind, r.kind), "accounts": totals[r.id].get("accounts", 0),
             "findings": totals[r.id].get("findings", 0), "violations": totals[r.id].get("f_violation", 0),
             "new": totals[r.id].get("new_since_prev"), "fixed": totals[r.id].get("fixed_since_prev")} for r in reversed(runs)]
-    top = [_find_row(row, run.started_at) for row in active if row[0].status == "violation" and row[0].sev_rank >= 3][:30]
+    top = ([domain] if domain else []) + [_find_row(row, run.started_at) for row in active if row[0].status == "violation" and row[0].sev_rank >= 3]
+    top = top[:30]
     by_ou: dict[str, dict] = {}
     for f, _dec, ou, *_rest in active:
         o = by_ou.setdefault(ou or "", {"n": 0, "viol": 0, "high": 0, "accs": set()})
@@ -274,13 +291,10 @@ async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_g
               {"id": "cats", "title": "Замечания по категориям учётных записей", "columns": [col("k", "Категория"), col("v", "Замечаний", "num")], "rows": [{"k": k, "v": v} for k, v in by_cat.most_common()]},
               {"id": "dyn", "title": "Динамика по проверкам", "columns": [col("at", "Проверка (UTC)", "date"), col("kind", "Вид"), col("accounts", "Учётных записей", "num"), col("findings", "Замечаний", "num"),
                            col("violations", "Нарушений", "num"), col("new", "Новых", "num"), col("fixed", "Устранено", "num")], "rows": dyn}]
-    metrics = [metric("accounts", "Учётных записей", s.get("accounts", 0)), metric("violations", "Нарушений", sum(1 for f, *_rest in active if f.status == "violation"), "", "bad"),
-               metric("critical", "Критических и высоких", sum(1 for f, *_rest in active if f.sev_rank >= 3), "", "bad"), metric("exceptions", "Согласованных исключений", len(fl) - len(active)),
+    metrics = [metric("accounts", "Учётных записей", s.get("accounts", 0)), metric("violations", "Нарушений", sum(1 for f, *_rest in active if f.status == "violation") + int(bool(domain)), "", "bad"),
+               metric("critical", "Критических и высоких", sum(1 for f, *_rest in active if f.sev_rank >= 3) + int(bool(domain)), "", "bad"), metric("exceptions", "Согласованных исключений", len(fl) - len(active)),
                metric("fixed", "Устранено с прошлой проверки", s.get("fixed_since_prev", 0), "", "ok")]
     notes = [] if (run.coverage or {}).get("logs") else ["Журналы безопасности контроллеров не загружены: проверка способа смены пароля (Reset Password) не выполнялась."]
     if exclude_group and any(G.membership(r) != "complete" for r in runs):
         notes.append("В динамике фильтр использует доступные сведения о группах из каждой проверки.")
-    table, indicator = _krbtgt_report(await KR.snapshot(db, run), "krbtgt")
-    tables.append(table)
-    metrics.append(indicator)
     return tables, metrics, notes

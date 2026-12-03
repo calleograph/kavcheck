@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..config import Settings
 from ..ksc.driver import KscError
-from ..models import KscSource, Zone, ZoneContact
+from ..models import KscSource, ZcHostZone, Zone, ZoneContact
 from ..services.cache import TtlCache
 from ..services.jobs import JOBS
 from ..services.settings import SettingsService
@@ -111,17 +111,27 @@ class ZoneData:
                 raise KscError("no_data", "Данные зон по выбранным источникам ещё не рассчитаны: первый расчёт выполняет фоновая служба (Администрирование → Расчёт данных зон). Отчёт можно сформировать после него.")
         zdays = await ZR.zone_days_map(db)
         rcfg = await self.svc.get(db, "reports")
-        n_hosts, n_rows = await ZR.report_volume(db, zl, [s.id for s in srcs])
+        ids = [s.id for s in srcs]
+        host_filters = ()
+        want_ext = "ext_vulns" in cats or bool(params.get("with_ext"))
+        if params.get("host_filters"):
+            filters = dict(params["host_filters"])
+            ext = filters.get("ext", True)
+            want_ext = want_ext and ext
+            x = ZR.X(bd=int(params.get("bases_days") or ZR.DEFAULT_BD), sd=int(params.get("scan_days") or ZR.DEFAULT_SD),
+                     ext=ext, zone_col=ZcHostZone.zone_id, zone_days=zdays, default_days=int(general.activity_days))
+            host_filters = tuple(ZR.host_conditions(x, ids, **filters))
+        n_hosts, n_rows = await ZR.report_volume(db, zl, ids, host_filters=host_filters)
         limit_rows = max(rcfg.max_rows, ZONE_REPORT_ROWS)
         if n_rows > limit_rows:                                 # предел строк защищает память worker; повышается в настройках отчётов осознанно
             raise KscError("too_many_rows", f"Обнаружений в выбранных зонах {n_rows} — больше предела отчёта ({limit_rows}): сформируйте отчёт по меньшим зонам или выбранным компьютерам, в управленческом варианте либо повысьте предел в настройках отчётов (потребуется больше памяти).")
         if limit_hosts is not None:
-            n = (await ZR.conflict_counts(db, [s.id for s in srcs])).items()
-            big = sum(c[0] for z, c in n if z in zl)
+            big = n_hosts if host_filters else sum(c[0] for z, c in (await ZR.conflict_counts(db, ids)).items() if z in zl)
             if big > limit_hosts:
                 raise KscError("too_many_rows", f"В выбранных зонах {big} компьютеров: слишком много для предварительного просмотра. Сформируйте отчёт (он выполняется в фоне).")
-        parts = await ZR.parts_for_zones(db, zl, params, [s.id for s in srcs], activity_days=int(general.activity_days), zone_activity=zdays, want_ext="ext_vulns" in cats or bool(params.get("with_ext")),
-                                         include_inactive=bool(params.get("include_inactive")) or "inactive" in cats, online_only=bool(params.get("online_only")))
+        parts = await ZR.parts_for_zones(db, zl, params, ids, activity_days=int(general.activity_days), zone_activity=zdays, want_ext=want_ext,
+                                         include_inactive=bool(host_filters) or bool(params.get("include_inactive")) or "inactive" in cats,
+                                         online_only=bool(params.get("online_only")), host_filters=host_filters)
         for p in parts:
             p["notes"] = list(p["notes"]) + enotes
         return parts, srcs

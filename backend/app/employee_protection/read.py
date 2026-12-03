@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter, defaultdict
-from sqlalchemy import BigInteger, and_, cast, func, or_, select, tuple_
+from sqlalchemy import BigInteger, String, and_, cast, func, or_, select, tuple_
 
 from ..models import EmployeeProtectionDevice as D
 from ..models import EmployeeProtectionLink as L
@@ -11,9 +11,10 @@ from ..models import EmployeeProtectionPerson as P
 from ..models import InvAsset, InvPerson, InvRef, KscSource, utcnow
 from ..inventory import geography as geo
 from ..inventory.model import AUTO_FILL_FIELDS, FIELD_RU, OWNERSHIP_RU, ST_ACTIVE
-from ..search import any_field, column_like
+from ..search import any_field, any_of, clean, column_like, matcher
+from ..services.resources import RES
 from . import classify, service
-from .filters import Filters
+from .filters import DIAGNOSTIC_NUMBERS, Filters
 from .workplace import CURRENT_AGE, SERVER
 
 INSUFFICIENT = frozenset({"stale", "outside_ksc", "no_devices", "unknown"})
@@ -35,6 +36,12 @@ def _match(field, value):
     return field == ("" if value == EMPTY else value)
 
 
+def _time_range(table, key, start, end):
+    # Опубликованные даты хранятся в UTC. Сравнение по секундам не зависит от суффикса Z / +00:00 и микросекунд.
+    field = func.substr(table.data[key].as_string(), 1, 19)
+    return [*([field >= start] if start else []), *([field < end] if end else [])]
+
+
 class Selection:
     def __init__(self, generation: uuid.UUID, f: Filters, *, workplaces=False, pairs=(), asset_ids=None):
         p = [P.generation == generation]
@@ -45,6 +52,26 @@ class Selection:
         for key in ("kind", "ownership", "os", "freshness"):
             if value := getattr(f, key):
                 d.append(_match(_val(D, key), value))
+        if f.employee_freshness:
+            p.append(_val(P, "freshness") == f.employee_freshness)
+        for conditions, table, value, keys in (
+            (p, P, f.employee_text, ("name", "title")),
+            (p, P, f.account_text, ("login", "email")),
+            (d, D, f.device_text, ("name", "ip")),
+            (d, D, f.av_text, ("av_product", "av_version")),
+            (d, D, f.os_text, ("os", "os_version")),
+        ):
+            clause = any_of(value, *(_val(table, key) for key in keys))
+            if clause is not None:
+                conditions.append(clause)
+        count = P.data["device_count"].as_integer()
+        if f.device_count_min is not None:
+            p.append(count >= f.device_count_min)
+        if f.device_count_max is not None:
+            p.append(count <= f.device_count_max)
+        p.extend(_time_range(P, "account_created", f.account_from, f.account_to))
+        p.extend(_time_range(P, "last_seen", f.seen_from, f.seen_to))
+        d.extend(_time_range(D, "last_connected", f.connected_from, f.connected_to))
         if f.assignment:
             basis = D.data["assignment"]["basis"].as_string()
             d.append(func.coalesce(basis, "unassigned") == f.assignment)
@@ -70,6 +97,17 @@ class Selection:
         self.confidence = func.coalesce(L.assessment["confidence"].as_string(), "likely")
         if workplaces:
             counted = self.confidence == f.confidence if f.confidence else True
+            if clean(f.proposal_text):
+                d.append(D.data["asset_id"].as_string().is_not(None))
+            if (evidence := column_like(cast(L.evidence, String), f.evidence_text)) is not None:
+                match_search.append(evidence)
+            if f.workplace_basis:
+                match_search.append(func.coalesce(L.assessment["assignment_basis"].as_string(), "unassigned") == f.workplace_basis)
+            days = func.coalesce(L.assessment["observed_days"].as_integer(), 0)
+            if f.observed_min is not None:
+                match_search.append(days >= f.observed_min)
+            if f.observed_max is not None:
+                match_search.append(days <= f.observed_max)
             if pairs:
                 match_search.append(tuple_(L.person_id, L.device_id).in_([tuple(key.split("|", 1)) for key in pairs]))
             if asset_ids is not None:
@@ -112,12 +150,17 @@ async def snapshot(db, *, current=None):
     return generation, {**out, "ready": generation is not None}
 
 
-async def diagnostics(db, *, source_id="", q="", offset=0, limit=None):
+async def diagnostics(db, *, source_id="", q="", offset=0, limit=None, columns=None):
     current = await service.state(db)
     _, meta = await snapshot(db, current=current)
     by_source = {row["source_id"]: row for row in current.get("source_diagnostics", [])}
     active = await db.execute(select(KscSource.id, KscSource.name).where(KscSource.is_active.is_(True)).order_by(KscSource.name, KscSource.id))
     hit = any_field(q)
+    columns = columns or {}
+    diagnosis = matcher(columns.get("diagnosis"))
+    times = (("polled_at", columns.get("polled_from"), columns.get("polled_to")),
+             ("snapshot_at", columns.get("snapshot_from"), columns.get("snapshot_to")))
+    ranges = [(key, columns.get(key + "_min"), columns.get(key + "_max")) for key in DIAGNOSTIC_NUMBERS]
     rows = []
     for sid, name in active:
         key = str(sid)
@@ -127,8 +170,19 @@ async def diagnostics(db, *, source_id="", q="", offset=0, limit=None):
                "reason": "Ожидается расчёт диагностики", "observed": None, "matched": None, "eligible": None,
                "possible": None, "current": None, "av_known": None, **by_source.get(key, {})}
         row["source_name"] = name
-        if hit is None or hit(name, row["reason"]):
-            rows.append(row)
+        if hit is not None and not hit(name, row["reason"]):
+            continue
+        if columns.get("diagnosis_state") and row["status"] != columns["diagnosis_state"]:
+            continue
+        if diagnosis is not None and not diagnosis(row["reason"]):
+            continue
+        dates = [(str(row[key] or "")[:19].replace(" ", "T"), start, stop) for key, start, stop in times if start or stop]
+        if any(not stamp or (start and stamp < start) or (stop and stamp >= stop) for stamp, start, stop in dates):
+            continue
+        if any(row[key] is None or (low is not None and row[key] < low) or (high is not None and row[key] > high)
+               for key, low, high in ranges if low is not None or high is not None):
+            continue
+        rows.append(row)
     return {**meta, "total": len(rows), "items": rows[offset: offset + limit] if limit is not None else rows[offset:]}
 
 
@@ -242,6 +296,29 @@ async def workplace_rows(db, selection, offset, limit, *, include_network=True):
              "decision": None, **assessment} for person, device, evidence, assessment in await db.execute(q)]
     await _proposals(db, rows, include_network=include_network)
     return rows
+
+
+
+async def workplace_page(db, selection, offset, limit, proposal_text="", *, cancelled=lambda: False):
+    matches = matcher(proposal_text)
+    if matches is None:
+        return await workplace_count(db, selection), await workplace_rows(db, selection, offset, limit)
+    total = 0
+    kept = []
+    step = 250
+    for start in range(0, await workplace_count(db, selection), step):
+        if cancelled():
+            from ..ksc.driver import KscError
+
+            raise KscError("cancelled", "Формирование отчёта отменено")
+        rows = await workplace_rows(db, selection, start, step)
+        for row in rows:
+            if any(matches(f["label"]) or matches(f["value"]) for f in row.get("proposals", {}).values()):
+                if offset <= total < offset + limit:
+                    kept.append(row)
+                total += 1
+        await RES.breathe("отбор предложений по учёту")
+    return total, kept
 
 
 async def _proposals(db, rows, *, include_network=True):

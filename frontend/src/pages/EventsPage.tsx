@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { Link, useSearchParams } from "react-router-dom";
@@ -9,7 +9,7 @@ import { Fetched } from "../components/Common";
 import { Icon } from "../components/Icons";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { Empty, PageHead, Segmented, SkelRows, Tabs } from "../components/ui";
-import { fmt, num } from "../util";
+import { fmt, localDateBound, num } from "../util";
 
 import { DetectionAnalytics } from "./DetectionAnalytics";
 
@@ -18,6 +18,14 @@ export type EvFilter = "" | EvGroup;
 const GROUP_TYPES: Record<EvFilter, string> = { "": "", detections: "detected,suspicious", notcured: "notcured", resolved: "deleted,cured,quarantined", attacks: "attack" };
 const GROUP_OPTS: [EvFilter, string][] = [["", "Все"], ["detections", "Обнаружения"], ["notcured", "Не вылечено"], ["resolved", "Обработано"], ["attacks", "Атаки"]];
 const TYPE_TONE: Record<string, string> = { detected: "warn", suspicious: "warn", notcured: "err", attack: "err", deleted: "ok", cured: "ok", quarantined: "ok" };
+const EVENT_TYPES = {
+  detected: "Обнаружена угроза", suspicious: "Подозрительный объект", notcured: "Не вылечен",
+  deleted: "Удалён", cured: "Вылечен", quarantined: "Помещён на карантин", attack: "Сетевая атака",
+} as Record<string, string>;
+const EVENT_COLUMNS = {
+  event_from: "Время с", event_to: "Время по", computer: "Компьютер", event_type: "Событие",
+  threat_text: "Угроза или атака", object_text: "Объект / источник атаки", user_text: "Пользователь",
+};
 const BAR: [EvGroup, string][] = [["detections", "обнаружения"], ["notcured", "не вылечено"], ["attacks", "сетевые атаки"]];
 const bucketLabel = (iso: string, unit: "hour" | "day") => new Date(iso).toLocaleString("ru-RU", unit === "hour" ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short" });
 
@@ -127,23 +135,48 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
 /** Журнал событий обнаружения — непрерывный список с поиском и фильтром по результату; используется в разделе и в карточке компьютера. */
 export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat }: { ctx: Ctx; days: number; hostId?: number; group: EvFilter; threat: string; onGroup: (g: EvFilter) => void; onThreat: (t: string) => void }) {
   const [q, setQ] = useKept(`events.q:${hostId ?? ""}`, ""); const [applied, setApplied] = useState(q);
-  useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied],
-    (offset, limit) => api.events.list({ days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }, ctx.current?.id) as unknown as Promise<Chunk<SecEvent>>);
+  const [values, setValues] = useKept<Record<string, string>>(`events.filters:${hostId ?? ""}`, {});
+  const [columns, setColumns] = useState(values);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setApplied(q); setColumns(values); }, 350);
+    return () => window.clearTimeout(timer);
+  }, [q, values]);
+  const filters = { ...columns, event_from: localDateBound(columns.event_from), event_to: localDateBound(columns.event_to, true) };
+  const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied, filters],
+    (offset, limit) => api.events.list({ ...filters, days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }, ctx.current?.id) as unknown as Promise<Chunk<SecEvent>>);
   const unsupported = (list.extra as { unsupported?: string[] } | null)?.unsupported;
   const sel = useRowSel<number>(); const [report, setReport] = useState<"all" | "sel" | null>(null); const ex = useExpanded<number>();
   const canReport = ctx.me.user.role !== "viewer";
   const evIds = list.items.map((e) => e.event_id);
+  useEffect(() => { sel.clear(); setReport(null); }, [ctx.current?.id, hostId, days, group, threat, applied, columns]);
+  const setColumn = (id: string, value: string) => setValues((prev) => ({ ...prev, [id]: value }));
+  const textFilter = (id: keyof typeof EVENT_COLUMNS) => <label className="field">{EVENT_COLUMNS[id]}
+    <input type="text" maxLength={200} value={values[id] ?? ""} onChange={(e) => setColumn(id, e.target.value)} />
+  </label>;
+  const selectedColumns = Object.entries(EVENT_COLUMNS).filter(([id]) => values[id]);
+  const isFiltered = applied || group || threat || Object.values(columns).some(Boolean);
   if (unsupported) return <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет журнала событий KSC ({unsupported.join(", ")}).</div></div>;
   return (
     <>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: hostId ? "Угроза, объект или пользователь" : "Компьютер, угроза, объект или пользователь", label: "Поиск событий" }}
         primary={<Segmented<EvFilter> label="Результат" value={group} onChange={onGroup} options={GROUP_OPTS} />}
+        more={<>
+          <FilterRange label="Дата события" type="date" from={values.event_from ?? ""} to={values.event_to ?? ""}
+            onFrom={(v) => setColumn("event_from", v)} onTo={(v) => setColumn("event_to", v)} />
+          {!hostId && textFilter("computer")}
+          <label className="field">Событие<select value={values.event_type ?? ""} onChange={(e) => setColumn("event_type", e.target.value)}>
+            <option value="">Все виды событий</option>{Object.entries(EVENT_TYPES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+          {textFilter("threat_text")}{textFilter("object_text")}{textFilter("user_text")}
+        </>}
+        moreActive={selectedColumns.length}
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(group ? [{ id: "grp", label: `Результат: ${GROUP_OPTS.find((o) => o[0] === group)?.[1]}`, onRemove: () => onGroup("") }] : []),
-          ...(threat ? [{ id: "thr", label: <>Угроза: <span className="mono">{threat}</span></>, onRemove: () => onThreat("") }] : [])]}
-        onReset={() => { setQ(""); onGroup(""); onThreat(""); }}
+          ...(threat ? [{ id: "thr", label: <>Угроза: <span className="mono">{threat}</span></>, onRemove: () => onThreat("") }] : []),
+          ...selectedColumns.map(([id, label]) => ({ id, label: `${label}: ${id === "event_type" ? EVENT_TYPES[values[id]] : values[id]}`, onRemove: () => setColumn(id, "") }))]}
+        onReset={() => { setQ(""); onGroup(""); onThreat(""); setValues({}); }}
         count={{ n: list.initial ? null : list.total, noun: ["событие", "события", "событий"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || !list.total, title: sel.count ? "Отчёт по отмеченным событиям — кнопка в панели выбора внизу" : "Отчёт по всем событиям списка с текущими фильтрами" } : null} />
+        report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || list.refreshing || !!list.error || values !== columns || q !== applied || !list.total,
+          title: sel.count ? "Отчёт по отмеченным событиям — кнопка в панели выбора внизу" : "Отчёт по всем событиям списка с текущими фильтрами" } : null} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={5} /> : (
@@ -171,14 +204,14 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat 
                   </XGrid>
                 </ExpandedRow>
               </>)} />
-            {!list.items.length && !list.loading && <tbody><tr><td colSpan={hostId ? 7 : 8}><Empty icon="checkCircle" title={applied || group || threat ? "Ничего не найдено" : "Событий нет"}>{applied || group || threat ? "Измените поиск или фильтр." : `Kaspersky не сообщал об обнаружениях ${days === 1 ? "за сутки" : `за ${days} суток`}.`}</Empty></td></tr></tbody>}
+            {!list.items.length && !list.loading && <tbody><tr><td colSpan={hostId ? 7 : 8}><Empty icon="checkCircle" title={isFiltered ? "Ничего не найдено" : "Событий нет"}>{isFiltered ? "Измените поиск или фильтр." : `Kaspersky не сообщал об обнаружениях ${days === 1 ? "за сутки" : `за ${days} суток`}.`}</Empty></td></tr></tbody>}
           </table>)}
       </div>
       <ListFoot list={list} />
       <ReportDock label="Выбранные события" count={sel.count} noun={["событие выбрано", "события выбраны", "событий выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
       {report && <QuickReportPanel kind="quick_events" title={report === "sel" ? `События безопасности: выбранные (${sel.count})` : "События безопасности"} lede={report === "all" ? "Условия берутся из текущих фильтров страницы" : undefined}
         options={{ period: report === "all", scope: false }} sourceIds={ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
-        params={report === "sel" ? { days, event_ids: sel.ids } : { days, group, threat, q: applied, host_id: hostId ?? null }} />}
+        params={{ ...filters, days, group, threat, q: applied, host_id: hostId ?? null, event_ids: report === "sel" ? sel.ids : [] }} />}
     </>
   );
 }

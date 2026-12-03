@@ -12,10 +12,17 @@ import { useToast } from "../../components/Toast";
 import { BackLink, Empty, SkelRows } from "../../components/ui";
 import { fmt, fmtDate } from "../../util";
 import { AssetSearch, Kv, LocationPicker, PersonPicker, RefSelect, StBadge, shortLabel, useInv } from "./InvBits";
+import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
 import { useInvReport } from "./InvReport";
 import { inv, type Asset, type Doc, type DocCard } from "./invApi";
 
 const TONE: Record<string, string> = { draft: "", prepared: "accent", sent: "warn", accepted: "accent", done: "ok", cancelled: "" };
+const DOC_COLUMNS = [
+  ["doc_no", "Номер документа", 120],
+  ["date_from", "Дата документа", "date", "date_to"],
+  ["doc_party", "Стороны", 200],
+  ["doc_items_min", "Единиц", "number", "doc_items_max"],
+] as const;
 /** Что произойдёт с карточками при переходе — пишется на кнопке и в подтверждении. */
 const EFFECT: Record<string, Record<string, string>> = {
   move: { prepared: "Документ готов к отправке. Карточки не меняются.", sent: "Оборудование будет отмечено «в пути»; местоположение пока прежнее.", accepted: "Новое местоположение и ответственные будут записаны в карточки.", done: "Документ закрывается.", cancelled: "Отметка «в пути» будет снята, карточки не меняются." },
@@ -45,7 +52,9 @@ export default function InvDocs({ ctx }: { ctx: Ctx }) {
   const [aq, setAq] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 350); return () => window.clearTimeout(t); }, [q]);
   const set = (k: string, v: string) => setSp((p) => { if (v) p.set(k, v); else p.delete(k); return p; }, { replace: true });
-  const list = useInfinite<Doc>("inv-docs", [kind, status, openOnly, aq], (offset, limit) => inv.docs({ kind, status, open_only: openOnly || undefined, q: aq, offset, limit }) as unknown as Promise<Chunk<Doc>>);
+  const filters = columnFilterValues(sp, DOC_COLUMNS);
+  const columnChips = columnFilterChips(DOC_COLUMNS, filters, set);
+  const list = useInfinite<Doc>("inv-docs", [kind, status, openOnly, aq, filters], (offset, limit) => inv.docs({ kind, status, open_only: openOnly || undefined, q: aq, ...filters, offset, limit }) as unknown as Promise<Chunk<Doc>>);
   const rep = useInvReport();
   const kinds = Object.keys(meta.doc_short).filter((k) => k !== "repair" || can("repair")).filter((k) => k !== "writeoff" || can("writeoff"));
   return (
@@ -60,9 +69,13 @@ export default function InvDocs({ ctx }: { ctx: Ctx }) {
           <label className="field inline"><span className="sr-only">Этап</span><select value={status} onChange={(e) => set("status", e.target.value)}><option value="">Любой этап</option>{Object.entries(meta.doc_status).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <label className="chip-check"><input type="checkbox" checked={openOnly} onChange={(e) => set("open_only", e.target.checked ? "1" : "")} />только незавершённые</label>
         </>}
-        chips={[...(kind ? [{ id: "k", label: meta.doc_short[kind] ?? kind, onRemove: () => set("kind", "") }] : []), ...(status ? [{ id: "s", label: meta.doc_status[status] ?? status, onRemove: () => set("status", "") }] : []), ...(openOnly ? [{ id: "o", label: "Незавершённые", onRemove: () => set("open_only", "") }] : [])]}
+        more={<div className="inv-more wide"><ColumnFilters columns={DOC_COLUMNS} values={filters} onChange={set} /></div>} moreActive={columnChips.length}
+        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+          ...(kind ? [{ id: "k", label: meta.doc_short[kind] ?? kind, onRemove: () => set("kind", "") }] : []),
+          ...(status ? [{ id: "s", label: meta.doc_status[status] ?? status, onRemove: () => set("status", "") }] : []),
+          ...(openOnly ? [{ id: "o", label: "Незавершённые", onRemove: () => set("open_only", "") }] : []), ...columnChips]}
         onReset={() => { setQ(""); setSp(new URLSearchParams(), { replace: true }); }} count={{ n: list.initial ? null : list.total, noun: ["документ", "документа", "документов"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={{ onClick: () => rep.open(["docs"], { doc_kind: kind, status, q: aq, doc_open_only: openOnly }, "Журнал документов"),
+        report={{ onClick: () => rep.open(["docs"], { doc_kind: kind, status, q: aq, doc_open_only: openOnly, ...filters }, "Журнал документов"),
           disabled: list.refreshing || q !== aq, title: "Журнал документов" }} />
       <div className="table-scroll">
         {list.initial ? <SkelRows cols={7} /> : <table className="table virt"><thead><tr><th>Номер</th><th>Вид</th><th>Дата</th><th>Этап</th><th className="hide-sm">Стороны</th><th className="hide-sm">Единиц</th><th className="hide-sm">Файл</th></tr></thead>

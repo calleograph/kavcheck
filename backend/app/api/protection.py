@@ -6,13 +6,14 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user
 from ..ksc import protection as P
 from ..ksc.driver import KscError
 from ..models import KscSource
+from .schemas import ProtectionColumns
 from .vulns import _ksc, groups_cached, unsupported
 
 router = APIRouter(prefix="/protection", tags=["protection"])
@@ -42,7 +43,8 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
                      hw_level: str = Query("", pattern="^(|critical|warning)$"), product: str = Query("", max_length=64), build: str = Query("", max_length=64), bases_days: int = Query(3, ge=1, le=90),
                      scan_days: int = Query(30, ge=1, le=365), sort: str = Query("risk", pattern=r"^(risk|name|last_connected|bases|scan)$"), desc: bool = True,
                      all_hosts: bool = False, online: bool = False, zone: str = Query("", max_length=40), offset: int = Query(0, ge=0), limit: int = Query(50, ge=0, le=500), refresh: bool = False,
-                     su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
+                     su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db),
+                     columns: ProtectionColumns = Depends()):
     """Сводка (проблемы, статус KSC, версии) по активным компьютерам и страница компьютеров по фильтру. limit=0 — только сводка.
     online=true — только устройства, которые KSC сейчас видит в сети (флаг «видимо»); применяется до подсчёта, поэтому числа и списки совпадают.
     Если KSC не передаёт флаг ни для одного устройства, фильтр не применяется (online_data=false)."""
@@ -77,7 +79,10 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
                "ksc_status": {s: sum(1 for h in hosts if h["ksc_status"] == s) for s in P.KSC_STATUS.values()},
                "reasons": [{"bit": b, "title": P.STATUS_MASK[b], "hosts": n} for b, n in reasons.most_common()],
                "versions": P.versions(hosts), "fetched_at": datetime.fromtimestamp(at, timezone.utc)}
-    items = P.pick(hosts, problem=problem, product=product, build=build, q=q_, group=group, hw_level=hw_level)
+    try:
+        items = P.pick(hosts, problem=problem, product=product, build=build, q=q_, group=group, hw_level=hw_level, columns=columns.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     order = list(P.PROBLEMS)
     floor = datetime.min.replace(tzinfo=timezone.utc)
     keyf = {"risk": lambda h: (bool(h["problems"]), -order.index(h["problems"][0]) if h["problems"] else 0, len(h["problems"])),   # problems уже по важности

@@ -70,9 +70,10 @@ async def status(request: Request, refresh: bool = False, ctx=Depends(ad_user), 
 
 @router.get("/users")
 async def users(request: Request, q: str = Query("", max_length=200), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), refresh: bool = False,
-                ctx=Depends(ad_user), db: AsyncSession = Depends(get_db)):
+                cols: F.SearchColumns = Depends(), ctx=Depends(ad_user), db: AsyncSession = Depends(get_db)):
     su, cfg = ctx
-    rows, trunc = await _run(request, db, cfg, ("users", q.strip().lower()), lambda lc: C.search_users(lc, q, cfg.ad_max_results), refresh)
+    params = cols.model_dump()
+    rows, trunc = await _run(request, db, cfg, ("users", q.strip().lower(), tuple(params.items())), lambda lc: C.search_users(lc, q, cfg.ad_max_results, params), refresh)
     if offset == 0:
         _audit(db, su, "ad.search", q.strip(), {"kind": "users", "found": len(rows)})
         await db.commit()
@@ -81,9 +82,10 @@ async def users(request: Request, q: str = Query("", max_length=200), offset: in
 
 @router.get("/groups")
 async def groups(request: Request, q: str = Query("", max_length=200), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), refresh: bool = False,
-                 ctx=Depends(ad_user), db: AsyncSession = Depends(get_db)):
+                 cols: F.SearchColumns = Depends(), ctx=Depends(ad_user), db: AsyncSession = Depends(get_db)):
     su, cfg = ctx
-    rows, trunc = await _run(request, db, cfg, ("groups", q.strip().lower()), lambda lc: C.search_groups(lc, q, cfg.ad_max_results), refresh)
+    params = cols.model_dump()
+    rows, trunc = await _run(request, db, cfg, ("groups", q.strip().lower(), tuple(params.items())), lambda lc: C.search_groups(lc, q, cfg.ad_max_results, params), refresh)
     if offset == 0:
         _audit(db, su, "ad.search", q.strip(), {"kind": "groups", "found": len(rows)})
         await db.commit()

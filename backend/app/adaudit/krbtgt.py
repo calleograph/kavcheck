@@ -11,8 +11,13 @@ from ..ad import client as C
 from ..ad import filters as F
 from ..auth.ldap import LdapConfig, LdapError
 from ..models import AdAuditAccount, AdAuditRun
+from ..search import any_field, clean
+from . import checks as K
+from .columns import FindingColumns
 
 THRESHOLD_DAYS = 180
+CODE = "krbtgt_overdue"
+TITLE = f"Пароль KRBTGT старше {THRESHOLD_DAYS} дней"
 DOMAIN_SID = r"S-1-5-21-(?:[0-9]{1,10}-){2}[0-9]{1,10}"
 
 
@@ -59,3 +64,34 @@ async def snapshot(db, run: AdAuditRun) -> dict:
     status = "unknown" if age is None else "overdue" if age > THRESHOLD_DAYS else "ok"
     return {"password_set_at": changed.isoformat() if age is not None else None, "age_days": age,
             "threshold_days": THRESHOLD_DAYS, "status": status}
+
+
+async def finding(db, run: AdAuditRun, *, q="", ou="", code="", severity="", status="", category="",
+                  decision="", carried=False, state="", cols: FindingColumns | None = None) -> dict | None:
+    # Нарушение относится ко всему домену, поэтому исключения отдельных OU и групп его не скрывают.
+    if (clean(ou) or category or state or carried or code not in ("", CODE)
+            or severity not in ("", "critical", "high_or_critical") or status not in ("", "violation")
+            or decision not in ("", "open", "unresolved")):
+        return None
+    matches = any_field(q)
+    if matches and not matches("krbtgt", "Kerberos"):
+        return None
+    at = run.finished_at or run.started_at
+    if cols and (clean(cols.decision_owner) or (cols.found_from and at < cols.found_from)
+                 or (cols.found_to and at >= cols.found_to)
+                 or (cols.runs_min is not None and cols.runs_min > 1)
+                 or (cols.runs_max is not None and cols.runs_max < 1)):
+        return None
+    result = await snapshot(db, run)
+    if result["status"] != "overdue":
+        return None
+    changed = datetime.fromisoformat(result["password_set_at"]).strftime("%d.%m.%Y")
+    basis = f"Последняя смена: {changed}. Возраст пароля на дату проверки: {result['age_days']} дн."
+    basis_matches = any_field(cols.finding_basis) if cols else None
+    if basis_matches and not basis_matches(TITLE, basis):
+        return None
+    return {"key": CODE, "guid": "", "login": "krbtgt", "name": "Kerberos", "ou": "", "enabled": None,
+            "acc_state": "", "category": "", "category_ru": "Домен", "code": CODE, "title": TITLE,
+            "severity": "critical", "severity_ru": K.SEV_RU["critical"], "sev_rank": K.SEV_RANK["critical"],
+            "status": "violation", "status_ru": K.STATUS_RU["violation"], "basis": basis,
+            "first_seen": at.isoformat(), "runs_n": 1, "decision": None}

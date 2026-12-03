@@ -103,7 +103,7 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
         {(editing || initial) && <button className="btn ghost" onClick={newCheck}><Icon name="plus" />Новая проверка</button>}
       </PageHead>
       {legacy && (
-        <div className="alert info"><Icon name="info" /><div className="alert-body">Выбрано записей реестра KSC: <b>{legacy.product_ids?.length ?? Object.values(legacy.product_sources ?? {}).reduce((n, ids) => n + ids.length, 0)}</b>. Сформировать отчёт «Компьютеры с программами» по ним?</div>
+        <div className="alert info"><Icon name="info" /><div className="alert-body">{legacy.registry_view ? "Сформировать отчёт по текущим фильтрам реестра KSC?" : <>Выбрано записей реестра KSC: <b>{legacy.product_ids?.length ?? Object.values(legacy.product_sources ?? {}).reduce((n, ids) => n + ids.length, 0)}</b>. Сформировать отчёт «Компьютеры с программами» по ним?</>}</div>
           <button className="btn mini primary" disabled={!canEdit} onClick={async () => { try { const j = await api.reports.create("software_hosts", sp.get("title") ?? "", legacy, (sp.get("sources") ?? "").split(",").filter(Boolean)); navigate(`/reports/${j.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); } catch (e) { show((e as ApiError).message, "error"); } }}>Сформировать</button>
           <button className="btn mini ghost" onClick={() => setSp(new URLSearchParams())}>Отмена</button></div>)}
       <div className="split">

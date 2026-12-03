@@ -19,6 +19,7 @@ from ..ksc.grouping import Rule
 from ..models import CatalogOverride, GroupingRule, KscSource
 from ..reports import audit
 from ..reports.runner import conn_params
+from ..services.catalog_filters import CatalogFilters, PublisherFilters
 from ..services import catalog as svc
 from ..services.audit import write_audit
 from ..services.sources import deduplicate_sources
@@ -48,13 +49,13 @@ def _with_sources(out, sources):
 async def catalog(request: Request, q: str = Query("", max_length=200), publisher: str = Query("", max_length=160), platform: str = Query("", pattern=r"^(windows|linux)?$"),
                   sort: str = Query("hosts", pattern=r"^(hosts|name|publisher|versions|first_seen)$"), desc: bool = True, all_hosts: bool = False, components: bool = False,
                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), roots: bool = False, family: str = Query("", max_length=160),
-                  su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                  cols: CatalogFilters = Depends(), su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Продукты источника: название, производитель, версии, ветки, компьютеры (только активные — если не запрошен показ всех).
     roots — только основные продукты семейств; family — компоненты одного семейства."""
     sources, _ = deduplicate_sources(sources)
     scope = [s.id for s in sources] if is_all(request) else sources[0].id
     out = await svc.query(db, scope, q=q, publisher_key=publisher, platform=platform, sort=sort, desc=desc, all_hosts=all_hosts, components=components, offset=offset,
-                          limit=limit, roots=roots, family=family)
+                          limit=limit, roots=roots, family=family, cols=cols)
     if isinstance(scope, list):
         from ..models import CatalogState
         data = (await db.execute(select(CatalogState).where(CatalogState.source_id.in_(scope)))).scalars().all()
@@ -68,10 +69,10 @@ async def catalog(request: Request, q: str = Query("", max_length=200), publishe
 
 @router.get("/catalog/publishers")
 async def publishers(request: Request, q: str = Query("", max_length=200), all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                     su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                     cols: PublisherFilters = Depends(), su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     sources, _ = deduplicate_sources(sources)
     scope = [s.id for s in sources] if is_all(request) else sources[0].id
-    out = await svc.publishers(db, scope, q=q, all_hosts=all_hosts, offset=offset, limit=limit)
+    out = await svc.publishers(db, scope, q=q, all_hosts=all_hosts, offset=offset, limit=limit, cols=cols)
     if isinstance(scope, list):
         _with_sources(out, sources)
     return out

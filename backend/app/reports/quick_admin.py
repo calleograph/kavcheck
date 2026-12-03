@@ -13,25 +13,26 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
 from ..ksc.driver import KscError, SourceClient
 from ..models import AccessRule, AuditLog, BiImport, BiSource, EventLog, KscSource, LdapConnection, User
 from ..services.ldap_store import rule_out
-from ..services.logq import SPANS, audit_stmt, journal_stmt
+from ..services.logq import SPANS, AuditColumns, JournalColumns, audit_stmt, journal_stmt
+from ..services.userq import UserColumns, users_stmt
 from .quick import Ctx, col, metric
 
 TITLE = {"licenses": "Лицензии", "journal": "Журнал событий", "audit": "Журнал действий", "users": "Пользователи KAV Checker", "components": "Компоненты", "bi_imports": "Журнал импорта BI",
          "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек",
-         "access_rules": "Правила доступа из каталога"}
+         "access_rules": "Правила доступа из каталога", "pt_checks": "Каталог проверок"}
 LIC_STATE = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "perpetual": "бессрочная", "unknown": "срок неизвестен"}
 LEVEL_RU = {"debug": "отладка", "info": "сведения", "warn": "предупреждение", "error": "ошибка"}
 ROLE_RU = {"admin": "Администратор", "security": "Специалист по ИБ", "analyst": "Аналитик", "viewer": "Просмотр", "zone": "Ответственный за зону"}
 ROLE_SCOPE = {"admin": ROLE_RU["admin"], "non_admin": "Пользовательские роли"}
 RESULT_RU = {"success": "успех", "denied": "отказ", "error": "ошибка"}
-RANGE_RU = {"1h": "за час", "24h": "за сутки", "7d": "за 7 суток", "30d": "за 30 суток"}
+RANGE_RU = {"1h": "за час", "24h": "за сутки", "7d": "за 7 суток", "30d": "за 30 суток", "all": "за всё время"}
 PAGE = 2000
 
 
@@ -43,7 +44,7 @@ def _cap(n: int, ctx: Ctx) -> None:
 async def _paged(db, stmt, order, ctx: Ctx) -> list:
     out, offset = [], 0
     while True:
-        part = (await db.execute(stmt.order_by(order).offset(offset).limit(PAGE))).scalars().all()
+        part = (await db.execute(stmt.order_by(*(order if isinstance(order, tuple) else (order,))).offset(offset).limit(PAGE))).scalars().all()
         out += part
         _cap(len(out), ctx)
         ctx.progress(f"записей: {len(out)}")
@@ -73,18 +74,38 @@ async def _licenses(db, p: dict, ctx: Ctx) -> dict:
                                                                     col("expires_at", "Срок (UTC)", "date"), col("state_ru", "Состояние"), col("sources", "Источники"), col("pool", "Пул"), col("origin", "Сведения")], "rows": rows}]}
 
 
-async def _journal(db, p: dict, ctx: Ctx) -> dict:
+def _period(p: dict) -> tuple[datetime | None, datetime | None]:
     try:
-        since, until = (datetime.fromisoformat(str(x)) if x else None for x in (p.get("since"), p.get("until")))
+        bounds = [datetime.fromisoformat(str(x)) if x else None for x in (p.get("since"), p.get("until"))]
     except ValueError:
         raise KscError("params", "Неверная дата периода") from None
-    stmt = journal_stmt(p.get("q") or "", p.get("level") or "", p.get("category") or "", p.get("range") or "24h", since, until)
+    since, until = (x.astimezone(timezone.utc) if x and x.tzinfo else x.replace(tzinfo=timezone.utc) if x else None for x in bounds)
+    return since, until
+
+
+def _period_label(since: datetime | None, until: datetime | None, default: str) -> str:
+    labels = [f"с {since:%d.%m.%Y %H:%M}" if since else "", f"по {until:%d.%m.%Y %H:%M}" if until else ""]
+    return " ".join(x for x in labels if x) + " UTC" if since or until else default
+
+
+def _column_conditions(values, labels: dict[str, str]) -> list[dict]:
+    return [{"label": label, "text": str(value)} for key, label in labels.items()
+            if (value := getattr(values, key)) not in (None, "")]
+
+
+async def _journal(db, p: dict, ctx: Ctx) -> dict:
+    since, until = _period(p)
+    columns = JournalColumns.model_validate(p.get("journal_columns") or {})
+    stmt = journal_stmt(p.get("q") or "", p.get("level") or "", p.get("category") or "", p.get("range") or "24h", since, until, columns=columns)
     rows = [{"at": r.at, "level_ru": LEVEL_RU.get(r.level, r.level), "category": r.category, "event": r.event, "user": r.user or "", "source": r.source or "", "message": r.message or "",
              "duration_ms": r.duration_ms, "ip": r.ip or ""} for r in await _paged(db, stmt, EventLog.id.desc(), ctx)]
     lv = Counter(r["level_ru"] for r in rows)
-    cond = [{"label": "Период", "text": f"{since:%d.%m.%Y %H:%M} — {until:%d.%m.%Y %H:%M} UTC" if since and until else RANGE_RU.get(p.get("range") or "24h", "за сутки")}]
-    cond += [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Уровень", "предупреждения и ошибки" if p.get("level") == "warn" else LEVEL_RU.get(p.get("level") or "", "")),
+    cond = [{"label": "Период", "text": _period_label(since, until, RANGE_RU.get(p.get("range") or "24h", "за сутки"))}]
+    level = p.get("level") or ""
+    cond += [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Уровень", "предупреждения и ошибки" if level == "warn" else LEVEL_RU.get("warn" if level == "warn_only" else level, "")),
                                                    ("Компонент", p.get("category") or "")) if v]
+    cond += _column_conditions(columns, {"event_q": "Код события", "user_q": "Пользователь", "source_q": "Источник", "message_q": "Сообщение",
+                                         "ip": "IP-адрес", "ms_min": "Длительность от, мс", "ms_max": "Длительность до, мс"})
     return {"metrics": [metric("n", "Записей", len(rows)), metric("errors", "Ошибок", lv.get("ошибка", 0), "", "danger" if lv.get("ошибка") else "ok"), metric("warn", "Предупреждений", lv.get("предупреждение", 0))],
             "conditions": cond, "notes": ["Время — UTC."],
             "tables": [{"id": "rows", "title": "События", "columns": [col("at", "Время (UTC)", "date"), col("level_ru", "Уровень"), col("category", "Компонент"), col("event", "Событие", "mono"), col("user", "Пользователь"),
@@ -95,12 +116,19 @@ async def _journal(db, p: dict, ctx: Ctx) -> dict:
 
 async def _audit(db, p: dict, ctx: Ctx) -> dict:
     span = SPANS.get(p.get("range") or "")
-    from datetime import timedelta  # noqa: PLC0415
-
-    stmt = audit_stmt(p.get("q") or "", p.get("action") or "", since=(ctx.now - timedelta(hours=span)) if span else None)
+    since, until = _period(p)
+    if span and not since and not until:
+        since = ctx.now - timedelta(hours=span)
+    columns = AuditColumns.model_validate(p.get("audit_columns") or {})
+    stmt = audit_stmt(p.get("q") or "", p.get("action") or "", since, until, columns=columns)
     rows = [{"at": r.at, "actor": r.actor, "action": r.action, "target": f"{r.target_type} {r.target_id}".strip(), "details": "; ".join(f"{k}: {v}" for k, v in (r.details or {}).items() if v not in (None, "")),
              "result_ru": RESULT_RU.get(r.result, r.result), "ip": r.ip or "", "duration_ms": r.duration_ms} for r in await _paged(db, stmt, AuditLog.id.desc(), ctx)]
-    cond = [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Действие", f"{p['action']}…" if p.get("action") else ""), ("Период", RANGE_RU.get(p.get("range") or "", "весь журнал"))) if v]
+    cond = [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Действие", f"{p['action']}…" if p.get("action") else ""),
+                                                  ("Период", _period_label(since, until, RANGE_RU.get(p.get("range") or "", "весь журнал")))) if v]
+    cond += _column_conditions(columns, {"actor_q": "Кто", "target_q": "Объект", "details_q": "Подробности", "ip": "IP-адрес",
+                                         "ms_min": "Длительность от, мс", "ms_max": "Длительность до, мс"})
+    if columns.result:
+        cond.append({"label": "Результат", "text": RESULT_RU[columns.result]})
     return {"metrics": [metric("n", "Действий", len(rows)), metric("actors", "Пользователей", len({r["actor"] for r in rows})),
                         metric("denied", "Отказов и ошибок", sum(1 for r in rows if r["result_ru"] != "успех"))],
             "conditions": cond, "notes": ["Пароли и секреты в журнал действий не записываются. Время — UTC."],
@@ -109,29 +137,36 @@ async def _audit(db, p: dict, ctx: Ctx) -> dict:
 
 
 async def _users(db, p: dict, ctx: Ctx) -> dict:
-    from ..search import any_of  # noqa: PLC0415
-
-    stmt = select(User).order_by(User.display_name)
-    role = p.get("role")
-    if role == "admin":
-        stmt = stmt.where(User.role == "admin")
-    elif role == "non_admin":
-        stmt = stmt.where(User.role != "admin")
-    if (cond := any_of(p.get("q") or "", User.display_name, User.username)) is not None:
-        stmt = stmt.where(cond)
+    role = p.get("role") or ""
+    columns = UserColumns.model_validate(p.get("user_columns") or {})
+    stmt = users_stmt(p.get("q") or "", role, columns)
     names = {str(id_): name for id_, name in await db.execute(select(KscSource.id, KscSource.name))}
     rows = [{"name": u.display_name, "login": u.username, "email": u.email or "", "auth": "локальная" if u.auth_source == "local" else "каталог (LDAPS)", "role": ROLE_RU.get(u.role, u.role),
              "sources": "все" if u.role == "admin" or u.all_sources else ", ".join(names.get(str(x), "удалённый") for x in (u.source_ids or [])) or "нет", "totp": "включена" if u.totp_enabled else "нет",
-             "last_login_at": u.last_login_at, "active": "активен" if u.is_active else "отключён"} for u in (await db.execute(stmt)).scalars()]
+             "last_login_at": u.last_login_at, "active": "активен" if u.is_active else "отключён",
+             "change_on_login": "требуется" if u.must_change_password else "не требуется"} for u in (await db.execute(stmt)).scalars()]
     roles = Counter(r["role"] for r in rows)
     conditions = [{"label": "Поиск", "text": f"«{p['q']}»"}] if p.get("q") else []
     if role:
         conditions.append({"label": "Роль", "text": ROLE_SCOPE[role]})
+    conditions += _column_conditions(columns, {"email_q": "Почта", "login_from": "Последний вход с", "login_to": "Последний вход до"})
+    for label, value, translations in (
+        ("Вход", columns.auth_kind, {"local": "Локальный", "ldap": "Домен (LDAPS)"}),
+        ("Роль", columns.role_filter, ROLE_RU),
+        ("Доступ к источникам", columns.source_scope, {"all": "Все источники", "none": "Нет доступа", **names}),
+        ("2FA", columns.totp, {"on": "Включена", "off": "Выключена"}),
+        ("История входа", columns.login_state, {"known": "Входил", "never": "Нет записи о входе"}),
+        ("Статус", columns.account_state, {"active": "Активен", "disabled": "Отключён"}),
+        ("Смена пароля при входе", columns.password_change, {"required": "Требуется", "none": "Не требуется"}),
+    ):
+        if value:
+            conditions.append({"label": label, "text": translations.get(value, value)})
     return {"metrics": [metric("n", "Учётных записей", len(rows)), metric("admins", "Администраторов", roles.get("Администратор", 0)), metric("totp", "С 2FA", sum(1 for r in rows if r["totp"] == "включена")),
                         metric("off", "Отключено", sum(1 for r in rows if r["active"] == "отключён"))],
             "conditions": conditions, "notes": ["Пароли и секреты второго фактора в отчёт не входят."],
             "tables": [{"id": "rows", "title": "Учётные записи", "columns": [col("name", "Пользователь"), col("login", "Логин", "mono"), col("email", "Почта"), col("auth", "Вход"), col("role", "Роль"),
-                                                                          col("sources", "Источники KSC"), col("totp", "2FA"), col("last_login_at", "Последний вход (UTC)", "date"), col("active", "Статус")], "rows": rows}]}
+                                                                          col("sources", "Источники KSC"), col("totp", "2FA"), col("last_login_at", "Последний вход (UTC)", "date"), col("active", "Статус"),
+                                                                          col("change_on_login", "Смена пароля при входе")], "rows": rows}]}
 
 
 async def _access_rules(db, p: dict, ctx: Ctx) -> dict:
@@ -158,13 +193,22 @@ async def _components(db, p: dict, ctx: Ctx) -> dict:
     from ..services import components as C  # noqa: PLC0415
 
     t = await C.table(db, ctx.settings)
-    items = [i for i in t["items"] if not p.get("status") or i["status"] == p["status"]]
-    rows = [{"title": i["title"], "group": i["group"], "running": "да" if i["running"] else "нет" if i["running"] is False else "—", "installed": i["installed"] or "", "latest": i["latest"] or "",
+    cols = C.ComponentColumns.model_validate(p.get("component_columns") or {})
+    items = C.filter_rows(t["items"], p.get("q") or "", p.get("status") or "", cols)
+    rows = [{"title": i["title"], "purpose": i["purpose"], "group": i["group"], "running": "да" if i["running"] else "нет" if i["running"] is False else "—", "installed": i["installed"] or "", "latest": i["latest"] or "",
              "status_ru": i["status_ru"], "why": i["why"] or "", "decision": i["decision"] or ""} for i in items]
     st = Counter(r["status_ru"] for r in rows)
+    conditions = [{"label": "Реестр рассмотрен для выпуска", "text": t["reviewed_for"]}]
+    conditions += _column_conditions(cols, {"group": "Группа", "installed": "Установленная версия", "latest": "Доступная версия", "why": "Пояснение"})
+    if cols.running:
+        conditions.append({"label": "Работает", "text": {"yes": "да", "no": "нет", "unknown": "нет данных"}[cols.running]})
+    if p.get("q"):
+        conditions.append({"label": "Поиск", "text": p["q"]})
+    if p.get("status"):
+        conditions.append({"label": "Статус", "text": C.STATUS_RU.get(p["status"], p["status"])})
     return {"metrics": [metric("n", "Компонентов", len(rows)), *[metric(f"s{n}", k, v) for n, (k, v) in enumerate(st.most_common())]],
-            "conditions": [{"label": "Реестр рассмотрен для выпуска", "text": t["reviewed_for"]}], "notes": ["Доступные версии проверяет фоновая служба раз в сутки; обновление приложения — только проверенным выпуском."],
-            "tables": [{"id": "rows", "title": "Компоненты", "columns": [col("title", "Компонент"), col("group", "Группа"), col("running", "Работает"), col("installed", "Установлена", "mono"), col("latest", "Доступна", "mono"),
+            "conditions": conditions, "notes": ["Доступные версии проверяет фоновая служба раз в сутки; обновление приложения — только проверенным выпуском."],
+            "tables": [{"id": "rows", "title": "Компоненты", "columns": [col("title", "Компонент"), col("purpose", "Назначение"), col("group", "Группа"), col("running", "Работает"), col("installed", "Установлена", "mono"), col("latest", "Доступна", "mono"),
                                                                       col("status_ru", "Статус"), col("why", "Пояснение"), col("decision", "Решение")], "rows": rows}]}
 
 
@@ -272,19 +316,36 @@ async def _mail_schedules(db, _p: dict, ctx: Ctx) -> dict:
 
 async def _mail_outbox(db, p: dict, ctx: Ctx) -> dict:
     from ..models import MailOutbox
-    from ..services.logq import outbox_stmt
+    from ..services.logq import OutboxColumns, outbox_stmt
 
     states = {"accepted": "Принято", "sending": "Отправляется", "queued": "В очереди", "failed": "Не отправлено", "skipped": "Пропущено"}
-    records = await _paged(db, outbox_stmt(p.get("status", ""), p.get("q", "")), MailOutbox.created_at.desc(), ctx)
+    columns = OutboxColumns.model_validate(p.get("outbox_columns") or {})
+    records = await _paged(db, outbox_stmt(p.get("status", ""), p.get("q", ""), columns=columns), MailOutbox.created_at.desc(), ctx)
     rows = [{"created": r.created_at, "name": r.zone_name, "period": r.period_key, "subject": r.subject,
              "to": ", ".join(r.to_addrs), "cc": ", ".join(r.cc_addrs), "status": states.get(r.status, r.status),
-             "attempts": r.attempts, "sent": r.sent_at, "error": r.last_error} for r in records]
+             "attempts": r.attempts, "sent": r.sent_at, "error": r.last_error, "refused": ", ".join(str(x.get("address") or "") for x in r.refused)} for r in records]
     return {"tables": [{"id": "rows", "title": TITLE["mail_outbox"], "columns": [col("created", "Создано (UTC)", "date"), col("name", "Отчёт"), col("period", "Период"),
                         col("subject", "Тема"), col("to", "Кому"), col("cc", "Копия"), col("status", "Статус"), col("attempts", "Попыток", "num"),
-                        col("sent", "Принято (UTC)", "date"), col("error", "Ошибка")], "rows": rows}]}
+                        col("sent", "Принято (UTC)", "date"), col("error", "Ошибка"), col("refused", "Отклонённые получатели")], "rows": rows}]}
 
 
-VIEWS = {"mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "access_rules": _access_rules, "components": _components,
+
+async def _pt_checks(db, p: dict, ctx: Ctx) -> dict:
+    from ..models import PtCheck
+    from ..pentest.columns import CheckColumns
+    from ..pentest.read import checks_stmt
+
+    stmt = checks_stmt(CheckColumns.model_validate(p.get("check_columns") or {}))
+    records = await _paged(db, stmt, (PtCheck.engine, PtCheck.category, PtCheck.check_id), ctx)
+    keys = ("engine", "category", "check_id", "name", "severity", "protocols", "impact", "requests", "policy", "state", "updated_at")
+    rows = [{key: getattr(check, key) for key in keys} for check in records]
+    cols = [col("engine", "Движок"), col("category", "Категория"), col("check_id", "Идентификатор"), col("name", "Проверка"), col("severity", "Критичность"),
+            col("protocols", "Протоколы"), col("impact", "Воздействие"), col("requests", "Число запросов", "num"),
+            col("policy", "Политика"), col("state", "Состояние"), col("updated_at", "Обновлена (UTC)", "date")]
+    return {"tables": [{"id": "rows", "title": TITLE["pt_checks"], "columns": cols, "rows": rows}]}
+
+
+VIEWS = {"pt_checks": _pt_checks, "mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "access_rules": _access_rules, "components": _components,
          "bi_imports": _bi_imports, "geoip": _geoip, "inv_auto_fill": _inv_auto_fill}
 
 

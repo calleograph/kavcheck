@@ -15,7 +15,7 @@ from ..hier import service as HS
 from ..ksc.driver import KscError
 from .quick import Ctx, col, metric
 
-TITLE = {"users": "Пользователи Active Directory", "disabled": "Отключённые учётные записи AD", "locked": "Заблокированные учётные записи AD", "expiring": "Учётные записи AD с истекающим сроком",
+TITLE = {"groups": "Группы Active Directory", "users": "Пользователи Active Directory", "disabled": "Отключённые учётные записи AD", "locked": "Заблокированные учётные записи AD", "expiring": "Учётные записи AD с истекающим сроком",
          "memberships": "Членство пользователей AD в группах", "group_members": "Состав группы AD", "mismatch": "Расхождения Exchange и Active Directory"}
 USER_COLS = [col("name", "ФИО"), col("login", "Логин"), col("upn", "UPN"), col("mail", "Почта"), col("department", "Подразделение"), col("title", "Должность"), col("company", "Компания"), col("state", "Состояние"),
              col("locked", "Блокировка"), col("created", "Создана (UTC)", "date"), col("pwd_last_set", "Пароль изменён (UTC)", "date"), col("expires", "Срок учётной записи (UTC)", "date"),
@@ -46,7 +46,7 @@ async def build_ad(client, p: dict, ctx: Ctx) -> dict:
                 if snap is None:
                     raise KscError("no_data", "Структура Exchange ещё не загружена: сравнивать не с чем.")
                 people = (await HS.processed(db, snap, ctx.hier_cfg)).people
-        key = ("report", view, p.get("q", ""), p.get("group", ""), int(p.get("days") or 30), bool(p.get("nested")))
+        key = ("report", view, p.get("q", ""), p.get("group", ""), int(p.get("days") or 30), bool(p.get("nested")), tuple(F.SearchColumns.model_validate(p).model_dump().items()))
         ttl = ctx.hier_cfg.ad_cache_seconds
         tables, cond, notes, truncated = await ctx.ad.call((cfg.id, *key), ttl, lambda: _tables(cfg, view, p, people), False)
     except LdapError as exc:
@@ -76,7 +76,11 @@ def _tables(cfg, view: str, p: dict, people) -> tuple[list[dict], list[dict], li
     """Синхронно (в потоке): чтение каталога и сборка таблиц."""
     cond = [{"label": "Фильтр", "text": p["q"]}] if p.get("q") else []
     notes: list[str] = []
-    extra = _q(p, cfg.login_attribute)
+    if view == "groups":
+        rows, trunc = C.search_groups(cfg, p.get("q") or "", C.REPORT_LIMIT, p, report=True)
+        cols = [col("cn", "Название"), col("sam", "Имя группы"), col("description", "Описание"), col("type", "Тип"), col("scope", "Область действия"), col("dn", "DistinguishedName")]
+        return [{"id": "rows", "title": TITLE[view], "columns": cols, "rows": rows}], cond, notes, trunc
+    extra = _q(p, cfg.login_attribute) + F.user_columns(p, cfg.login_attribute)
     if view in ("users", "disabled", "locked", "expiring"):
         narrow = {"disabled": "(userAccountControl:1.2.840.113556.1.4.803:=2)", "locked": "(lockoutTime>=1)", "expiring": "(accountExpires>=1)"}.get(view, "")
         rows, trunc = C.read_users(cfg, extra, narrow=narrow)

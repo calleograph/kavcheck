@@ -1,0 +1,65 @@
+"""Параметры столбцов, общие для сохранённых выборок и отчётов."""
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime, BaseModel, Field, PlainSerializer, StringConstraints
+
+Text = Annotated[str, Field(max_length=200)]
+Instant = Annotated[AwareDatetime, PlainSerializer(lambda dt: dt.isoformat(), return_type=str)]
+Count = Annotated[int, Field(ge=0, le=2_147_483_647)]
+AccountState = Literal["", "enabled", "disabled", "locked", "expired"]
+MAX_EXCLUDED_OUS = 16
+OuPath = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]+$")]
+
+
+class AccountColumns(BaseModel):
+    account_state: AccountState = ""
+    pwd_from: Instant | None = None
+    pwd_to: Instant | None = None
+    pwd_status: Literal["", "pne", "must_change", "unknown"] = ""
+    logon_from: Instant | None = None
+    logon_to: Instant | None = None
+    logon_missing: bool = False
+    created_from: Instant | None = None
+    created_to: Instant | None = None
+    findings_min: Count | None = None
+    findings_max: Count | None = None
+
+
+class FindingColumns(BaseModel):
+    finding_basis: Text = ""
+    found_from: Instant | None = None
+    found_to: Instant | None = None
+    runs_min: Count | None = None
+    runs_max: Count | None = None
+    decision_owner: Text = ""
+
+
+class EventColumns(BaseModel):
+    event_from: Instant | None = None
+    event_to: Instant | None = None
+    event_account: Text = ""
+    event_actor: Text = ""
+    event_dc: Text = ""
+    event_success: bool | None = None
+
+
+class GroupColumns(BaseModel):
+    group_name: Text = ""
+    member_query: Text = ""
+    member_ou: Text = ""
+    member_category: Literal["", "user", "admin", "service", "temp", "contractor", "undefined"] = ""
+    member_change: Literal["", "added", "removed", "same"] = ""
+    member_protected: Literal["", "yes", "no", "unknown"] = ""
+    member_pne: Literal["", "yes", "no"] = ""
+    pwd_age_min: Count | None = None
+    pwd_age_max: Count | None = None
+
+
+class ChangeColumns(BaseModel):
+    change_query: Text = ""
+    change_ou: Text = ""
+    change_category: Literal["", "user", "admin", "service", "temp", "contractor", "undefined"] = ""
+    change_before: Text = ""
+    change_after: Text = ""

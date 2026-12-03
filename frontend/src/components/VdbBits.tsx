@@ -50,9 +50,9 @@ export function useVdbCounts(keys: string[], enabled: boolean): Record<string, V
   }, [sig, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
   return c;
 }
-export function VdbCountBadge({ c, productKey }: { c: VdbCount | undefined; productKey: string }) {
+export function VdbCountBadge({ c, productKey, sourceId }: { c: VdbCount | undefined; productKey: string; sourceId?: string }) {
   if (!c || !c.total) return <span className="muted small">—</span>;
-  return <Link to={`/software/p/${encodeURIComponent(productKey)}#vdb`} className="vdb-count" title={`Известных уязвимостей: ${c.total}; в каталоге CISA KEV: ${c.kev}; критических: ${c.critical}`}>
+  return <Link to={`/software/p/${encodeURIComponent(productKey)}${sourceId ? `?source=${encodeURIComponent(sourceId)}` : ""}#vdb`} className="vdb-count" title={`Известных уязвимостей: ${c.total}; в каталоге CISA KEV: ${c.kev}; критических: ${c.critical}`}>
     <span className={`badge ${c.kev || c.critical ? "err" : "warn"}`}>{num(c.total)}</span>{c.kev > 0 && <span className="badge kev">KEV {c.kev}</span>}</Link>;
 }
 

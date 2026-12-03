@@ -7,6 +7,9 @@ import struct
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from ..auth.ldap import escape_filter
 from ..search import MaskError, clean
@@ -62,12 +65,74 @@ def user_search_filter(text: str | None, base_filter: str, login_attr: str = "sA
     return f"(&{base_filter}(|{''.join(f'({a}={p})' for a in attrs)}))"
 
 
+GROUP_CLASS = "(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))"
+
 def group_search_filter(text: str | None) -> str:
     t = query_text(text)
     if DN_RE.match(t):
         return f"(&(objectClass=group)(distinguishedName={escape_filter(t)}))"
     p, _star = _pattern(t)
-    return f"(&(|(objectClass=group)(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))(|{''.join(f'({a}={p})' for a in GROUP_ATTRS)}))"
+    return f"(&{GROUP_CLASS}(|{''.join(f'({a}={p})' for a in GROUP_ATTRS)}))"
+
+
+class SearchColumns(BaseModel):
+    ad_name: str = Field("", max_length=200)
+    ad_login: str = Field("", max_length=200)
+    ad_title: str = Field("", max_length=200)
+    ad_department: str = Field("", max_length=200)
+    ad_description: str = Field("", max_length=200)
+    ad_state: Literal["", "active", "disabled"] = ""
+    ad_type: Literal["", "security", "distribution", "directory"] = ""
+    ad_scope: Literal["", "global", "local", "universal"] = ""
+
+
+def require_column_search(columns: dict, *keys: str) -> None:
+    if not any(len(clean(columns.get(key)).replace("*", "")) >= MIN_FIXED for key in keys):
+        raise AdQueryError(f"В поиске или в текстовом фильтре нужно хотя бы {MIN_FIXED} символа без звёздочки.")
+
+
+def column_terms(columns: dict, attributes: dict[str, tuple[str, ...]]) -> str:
+    """Независимые поля поиска LDAP. Имена атрибутов задаёт вызвавший код."""
+    terms = []
+    for key, fields in attributes.items():
+        raw = columns.get(key) or ""
+        try:
+            term = clean(raw)
+        except MaskError as exc:
+            raise AdQueryError(str(exc)) from None
+        if term and term.replace("*", "").strip():
+            value, _ = _pattern(term)
+            terms.append(f"(|{''.join(f'({a}={value})' for a in fields)})")
+    return "".join(terms)
+
+
+def user_columns(columns: dict, login_attr: str) -> str:
+    login_fields = ("sAMAccountName", "uid")
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,40}", login_attr):
+        login_fields = (*login_fields, login_attr)
+    terms = column_terms(columns, {"ad_name": ("displayName", "cn"), "ad_login": login_fields,
+                                    "ad_title": ("title",), "ad_department": ("department",)})
+    state = columns.get("ad_state")
+    disabled = "(userAccountControl:1.2.840.113556.1.4.803:=2)"
+    if state == "disabled":
+        return terms + disabled
+    return terms + (f"(!{disabled})" if state == "active" else "")
+
+
+def group_columns(columns: dict) -> str:
+    terms = column_terms(columns, {"ad_name": ("cn", "displayName"), "ad_description": ("description",)})
+    scope = {"global": 2, "local": 4, "universal": 8}.get(columns.get("ad_scope"))
+    if scope:
+        terms += f"(groupType:1.2.840.113556.1.4.803:={scope})"
+    security = "(groupType:1.2.840.113556.1.4.803:=2147483648)"
+    kind = columns.get("ad_type")
+    if kind == "security":
+        return terms + security
+    if kind == "distribution":
+        return terms + f"(groupType=*)(!{security})"
+    if kind == "directory":
+        return terms + "(!(groupType=*))"
+    return terms
 
 
 def esc_bytes(b: bytes) -> str:

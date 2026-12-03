@@ -375,7 +375,8 @@ async def test_findings_new_serious_and_seen_flow(app, client):
         a = Rec(source="nvd", ext_id="CVE-2099-1", vuln_key="CVE-2099-1", severity="critical", score=9.8, title="Chrome RCE", published=utcnow(), modified=utcnow(),
                 affected=[Aff(vendor="google", product="chrome", v_end="116.0.5845.187")])
         k = Rec(source="kev", ext_id="CVE-2099-1", vuln_key="CVE-2099-1", exploited=True, published=utcnow(), modified=utcnow(), affected=[Aff(vendor="Google", product="Chrome", versions_all=True)])
-        low = Rec(source="nvd", ext_id="CVE-2099-2", vuln_key="CVE-2099-2", severity="low", score=2.0, title="Not ours", published=utcnow(), modified=utcnow(),
+        low = Rec(source="nvd", ext_id="CVE-2099-2", vuln_key="CVE-2099-2", severity="low", score=2.0, scores=[make_score("3.1", 2.0, source="nvd")],
+                  title="Not ours", published=utcnow(), modified=utcnow(),
                   affected=[Aff(vendor="nobody", product="nothing", v_end="1")])
         await store.save_batch(db, 1, [a, low])
         await store.save_batch(db, 1, [k])
@@ -392,11 +393,35 @@ async def test_findings_new_serious_and_seen_flow(app, client):
     assert (await client.get("/api/v1/vdb/vulns", params={"affects": True})).json()["total"] == 1
     assert (await client.get("/api/v1/vdb/vulns", params={"exploited": True})).json()["total"] == 1
     assert (await client.get("/api/v1/vdb/vulns", params={"min_severity": "high"})).json()["items"][0]["key"] == "CVE-2099-1"
+    columns = {"software": "*chrom*", "finding": "confirmed", "installs_min": 5, "published_to": utcnow().date().isoformat()}
+    search = await client.get("/api/v1/vdb/vulns", params={**columns, "limit": 1})
+    assert search.status_code == 200 and search.json()["total"] == 1
+    assert search.json()["items"][0]["key"] == "CVE-2099-1"
+    columns = {"software": "nothing", "finding": "not_found", "score_max": 3.0}
+    filtered = await client.get("/api/v1/vdb/vulns", params=columns)
+    assert filtered.status_code == 200 and [v["key"] for v in filtered.json()["items"]] == ["CVE-2099-2"]
+    body = {"kind": "quick_extvulns", "params": {"search_filters": columns}}
+    report = await client.post("/api/v1/quick/preview", json=body)
+    assert report.status_code == 200, report.text
+    assert {t["id"]: t["n"] for t in report.json()["doc"]["tables"]}["catalog"] == 1
+    assert [v["key"] for v in report.json()["items"]] == ["CVE-2099-2"]
+    assert (await client.post("/api/v1/reports", json=body)).status_code == 201
+    other = await client.post("/api/v1/admin/sources", json={"name": "KSC-B", "host": "b.example.local", "database": "KAV", "username": "u", "password": "p"})
+    assert other.status_code == 201
+    scoped = await client.get("/api/v1/vdb/vulns", params={"q": "chrome"}, headers={"X-Source-Id": other.json()["id"]})
+    assert scoped.status_code == 200 and scoped.json()["total"] == 1
+    assert "finding" not in scoped.json()["items"][0]
     assert (await client.post("/api/v1/vdb/findings/seen", json={"keys": ["CVE-2099-1"]})).json()["new"] == 0
     cc = (await client.get("/api/v1/vdb/catalog-counts", params={"keys": "google-chrome,php"})).json()["items"]
     assert cc["google-chrome"] == {"total": 1, "kev": 1, "critical": 1, "confirmed": 1} and cc["php"]["total"] == 0
     long_keys = ",".join(f"pkg:very-long-package-name-{i:04d}-redistributable" for i in range(200))        # ~9 000 знаков: каталог запрашивает ключи порциями, но предел должен это выдерживать
     assert (await client.get("/api/v1/vdb/catalog-counts", params={"keys": long_keys})).status_code == 200
+    pv = (await client.get("/api/v1/vdb/products/google-chrome")).json()
+    assert pv["total"] == 1 and pv["items"][0]["versions"] == ["115.0.5790.0"]
+    async with app.state.session_maker() as db:
+        finding = await db.get(VdbFinding, (uuid.UUID(sid), "CVE-2099-1"))
+        finding.products = []
+        await db.commit()
     pv = (await client.get("/api/v1/vdb/products/google-chrome")).json()
     assert pv["total"] == 1 and pv["items"][0]["versions"] == ["115.0.5790.0"]
     card = (await client.get("/api/v1/vdb/vulns/CVE-2099-1")).json()
@@ -557,6 +582,16 @@ async def test_plan_by_product_categories_filters_and_admin_class(app, client):
     assert (await client.get("/api/v1/vdb/plan", params={"exploited": True})).json()["items"][0]["vulns"] == 1                     # фильтр KEV считает только эксплуатируемые
     assert (await client.get("/api/v1/vdb/plan", params={"category": "system"})).json()["total"] == 0
     assert (await client.get("/api/v1/vdb/plan", params={"status": "potential"})).json()["total"] == 0
+    filters = {"category": "application", "version": "115*", "hosts_min": 5, "hosts_max": 5, "kev_min": 1, "vulns_min": 3, "eol_status": "none"}
+    filtered = await client.get("/api/v1/vdb/plan", params={**filters, "limit": 1})
+    assert filtered.status_code == 200 and filtered.json()["total"] == 1
+    assert (await client.get("/api/v1/vdb/plan", params={**filters, "hosts_max": 4})).json()["total"] == 0
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_extvulns", "params": {"plan_filters": filters}})
+    assert report.status_code == 200, report.text
+    assert report.json()["total"] == 1 and report.json()["items"][0]["product_key"] == "google-chrome"
+    assert report.json()["items"][0]["version_list"] == "115.0.5790.0"
+    findings = (await client.get("/api/v1/vdb/findings", params={"q": "Chrome", "finding": "confirmed", "affected_software": "Google*", "installs_min": 5})).json()
+    assert findings["total"] == 3
     assert (await client.get("/api/v1/vdb/findings", params={"category": "application"})).json()["total"] == 3
     assert (await client.get("/api/v1/vdb/findings", params={"category": "os"})).json()["total"] == 0
     assert (await client.get("/api/v1/vdb/findings", params={"product_key": "google-chrome", "exploited": True})).json()["total"] == 1

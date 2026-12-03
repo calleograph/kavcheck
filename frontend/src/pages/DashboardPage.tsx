@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isSecurity, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview } from "../api";
 import { NoSource, type Ctx } from "../App";
-import { AdKrbtgtCard } from "../components/AdKrbtgtCard";
 import { HBars, Trend } from "../components/Charts";
 import { ReportButton } from "../components/FilterBar";
 import { HostsDrawer, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
@@ -87,23 +86,27 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
   </>;
 }
 
-function OverviewDomainHealth({ refresh, activityDays }: { refresh: number; activityDays: number }) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.adaudit.krbtgt>>>();
-  const [reportRun, setReportRun] = useState<string | null>(null);
+function useKrbtgtSignal(userId: string | null, refresh: number): Row | null {
+  const [state, setState] = useState<{ userId: string; data?: Awaited<ReturnType<typeof api.adaudit.krbtgt>> }>();
   useEffect(() => {
+    if (!userId) return;
     let active = true;
-    api.adaudit.krbtgt().then((result) => { if (active) setData(result); })
-      .catch(() => { if (active) setData(undefined); });
+    api.adaudit.krbtgt().then((data) => { if (active) setState({ userId, data }); })
+      .catch(() => { if (active) setState({ userId }); });
     return () => { active = false; };
-  }, [refresh]);
-  if (!data?.krbtgt || !data.run_id) return null;
-  const run = data.run_id;
-  return <>
-    <AdKrbtgtCard value={data.krbtgt} runAt={data.run_at} domain={data.domain} auditHref={`/adaudit?run=${encodeURIComponent(run)}`}
-      onReport={() => setReportRun(run)} />
-    {reportRun && <QuickReportPanel kind="quick_adaudit" title="Пароль KRBTGT" params={{ view: "krbtgt", run: reportRun }}
-      options={{}} activityDays={activityDays} canReport onClose={() => setReportRun(null)} />}
-  </>;
+  }, [userId, refresh]);
+  const data = state?.userId === userId ? state?.data : undefined;
+  const health = data?.krbtgt;
+  if (!data?.run_id || health?.status !== "overdue" || health.age_days === null) return null;
+  return {
+    key: "krbtgt",
+    label: "Пароль KRBTGT",
+    value: health.age_days,
+    text: `${num(health.age_days)} дн.`,
+    tone: "bad",
+    hint: [health.password_set_at ? `смена ${fmtDate(health.password_set_at)}` : "", data.domain].filter(Boolean).join(" · "),
+    to: `/adaudit?run=${encodeURIComponent(data.run_id)}&tab=findings&code=krbtgt_overdue`,
+  };
 }
 
 export default function DashboardPage({ ctx }: { ctx: Ctx }) {
@@ -119,6 +122,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const [report, setReport] = useState<{ metric?: OvMetric; title?: string; q?: string; sort?: string; desc?: boolean } | null>(null);
   const [recent, setRecent] = useState<Job[]>([]);
   const [domainRefresh, setDomainRefresh] = useState(0);
+  const krbtgt = useKrbtgtSignal(isSecurity(ctx.me.user.role) ? ctx.me.user.id : null, domainRefresh);
   const canReport = ctx.me.user.role !== "viewer";
   const load = useCallback(async (refresh = false) => {
     if (!scope) return;
@@ -164,6 +168,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
     { key: "stale", label: "Давно нет сведений", value: t ? t.stale_info : null, metric: "stale_info", tone: "warn" },
   ];
   const secRows: Row[] = [
+    ...(krbtgt ? [krbtgt] : []),
     { key: "kes-patch", label: "Ошибки обновления KES", metric: "kes_patch",
       value: kesPatch ? kesPatch.confirmed + kesPatch.possible : null,
       hint: kesPatch ? `Defender ${num(kesPatch.confirmed)} · Без уточнения ${num(kesPatch.possible)}` : undefined,
@@ -175,9 +180,9 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
     { key: "pentest", label: "Результаты Pentest", value: d?.pentest ? d.pentest.jobs : null, to: "/pentest", hint: d?.pentest ? `находок: ${num(d.pentest.findings)}${d.pentest.confirmed ? `, подтверждено: ${num(d.pentest.confirmed)}` : ""}` : undefined },
   ];
 
-  const domainHealth = isSecurity(ctx.me.user.role) && <OverviewDomainHealth key={ctx.me.user.id}
-    refresh={domainRefresh} activityDays={ctx.me.activity_days} />;
-  if (!ctx.current) return <section className="ov"><NoSource ctx={ctx} />{domainHealth}</section>;
+  if (!ctx.current) return <section className="ov"><NoSource ctx={ctx} />
+    {krbtgt && <KpiCard title="Безопасность" rows={[krbtgt]} onOpen={open} />}
+  </section>;
   const okSources = d?.sources.filter((s) => !s.duplicate_of) ?? [];
   const lede = (
     <span className="src-line">
@@ -250,8 +255,6 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
           {eol?.excluded && <p className="ov-note">EOL исключён из аналитики в настройках.</p>}
         </KpiCard>
       </div>
-
-      {domainHealth}
 
       <div className="ov-charts">
         <section className="ov-card" aria-label="Активность по периодам">

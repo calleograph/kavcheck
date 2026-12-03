@@ -15,9 +15,10 @@ from ..inventory import geography as G
 from ..inventory import model as M
 from ..inventory.owners import public_candidates
 from ..inventory.overview import read_overview
-from ..inventory.query import Filters, document_where, license_assignments, license_state, license_where, where_of
+from ..inventory.query import (CountColumns, Filters, LicenseColumns, PeopleColumns, count_where, document_where, license_assignments,
+                               license_state, license_where, people_counts, people_where, where_of)
 from ..ksc.driver import KscError
-from ..models import InvAsset, InvDoc, InvDocItem, InvGeo, InvHistory, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource
+from ..models import InvAsset, InvCount, InvCountItem, InvDoc, InvDocItem, InvGeo, InvHistory, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource
 from ..services.resources import RES
 from .quick import Ctx, col, metric
 from .quick_inventory_geo import ADDRESS_SCOPE, observation_tables, rules_table, table
@@ -27,8 +28,10 @@ TITLE = {"overview": "Обзор оборудования", "registry": "Рее�
          "warranty": "Оборудование с истекающей гарантией", "writtenoff": "Списанное и выведенное из эксплуатации оборудование", "cost": "Стоимость оборудования",
          "owner_history": "История принадлежности оборудования", "moves": "История перемещений", "hardware": "Аппаратная конфигурация компьютеров", "software": "Реестр установленного ПО",
          "licenses": "Реестр лицензий", "license_usage": "Использование лицензий", "components": "Комплектующие и состав оборудования", "docs": "Журнал документов",
-         "duplicates": "Возможные дубли карточек", "count": "Результаты инвентаризации", "count_diff": "Расхождения инвентаризации",
-         "infra_registry": "Реестр серверной инфраструктуры", "infra_hypervisors": "Гипервизоры и кластеры", "infra_ips": "IP-адреса, подсети и VLAN", "infra_racks": "Состав оборудования по стойкам",
+         "duplicates": "Возможные дубли карточек", "people": "Сотрудники и закреплённое оборудование", "count_registry": "Журнал инвентаризаций",
+         "count": "Результаты инвентаризации", "count_diff": "Расхождения инвентаризации",
+         "infra_registry": "Реестр серверной инфраструктуры", "infra_objects": "Объекты источников инфраструктуры", "infra_hypervisors": "Гипервизоры и кластеры",
+         "infra_ips": "IP-адреса, подсети и VLAN", "infra_racks": "Состав оборудования по стойкам",
          "infra_findings": "Расхождения между источниками", "infra_changes": "Изменения конфигурации", "infra_new_gone": "Новые и исчезнувшие объекты", "infra_sync": "Синхронизация источников",
          "infra_decom": "Вывод серверов из эксплуатации", "infra_asof": "Состояние инфраструктуры на дату", "infra_review": "Периодическая проверка инфраструктуры",
          "infra_netscan": "Сетевое обнаружение", "geography": "Сетевые местоположения оборудования",
@@ -65,7 +68,9 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
 
 def _cond(p: dict) -> list[dict]:
     out = []
-    labels = {"q": "Поиск", "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
+    labels = {"q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
+              "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
+              "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
     for k, lb in labels.items():
         if p.get(k):
             v = p[k]
@@ -84,12 +89,19 @@ def _cond(p: dict) -> list[dict]:
         out.append({"label": "Владелец", "text": "не назначен"})
     if reason := (p.get("geography") or {}).get("reason"):
         out.append({"label": "Координаты и причины", "text": G.GEO_REASONS[reason]})
+    for key, label in (("observed_from", "Наблюдение с (UTC)"), ("observed_to", "Наблюдение по (UTC)")):
+        if value := (p.get("geography") or {}).get(key):
+            out.append({"label": label, "text": str(value)})
     if p.get("view") == "docs":
         for key, label, names in (("doc_kind", "Вид документа", M.DOC_SHORT), ("status", "Этап", M.DOC_STATUS_RU)):
             if p.get(key):
                 out.append({"label": label, "text": ", ".join(names.get(x, x) for x in p[key].split(","))})
         if p.get("doc_open_only"):
             out.append({"label": "Документы", "text": "только незавершённые"})
+        for key, label in (("doc_no", "Номер документа"), ("doc_party", "Стороны"), ("date_from", "Дата с"), ("date_to", "Дата по"),
+                           ("doc_items_min", "Единиц от"), ("doc_items_max", "Единиц до")):
+            if p.get(key) not in (None, ""):
+                out.append({"label": label, "text": str(p[key])})
     elif p.get("view") in ("licenses", "license_usage") and p.get("license_state"):
         labels = {"soon": "Истекают", "expired": "Истекли", "issues": "С расхождениями", "inactive": "Архив"}
         out.append({"label": "Состояние лицензии", "text": labels[p["license_state"]]})
@@ -484,7 +496,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
 
         elif view in ("licenses", "license_usage"):
             state_filter = p.get("license_state", "")
-            w = license_where(p.get("q", ""), state_filter, today, cfg.license_days)
+            w = license_where(p.get("q", ""), state_filter, today, cfg.license_days, LicenseColumns.model_validate(p.get("license_columns") or {}))
             lics = (await db.execute(select(InvLicense).where(*w).order_by(InvLicense.name, InvLicense.id).limit(ctx.max_rows))).scalars().all()
             rid = {x for lc in lics for x in (lc.type_id, lc.supplier_id)} - {None}
             refs = dict((await db.execute(select(InvRef.id, InvRef.name).where(InvRef.id.in_(rid)))).all()) if rid else {}
@@ -493,8 +505,6 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             data = []
             for lc in lics:
                 state = license_state(lc, asg.get(lc.id, 0), today, cfg.license_days)
-                if state_filter == "issues" and not state["issues"]:
-                    continue
                 data.append({"name": lc.name, "vendor": lc.vendor, "version": " ".join(x for x in (lc.version, lc.edition) if x), "type": refs.get(lc.type_id, ""), "metric": M.METRIC_RU.get(lc.metric, ""),
                              "qty": lc.qty, **{k: state[k] for k in ("assigned", "installs", "free", "usage_at")}, "valid_until": C._d(lc.valid_until),
                              "supplier": refs.get(lc.supplier_id, ""), "cost": round(lc.cost / 100, 2) if lc.cost is not None else None, "resp": resp.get(lc.resp_id, ""),
@@ -509,25 +519,56 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             tables.append({"id": "rows", "title": TITLE[view], "columns": cols, "rows": data})
             metrics = [metric("rows", "Лицензий", len(data)), metric("issues", "С расхождениями", sum(1 for r in data if r["issues"]), "", "warn")]
 
+        elif view == "people":
+            filters = PeopleColumns.model_validate(p.get("people_columns") or {})
+            w = people_where(p.get("q", ""), filters, acc)
+            selection_total = await db.scalar(select(func.count()).select_from(InvPerson).where(*w))
+            people = (await db.execute(select(InvPerson).where(*w)
+                                       .order_by(InvPerson.active.desc(), InvPerson.name, InvPerson.id).limit(ctx.max_rows))).scalars().all()
+            counts = await people_counts(db, [person.id for person in people], acc)
+            source_labels = {"manual": "Вручную", "bi": "BI", "hier": "Адресная книга", "ad": "AD"}
+            data = [{"name": person.name, "login": person.login, "email": person.email, "title": person.title, "dept": person.dept,
+                     "source": source_labels.get(person.source, person.source), "active": "Работает" if person.active else "Не работает",
+                     **{role: counts[person.id].get(role, 0) for role in M.ROLES_RU}} for person in people]
+            cols = [col("name", "Сотрудник"), col("login", "Логин"), col("email", "Почта"), col("title", "Должность"), col("dept", "Подразделение"),
+                    col("active", "Состояние"), col("source", "Источник"), *(col(role, label, "num") for role, label in M.ROLES_RU.items())]
+            tables.append({"id": "rows", "title": TITLE[view], "columns": cols, "rows": data})
+            metrics = [metric("rows", "Сотрудников", selection_total)]
+
         elif view == "docs":
-            w = document_where(acc, actor, kind=p.get("doc_kind", ""), status=p.get("status", ""), q=p.get("q", ""), open_only=p.get("doc_open_only", False))
-            if p.get("date_from"):
-                w.append(InvDoc.doc_date >= _date(p["date_from"]))
-            if p.get("date_to"):
-                w.append(InvDoc.doc_date <= _date(p["date_to"]))
+            w = document_where(acc, actor, kind=p.get("doc_kind", ""), status=p.get("status", ""), q=p.get("q", ""), open_only=p.get("doc_open_only", False),
+                               doc_no=p.get("doc_no", ""), doc_party=p.get("doc_party", ""), date_from=_date(p.get("date_from")), date_to=_date(p.get("date_to")),
+                               doc_items_min=p.get("doc_items_min"), doc_items_max=p.get("doc_items_max"))
             docs = (await db.execute(select(InvDoc).where(*w).order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).limit(ctx.max_rows))).scalars().all()
             cnt = dict((await db.execute(select(InvDocItem.doc_id, func.count()).where(InvDocItem.doc_id.in_([d.id for d in docs])).group_by(InvDocItem.doc_id))).all()) if docs else {}
             pids = {x for d in docs for x in (d.from_person_id, d.to_person_id)} - {None}
             ppl = dict((await db.execute(select(InvPerson.id, InvPerson.name).where(InvPerson.id.in_(pids)))).all()) if pids else {}
-            data = [{"no": d.no, "kind": M.DOC_SHORT.get(d.kind, d.kind), "date": d.doc_date.isoformat(), "status": M.DOC_STATUS_RU.get(d.status, d.status), "from": ppl.get(d.from_person_id, ""),
-                     "to": ppl.get(d.to_person_id, ""), "items": cnt.get(d.id, 0), "basis": d.basis, "by": d.created_by} for d in docs]
+            lids = {x for d in docs for x in (d.from_location_id, d.to_location_id)} - {None}
+            paths = dict((await db.execute(select(InvLocation.id, InvLocation.path).where(InvLocation.id.in_(lids)))).all()) if lids else {}
+            data = [{"no": d.no, "kind": M.DOC_SHORT.get(d.kind, d.kind), "date": d.doc_date.isoformat(), "status": M.DOC_STATUS_RU.get(d.status, d.status),
+                     "from": ppl.get(d.from_person_id, "") or paths.get(d.from_location_id, ""), "to": ppl.get(d.to_person_id, "") or paths.get(d.to_location_id, ""),
+                     "items": cnt.get(d.id, 0), "basis": d.basis, "by": d.created_by} for d in docs]
             tables.append({"id": "rows", "title": TITLE[view], "columns": [col("no", "Номер"), col("kind", "Вид"), col("date", "Дата", "date"), col("status", "Этап"), col("from", "От кого"), col("to", "Кому"),
                                                                           col("items", "Единиц", "num"), col("basis", "Основание"), col("by", "Оформил")], "rows": data})
             metrics = [metric("rows", "Документов", len(data)), *[metric(f"k{i}", k, v) for i, (k, v) in enumerate(Counter(r["kind"] for r in data).most_common(4))]]
 
+        elif view == "count_registry":
+            filters = CountColumns.model_validate(p.get("count_columns") or {})
+            w = count_where(acc, filters)
+            selection_total = await db.scalar(select(func.count()).select_from(InvCount).where(*w))
+            rows = (await db.execute(select(InvCount, InvLocation.path).outerjoin(InvLocation, InvLocation.id == InvCount.location_id)
+                                     .where(*w).order_by(InvCount.created_at.desc(), InvCount.id.desc()).limit(ctx.max_rows))).all()
+            data = [{"no": c.no, "name": c.title, "location": path or "Все местоположения",
+                     "cls": ", ".join(M.CLS_RU.get(key, key) for key in c.cls.split(",") if key),
+                     "status": M.COUNT_STATUS_RU.get(c.status, c.status), "expected": (c.stats or {}).get("expected"),
+                     "started": C._iso(c.started_at), "closed": C._iso(c.closed_at)} for c, path in rows]
+            cols = [col("no", "Номер"), col("name", "Наименование"), col("location", "Область"), col("cls", "Классы"),
+                    col("status", "Состояние"), col("expected", "Ожидалось", "num"), col("started", "Начата (UTC)", "date"), col("closed", "Завершена (UTC)", "date")]
+            tables.append({"id": "rows", "title": TITLE[view], "columns": cols, "rows": data})
+            metrics = [metric("rows", "Инвентаризаций", selection_total)]
+
         elif view in ("count", "count_diff"):
             from ..inventory import counting as K  # noqa: PLC0415
-            from ..models import InvCount, InvCountItem  # noqa: PLC0415
 
             q = select(InvCount)
             if (scope := acc.count_filter()) is not None:

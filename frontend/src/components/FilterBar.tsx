@@ -5,6 +5,21 @@ import { MaskHint } from "./ui";
 
 export interface FilterChip { id: string; label: ReactNode; onRemove: () => void }
 
+export function FilterRange({ label, type, from, to, onFrom, onTo, min, step }: {
+  label: string; type: "date" | "number"; from: string; to: string;
+  onFrom: (value: string) => void; onTo: (value: string) => void; min?: number; step?: number;
+}) {
+  const [first, last] = type === "date" ? ["с", "по"] : ["от", "до"];
+  return <>
+    <label className="field">{label} {first}
+      <input type={type} value={from} min={min} max={to || undefined} step={step} onChange={(e) => onFrom(e.target.value)} />
+    </label>
+    <label className="field">{label} {last}
+      <input type={type} value={to} min={from || min} step={step} onChange={(e) => onTo(e.target.value)} />
+    </label>
+  </>;
+}
+
 /** Кнопка «Сформировать отчёт»: одинаковая подпись и место во всех разделах (правый край панели фильтров или заголовка страницы). */
 export function ReportButton({ onClick, disabled, title, count }: { onClick: () => void; disabled?: boolean; title?: string; count?: number }) {
   return (

@@ -9,12 +9,13 @@ from sqlalchemy import and_, case, func, or_, select, tuple_
 from ..devices.read import search_condition, zone_names
 from ..eol.os_labels import GENERIC_LINUX, label_join, os_display
 from ..models import EolOsLabel, ZcHost as H, ZcHostZone as Z, ZcSource
+from ..netsearch import addresses
 from ..search import any_of
-from .hosts import activity as host_activity
+from .hosts import activity as host_activity, connected_bounds
 
 
 async def page(db, names, *, now=None, days=7, activity="active", q="", group="", os="", zone="", sort="name", desc=False,
-               offset=0, limit=50, host_refs=()):
+               offset=0, limit=50, host_refs=(), ip="", connected_from=None, connected_to=None, online_state=""):
     now = now or datetime.now(timezone.utc)
     sources = (await db.scalars(select(ZcSource).where(ZcSource.source_id.in_(names)))).all()
     ready = {s.source_id: s for s in sources if s.gen > 0}
@@ -35,6 +36,15 @@ async def page(db, names, *, now=None, days=7, activity="active", q="", group=""
     for expr in (search_condition(q, list(ready)), any_of(group, H.data["group"].as_string()), any_of(os, H.os, display)):
         if expr is not None:
             base.append(expr)
+    if ranges := addresses(ip):
+        base.append(or_(*(H.ip_num.between(t.lo, t.hi) for t in ranges)))
+    first, stop = connected_bounds(connected_from, connected_to)
+    if first is not None:
+        base.append(H.last_connected >= first)
+    if stop is not None:
+        base.append(H.last_connected < stop)
+    if online_state:
+        base.append(H.online.is_({"online": True, "offline": False, "unknown": None}[online_state]))
     if zone:
         base.append(select(1).where(Z.source_id == H.source_id, Z.host_id == H.host_id, Z.gen == H.gen, Z.zone_id == zone).exists())
     if host_refs:

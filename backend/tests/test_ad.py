@@ -192,6 +192,24 @@ async def test_api_search_card_groups_members_and_audit(client, app, monkeypatch
     assert {"ad.search", "ad.open"} <= acts
 
 
+async def test_catalogue_column_filters_match_list_and_report(client, app, monkeypatch, d):
+    await setup(client, app, monkeypatch, d)
+    for view, params, key, expected in (
+        ("users", {"q": "*example*", "ad_title": "инженер"}, "login", "ivanov"),
+        ("users", {"ad_title": "инженер"}, "login", "ivanov"),
+        ("groups", {"q": "sup*", "ad_description": "Служба"}, "cn", "Support"),
+        ("groups", {"ad_description": "Служба"}, "cn", "Support"),
+    ):
+        listed = await client.get(f"/api/v1/ad/{view}", params={**params, "limit": 1})
+        assert listed.status_code == 200 and listed.json()["total"] == 1, listed.text
+        assert listed.json()["items"][0][key] == expected
+        reported = await client.post("/api/v1/quick/preview", json={"kind": "quick_ad", "params": {"view": view, **params}})
+        assert reported.status_code == 200, reported.text
+        assert [x[key] for x in reported.json()["items"]] == [expected]
+    assert (await client.get("/api/v1/ad/users", params={"ad_state": "active", "ad_title": "ин*"})).status_code == 422
+    assert (await client.get("/api/v1/ad/groups", params={"ad_type": "security"})).status_code == 422
+
+
 async def test_api_exchange_link_both_ways_and_unavailable_directory(client, app, monkeypatch, d):
     await setup(client, app, monkeypatch, d)
     from tests.hier_data import demo_records
@@ -274,6 +292,9 @@ async def test_ad_reports_views_filters_and_job_files(client, app, monkeypatch):
     gref = C.search_groups(CFG, "support", 5)[0][0]["ref"]
     gm = await rows("group_members", group=gref)
     assert [r["login"] for r in gm["items"]] == ["ivanov"] and gm["items"][0]["method"] == "Непосредственный"
+    grouped = await rows("group_members", group=gref, group_by="state")
+    assert [r["login"] for r in grouped["items"]] == ["ivanov"]
+    assert grouped["doc"]["tables"][-1]["id"] == "grouped"
     allg = C.search_groups(CFG, "Admins", 5)[0][0]["ref"]
     assert (await rows("group_members", group=allg))["total"] == 1                                         # непосредственно — только вложенная группа
     assert (await client.post("/api/v1/quick/preview", json={"kind": "quick_ad", "params": {"view": "group_members"}})).status_code == 422      # группа не выбрана
@@ -285,7 +306,7 @@ async def test_ad_reports_views_filters_and_job_files(client, app, monkeypatch):
     mm = await rows("mismatch")
     assert mm["total"] >= 1 and all(r["kind"] for r in mm["items"]) and any("по ФИО не используется" in n or "не используется" in n for n in mm["doc"]["notes"])
 
-    made = await client.post("/api/v1/reports", json={"kind": "quick_ad", "params": {"view": "group_members", "group": gref}})
+    made = await client.post("/api/v1/reports", json={"kind": "quick_ad", "params": {"view": "group_members", "group": gref, "group_by": "state"}})
     assert made.status_code == 201
     from app.models import ReportJob
     from app.reports.runner import Runner

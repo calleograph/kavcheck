@@ -1,10 +1,14 @@
 import { AdminReportButton } from "../../components/QuickReport";
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, type ApiError, type CompRow, type CompStatus, type CompTable } from "../../api";
+import { useColumnFilters } from "../../components/ColumnFilters";
 import { Modal } from "../../components/Dialogs";
+import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { SkelRows } from "../../components/ui";
+import { Empty, SkelRows } from "../../components/ui";
+import { maskMatcher } from "../../mask";
 import { fmt, fmtDate } from "../../util";
 
 const TONE: Record<CompStatus, string> = { current: "ok", update: "warn", deferred: "warn", incompatible: "err", review: "warn", unknown: "", unavailable: "" };
@@ -16,12 +20,25 @@ export default function ComponentsAdmin() {
   const [err, setErr] = useState("");
   const [open, setOpen] = useState<CompRow | null>(null);
   const [filter, setFilter] = useState("");
+  const [q, setQ] = useState("");
+  const [, setParams] = useSearchParams();
+  const allGroups = [...new Set(d?.items.map((r) => r.group))];
+  const cols = useColumnFilters("components", [
+    { key: "group", label: "Группа", options: allGroups.map((g) => [g, g]) },
+    { key: "running", label: "Работает", options: [["yes", "Да"], ["no", "Нет"], ["unknown", "Нет данных"]] },
+    { key: "installed", label: "Установленная версия" }, { key: "latest", label: "Доступная версия" }, { key: "why", label: "Пояснение к статусу" },
+  ]);
   const [toast, show] = useToast();
   const load = useCallback(() => api.admin.components().then(setD).catch((e) => setErr((e as ApiError).message)), []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { if (d?.requested) { const t = window.setTimeout(() => void load(), 6000); return () => window.clearTimeout(t); } }, [d, load]);
   if (!d) return err ? <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div> : <SkelRows rows={6} cols={5} />;
-  const rows = d.items.filter((r) => !filter || r.status === filter);
+  const hit = maskMatcher(q);
+  const installed = maskMatcher(String(cols.values.installed ?? "")), latest = maskMatcher(String(cols.values.latest ?? "")), why = maskMatcher(String(cols.values.why ?? ""));
+  const running = cols.values.running === "yes" ? true : cols.values.running === "no" ? false : null;
+  const rows = d.items.filter((r) => (!filter || r.status === filter) && (!cols.values.group || r.group === cols.values.group)
+    && (!cols.values.running || r.running === running) && (!hit || hit(r.title, r.purpose))
+    && (!installed || installed(r.installed)) && (!latest || latest(r.latest)) && (!why || why(r.why)));
   const groups = [...new Set(rows.map((r) => r.group))];
   return (
     <div className="stack">
@@ -31,10 +48,21 @@ export default function ComponentsAdmin() {
         </div>
         <p className="muted small mt">Проверка доступных версий: {d.checked_at ? fmt(d.checked_at) : "ещё не выполнялась"} (в фоне, каждые {d.interval_hours} ч; страница внешние сервисы не опрашивает). Реестр рассмотрен для выпуска {d.reviewed_for} ({fmtDate(d.reviewed_at)}).{" "}
           <button type="button" className="link-btn" disabled={d.requested} onClick={async () => { try { await api.admin.checkComponents(); show("Проверка запрошена"); void load(); } catch (e) { setErr((e as ApiError).message); } }}>{d.requested ? "Проверка выполняется…" : "Проверить сейчас"}</button></p>
-        <div className="toolbar"><label className="small">Проверять версии <select value={d.interval_hours} aria-label="Как часто проверять версии" className="w-auto" onChange={async (e) => { try { await api.admin.saveSettings("general", { ...(await api.admin.settings("general")), components_check_hours: Number(e.target.value) }); show("Интервал сохранён"); void load(); } catch (x) { setErr((x as ApiError).message); } }}>{[1, 3, 6, 12, 24, 72].map((h) => <option key={h} value={h}>{h === 24 ? "раз в сутки" : h === 72 ? "раз в 3 суток" : h === 1 ? "каждый час" : `каждые ${h} ч`}</option>)}</select></label> <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Статус" className="w-auto"><option value="">Все статусы</option>{(Object.keys(d.counts) as CompStatus[]).filter((k) => d.counts[k] > 0).map((k) => <option key={k} value={k}>{d.items.find((r) => r.status === k)?.status_ru}</option>)}</select>
-          <div className="spacer" /><AdminReportButton view="components" title="компоненты" params={{ status: filter }} /></div>
+        <div className="toolbar"><label className="small">Проверять версии <select value={d.interval_hours} aria-label="Как часто проверять версии" className="w-auto" onChange={async (e) => { try { await api.admin.saveSettings("general", { ...(await api.admin.settings("general")), components_check_hours: Number(e.target.value) }); show("Интервал сохранён"); void load(); } catch (x) { setErr((x as ApiError).message); } }}>{[1, 3, 6, 12, 24, 72].map((h) => <option key={h} value={h}>{h === 24 ? "раз в сутки" : h === 72 ? "раз в 3 суток" : h === 1 ? "каждый час" : `каждые ${h} ч`}</option>)}</select></label></div>
         {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       </section>
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Название или назначение", label: "Поиск компонентов" }}
+        primary={<select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Статус" className="w-auto"><option value="">Все статусы</option>
+          {(Object.keys(d.counts) as CompStatus[]).filter((k) => d.counts[k] > 0).map((k) => <option key={k} value={k}>{d.items.find((r) => r.status === k)?.status_ru}</option>)}
+        </select>}
+        more={cols.controls} moreActive={cols.chips.length} chips={[...cols.chips,
+          ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+          ...(filter ? [{ id: "status", label: d.items.find((r) => r.status === filter)?.status_ru ?? filter, onRemove: () => setFilter("") }] : [])]}
+        onReset={() => { setQ(""); setFilter(""); setParams((p) => { cols.clear(p); return p; }, { replace: true }); }}
+        count={{ n: rows.length, noun: ["компонент", "компонента", "компонентов"] }} onRefresh={load}
+        extra={<AdminReportButton view="components" title="компоненты" className="btn primary mini report-btn" disabled={cols.editing}
+          params={{ q, status: filter, component_columns: cols.values }} />} />
+      {rows.length === 0 && <Empty icon="search" title="Компонентов по этим условиям нет" />}
       {groups.map((g) => (
         <section key={g} className="card"><h2>{g}</h2>
           <div className="table-scroll"><table className="table compact"><thead><tr><th>Компонент</th><th>Работает</th><th>Установлена</th><th>Доступна</th><th>Статус</th></tr></thead>

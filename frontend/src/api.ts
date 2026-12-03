@@ -18,12 +18,12 @@ export interface HostUser { login: string; now: boolean; at: string | null }
 export interface Host { source_id?: string; source?: string; zone?: string; owner?: BiOwnerBrief | null; user?: HostUser | null; host_id: number; name: string; fqdn: string; ip: string; os: string; os_version: string; platform: string; group: string; last_connected: string | null; last_visible: string | null; online?: boolean | null; days_since_connection: number | null; activity: string; linux_release: string; rtp_state_label?: string; ksc_status?: { status: string; reasons: string[] } | null; protection?: { problems: ProblemKey[]; bases_days: number; scan_days: number } | null; last_av_update?: string | null; last_full_scan?: string | null; install_date?: string | null; install_id?: number }
 export interface Branch { branch: string | null; installs: number; hosts: number; packages_count: number; versions: string[]; packages: { product_id: number; name: string; version: string; publisher: string; platform: string; compared_version: string }[] }
 export interface Grouped { rule: { key: string; name: string; name_like: string; name_regex: string; branch_regex: string | null }; branches: Branch[]; products: number; installs: number; hosts: number; fetched_at: string }
-export interface ReportParams { product_ids?: number[]; product_sources?: Record<string, number[]>; registry_q?: string | null; publisher_contains?: string | null; version_prefix?: string | null; rule?: string | null; branches?: string[]; name_like?: string | null; name_regex?: string | null; min_version?: string | null; max_version?: string | null; below_version?: string | null; platform?: string | null; group_contains?: string | null; active_days?: number | null; include_inactive?: boolean; inactive_only?: boolean; q?: string | null; os_contains?: string | null }
+export interface ReportParams { product_ids?: number[]; product_sources?: Record<string, number[]>; registry_q?: string | null; registry_view?: boolean; installed_only?: boolean; first_from?: string; first_to?: string; installs_min?: number; installs_max?: number; computers_min?: number; computers_max?: number; publisher_contains?: string | null; version_prefix?: string | null; rule?: string | null; branches?: string[]; name_like?: string | null; name_regex?: string | null; min_version?: string | null; max_version?: string | null; below_version?: string | null; platform?: string | null; group_contains?: string | null; active_days?: number | null; include_inactive?: boolean; inactive_only?: boolean; q?: string | null; os_contains?: string | null }
 export interface SoftwareRow { name: string; fqdn: string; ip: string; os: string; linux_release: string; platform: string; app_name: string; app_version: string; compared_version: string; branch: string; publisher: string; install_date: string | null; last_connected: string | null; days_since_connection: number | null; activity: string; group: string; host_id: number; product_id: number; install_id: number }
 export interface Summary { products: number; installs_total: number; rows: number; hosts: number; excluded_inactive_hosts: number; excluded_not_computers: number; branches?: { branch: string; installs: number; hosts: number; packages: string[] }[]; active_days: number | null; include_inactive: boolean; fetched_at: string }
 export interface CatalogState { status: "empty" | "building" | "ready" | "failed"; built_at?: string | null; started_at?: string | null; requested_at?: string | null; activity_days?: number | null; progress?: string | null; error?: string | null; stats?: { hosts: number; hosts_active: number; records: number; installs: number; products: number } | null; duration_ms?: number | null }
 export interface CatalogBranch { branch: string; hosts: number }
-export interface CatalogItem extends ScopedSource { key: string; name: string; publisher: string; publisher_key: string; origin: "builtin" | "auto" | "manual"; component: boolean; family_key: string; family_size: number; family_name?: string; platforms: string[]; hosts: number; hosts_all: number; hosts_active: number; hidden_hosts: number; installs: number; versions_count: number; latest_version: string; oldest_version: string; branches: CatalogBranch[]; first_seen: string | null; built_at: string; scheme: string }
+export interface CatalogItem extends ScopedSource { key: string; name: string; publisher: string; publisher_key: string; origin: "builtin" | "auto" | "manual"; component: boolean; family_key: string; family_size: number; family_name?: string; platforms: string[]; hosts: number; hosts_all: number; hosts_active: number; hidden_hosts: number; installs: number; versions_count: number; latest_version: string; oldest_version: string; branches: CatalogBranch[]; first_seen: string | null; built_at: string; scheme: string; vuln_counts?: { total: number; kev: number; critical: number; confirmed: number } | null }
 export interface CatalogVersion { version: string; branch: string; scheme: string; raw: string[]; names: string[]; platform: string[]; hosts: number; hosts_all: number; installs: number; records: number }
 export interface CatalogOverride { id: string; kind: "merge" | "split" | "rename"; from_key: string | null; match_name: string | null; to_key: string; to_name: string | null; to_publisher: string | null; note: string | null; created_by: string | null; created_at: string }
 export interface CatalogProductFull extends Omit<CatalogItem, "branches"> { note: string | null; names: [string, number][]; transform: string | null; versions: CatalogVersion[]; branches: { branch: string; hosts: number; hosts_active: number; hosts_shown: number; installs: number; versions: string[] }[]; builtin: boolean; overrides: CatalogOverride[]; state: CatalogState }
@@ -89,7 +89,7 @@ export interface SessionRow { login: string; domain: string; upn: string; user_n
   online: boolean | null; last_connected: string | null; source_id: string; source: string }
 export interface SessionsNow { items: SessionRow[]; total: number; more: boolean; fetched_at: string; note: string; sources: { source_id: string; source: string; rows: number; more: boolean; error: string }[];
   choices: { id: string; name: string }[] }
-export type QuickKind = "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection" | "quick_detections";
+export type QuickKind = "quick_catalog" | "quick_triage" | "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection" | "quick_detections";
 
 export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps" | "kes_patch";
 export interface OvPeriod { days: number; connected: number; visible: number; av_installed: number; av_running: number; servers: number; workstations: number }
@@ -241,7 +241,7 @@ export interface AdAccount { guid: string; login: string; name: string; upn: str
   workstations: string; groups: string[]; pwd_op: AdPwdOp; findings_n: number; max_sev: number }
 export interface AdDecision { state: "open" | "in_progress" | "fixed" | "exception"; state_ru: string; comment: string; owner: string; due: string | null; by: string; at: string; expired: boolean;
   history: { at: string; by: string; state: string; comment: string; owner: string; due: string | null }[] }
-export interface AdFinding { key: string; guid: string; login: string; name: string; ou: string; enabled: boolean | null; acc_state: string; category: AdCategory; category_ru: string; code: string; title: string; severity: AdSev; severity_ru: string; status: "violation" | "review";
+export interface AdFinding { key: string; guid: string; login: string; name: string; ou: string; enabled: boolean | null; acc_state: string; category: AdCategory | ""; category_ru: string; code: string; title: string; severity: AdSev; severity_ru: string; status: "violation" | "review";
   status_ru: string; basis: string; first_seen: string; runs_n: number; decision: AdDecision | null }
 export interface AdAccountCard extends AdAccount { run: { id: string; started_at: string }; findings: AdFinding[]; events: { at: string; kind: string; kind_ru: string; success: boolean; by: string; dc: string }[];
   history: { at: string; kind_ru: string; category_ru: string; enabled: boolean; pwd_last_set: string | null; last_logon: string | null; findings: number }[]; override: { category: AdCategory; note: string; by: string; at: string } | null }
@@ -651,10 +651,10 @@ export const api = {
     hosts: (p: Record<string, string | number | boolean | undefined | null>) => req<{ total: number; items: EolHostRow[] }>("GET", `/eol/infra/hosts${qs(p)}`),
     products: (p: Record<string, string | number | boolean | undefined | null>) => req<{ total: number; categories: string[]; items: EolProductRow[] }>("GET", `/eol/products${qs(p)}`),
     product: (name: string) => req<EolProductCard>("GET", `/eol/products/${encodeURIComponent(name)}`),
-    mappings: () => req<{ items: EolMapping[] }>("GET", "/eol/mappings"),
+    mappings: (p: Record<string, QueryValue> = {}) => req<{ items: EolMapping[]; total: number }>("GET", `/eol/mappings${qs(p)}`),
     setMapping: (b: { catalog_key: string; eol_product?: string | null; action: "map" | "exclude"; note?: string }) => req<{ id: string }>("POST", "/eol/mappings", b),
     delMapping: (id: string) => req<void>("DELETE", `/eol/mappings/${id}`),
-    unmatched: (q = "") => req<{ items: { catalog_key: string; name: string; publisher: string; hosts: number; source: string }[]; ambiguous: { catalog_key: string; name: string; publisher: string; hosts: number; reason: string; source: string }[] }>("GET", `/eol/unmatched${qs({ q })}`),
+    unmatched: (p: Record<string, QueryValue>) => req<{ total: number; items: { catalog_key: string; name: string; publisher: string; hosts: number; reason?: string; source: string }[] }>("GET", `/eol/unmatched${qs(p)}`),
     recalc: () => req<{ queued: number }>("POST", "/eol/recalc"),
     host: (sid: string, hid: number) => req<{ items: EolFinding[] }>("GET", `/eol/hosts/${sid}/${hid}`, undefined, { sourceId: sid }),
   },
@@ -670,8 +670,8 @@ export const api = {
   },
   ad: {
     status: (refresh = false) => req<AdStatus>("GET", `/ad/status${qs({ refresh })}`),
-    users: (q: string, offset = 0, refresh = false) => req<AdPage<AdUserRow>>("GET", `/ad/users${qs({ q, offset, limit: 50, refresh })}`),
-    groups: (q: string, offset = 0, refresh = false) => req<AdPage<AdGroup>>("GET", `/ad/groups${qs({ q, offset, limit: 50, refresh })}`),
+    users: (q: string, offset = 0, refresh = false, cols?: Record<string, QueryValue>) => req<AdPage<AdUserRow>>("GET", `/ad/users${qs({ ...cols, q, offset, limit: 50, refresh })}`),
+    groups: (q: string, offset = 0, refresh = false, cols?: Record<string, QueryValue>) => req<AdPage<AdGroup>>("GET", `/ad/groups${qs({ ...cols, q, offset, limit: 50, refresh })}`),
     user: (ref: string, refresh = false) => req<AdUserCard>("GET", `/ad/users/${encodeURIComponent(ref)}${qs({ refresh })}`),
     userGroups: (ref: string, nested = false, refresh = false) => req<AdUserGroups>("GET", `/ad/users/${encodeURIComponent(ref)}/groups${qs({ nested, refresh })}`),
     group: (ref: string, refresh = false) => req<AdGroupCard>("GET", `/ad/groups/${encodeURIComponent(ref)}${qs({ refresh })}`),
@@ -717,17 +717,17 @@ export const api = {
     card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
   },
   adaudit: {
-    state: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive, exclude_group })}`),
+    state: (run?: string, include_inactive = false, exclude_group?: readonly string[], exclude_ou?: readonly string[]) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive, exclude_group, exclude_ou })}`),
     krbtgt: () => req<{ krbtgt: AdKrbtgt | null; run_at: string | null; run_id: string | null; domain?: string }>("GET", "/adaudit/krbtgt"),
     groupOptions: (run?: string, q?: string, key?: readonly string[], limit = 100) => req<AdGroupOptions>("GET", `/adaudit/group-options${qs({ run, q, key, limit })}`),
     run: (kind: "manual" | "quarterly") => req<{ queued: boolean }>("POST", "/adaudit/run", { kind }),
     runs: (include_inactive = false) => req<{ items: AdRun[] }>("GET", `/adaudit/runs${qs({ include_inactive })}`),
     accounts: (p: Record<string, QueryValue>) => req<Page<AdAccount> & { run: AdRun | null }>("GET", `/adaudit/accounts${qs(p)}`),
-    account: (guid: string, run?: string, include_inactive = false) => req<AdAccountCard>("GET", `/adaudit/accounts/${encodeURIComponent(guid)}${qs({ run, include_inactive })}`),
+    account: (guid: string, run?: string, include_inactive = false, exclude_group?: readonly string[], exclude_ou?: readonly string[]) => req<AdAccountCard>("GET", `/adaudit/accounts/${encodeURIComponent(guid)}${qs({ run, include_inactive, exclude_group, exclude_ou })}`),
     findings: (p: Record<string, QueryValue>) => req<Page<AdFinding>>("GET", `/adaudit/findings${qs(p)}`),
-    ous: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ items: AdOu[] }>("GET", `/adaudit/ous${qs({ run, include_inactive, exclude_group })}`),
-    groups: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ prev: string | null; items: AdGroupMembers[] }>("GET", `/adaudit/groups${qs({ run, include_inactive, exclude_group })}`),
-    changes: (run?: string, include_inactive = false, exclude_group?: readonly string[]) => req<{ prev: string | null; counts: Partial<Record<AdChangeKind, number>>; items: AdChange[]; truncated: boolean }>("GET", `/adaudit/changes${qs({ run, include_inactive, exclude_group })}`),
+    ous: (run?: string, include_inactive = false, exclude_group?: readonly string[], exclude_ou?: readonly string[]) => req<{ items: AdOu[] }>("GET", `/adaudit/ous${qs({ run, include_inactive, exclude_group, exclude_ou })}`),
+    groups: (run?: string, include_inactive = false, exclude_group?: readonly string[], cols?: Record<string, QueryValue>) => req<{ prev: string | null; items: AdGroupMembers[] }>("GET", `/adaudit/groups${qs({ ...cols, run, include_inactive, exclude_group })}`),
+    changes: (run?: string, include_inactive = false, exclude_group?: readonly string[], cols?: Record<string, QueryValue>) => req<{ prev: string | null; counts: Partial<Record<AdChangeKind, number>>; items: AdChange[]; truncated: boolean }>("GET", `/adaudit/changes${qs({ ...cols, run, include_inactive, exclude_group })}`),
     policies: () => req<{ items: { id: string; started_at: string; kind_ru: string; by: string; policy: Partial<AdPolicy> }[] }>("GET", "/adaudit/policies"),
     savePolicy: (body: { pwd_days: Record<string, number>; inactive_days: number; new_days: number; grace_days: number; protected_users: boolean; policy_note: string }) => req<{ changed: string[]; policy: AdPolicy }>("PUT", "/adaudit/policy", body),
     decide: (body: { keys: string[]; state: AdDecision["state"]; comment: string; owner: string; due: string | null }) => req<{ updated: number }>("PUT", "/adaudit/decisions", body),
@@ -839,7 +839,7 @@ export const api = {
       outbox: (p: Record<string, string | number | undefined | null>) => req<{ items: OutboxRow[]; total: number; counts: Record<string, number> }>("GET", `/admin/mail/outbox${qs(p)}`),
       retry: (id: string) => req<OutboxRow>("POST", `/admin/mail/outbox/${id}/retry`),
     },
-    users: (q = "") => req<{ items: AdminUser[] }>("GET", `/admin/users${qs({ q })}`),
+    users: (q = "", filters: Record<string, QueryValue> = {}) => req<{ items: AdminUser[] }>("GET", `/admin/users${qs({ q, ...filters })}`),
     createUser: (body: Partial<AdminUser> & { password?: string }) => req<AdminUser>("POST", "/admin/users", body),
     patchUser: (id: string, body: Partial<AdminUser> & { password?: string }) => req<AdminUser>("PATCH", `/admin/users/${id}`, body),
     deleteUser: (id: string) => req<void>("DELETE", `/admin/users/${id}`),
@@ -891,6 +891,8 @@ export const api = {
     system: () => req<SystemStatus>("GET", "/admin/system"),
     tech: () => req<TechState>("GET", "/admin/tech"),
     techRefresh: () => req<TechState>("POST", "/admin/tech/refresh"),
+    techJobsReport: (table: "jobs" | "timings", rows: (string | number | null | undefined)[][], sources: string[]) =>
+      req<{ csv: string; filename: string }>("POST", "/admin/tech/jobs/report", { table, rows, sources }),
     techReportUrl: (format: "html" | "txt" | "json", external: boolean) => `/api/v1/admin/tech/report${qs({ format, external: external || undefined })}`,
     updates: () => req<UpdatesOverview>("GET", "/admin/updates"),
     updatesCheck: () => req<{ request_id: string }>("POST", "/admin/updates/check"),

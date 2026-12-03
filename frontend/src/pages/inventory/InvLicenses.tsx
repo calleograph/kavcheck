@@ -6,47 +6,80 @@ import type { Ctx } from "../../App";
 import { Modal } from "../../components/Dialogs";
 import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
+import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
 import { BackLink, Empty, Segmented, SkelRows, TagInput } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { AssetSearch, Kv, PersonPicker, RefSelect, useInv } from "./InvBits";
+import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
 import { useInvReport } from "./InvReport";
 import { inv, type Install, type License, type LicenseCard } from "./invApi";
 
 type St = "" | "soon" | "expired" | "issues" | "inactive";
+const LICENSE_STATES: [St, string][] = [["", "Действующие"], ["issues", "С расхождениями"], ["soon", "Истекают"], ["expired", "Истекли"], ["inactive", "Архив"]];
+const LICENSE_COLUMNS = [
+  ["qty_min", "Куплено", "number", "qty_max"],
+  ["assigned_min", "Назначено", "number", "assigned_max"],
+  ["installs_min", "Установлено", "number", "installs_max"],
+  ["valid_from", "Срок действия", "date", "valid_to"],
+] as const;
+const LICENSE_OPTIONS = [
+  ["license_qty", "Количество", { limited: "Ограничено", unlimited: "Без ограничений" }],
+  ["license_term", "Срок действия", { limited: "С датой", perpetual: "Бессрочная" }],
+  ["install_status", "Подсчёт установок", { known: "Есть результат", unknown: "Без результата" }],
+  ["issue_status", "Расхождение", { none: "Без расхождений", late: "Срок истёк", soon: "Срок истекает", assigned: "Назначено больше, чем куплено",
+    installed: "Установлено больше, чем куплено", unassigned: "Установлено без назначения" }],
+] as const;
 
 export default function InvLicenses({ ctx }: { ctx: Ctx }) {
   void ctx;
-  const { can } = useInv(); const nav = useNavigate();
+  const { can, meta } = useInv(); const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const state = (sp.get("state") ?? "") as St;
   const [q, setQ] = useState(""); const [aq, setAq] = useState("");
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const [d, setD] = useState<{ items: License[]; usage_at: string | null; usage_requested: boolean } | null>(null); const [err, setErr] = useState("");
   const [form, setForm] = useState(false);
   const [toast, show] = useToast();
   const rep = useInvReport();
-  const load = useCallback(() => inv.licenses({ q: aq, state }).then(setD).catch((e) => setErr((e as ApiError).message)), [aq, state]);
-  useEffect(() => { void load(); }, [load]);
+  const filters = columnFilterValues(sp, LICENSE_COLUMNS, "license_type", ...LICENSE_OPTIONS.map(([key]) => key));
+  const set = (key: string, value: string) => setSp((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
+  const list = useInfinite<License>("inv-licenses", [aq, state, filters], (offset, limit) => inv.licenses({ q: aq, state, ...filters, offset, limit }));
+  const usageAt = list.extra?.usage_at;
+  const chips = [...columnFilterChips(LICENSE_COLUMNS, filters, set),
+    ...LICENSE_OPTIONS.flatMap(([key, label, options]) => filters[key] ? [{ id: key,
+      label: `${label}: ${(options as Record<string, string>)[filters[key]] ?? filters[key]}`, onRemove: () => set(key, "") }] : []),
+    ...(filters.license_type ? [{ id: "license_type", label: meta.refs.find((r) => String(r.id) === filters.license_type)?.name ?? "Тип лицензии", onRemove: () => set("license_type", "") }] : []),
+  ];
   const recount = async () => { try { await inv.recount(); show("Пересчёт поставлен в очередь: результат — в течение минуты"); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <div className="inv-page">
       <div className="inv-head"><h1>Лицензии</h1>{can("create") && <button className="btn primary" onClick={() => setForm(true)}><Icon name="plus" size={16} />Добавить</button>}</div>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Продукт или производитель", label: "Поиск лицензий" }}
-        primary={<Segmented<St> label="Отбор" value={state} onChange={(v) => setSp((p) => { if (v) p.set("state", v); else p.delete("state"); return p; }, { replace: true })}
-          options={[["", "Действующие"], ["issues", "С расхождениями"], ["soon", "Истекают"], ["expired", "Истекли"], ["inactive", "Архив"]]} />}
-        count={{ n: d ? d.items.length : null, noun: ["лицензия", "лицензии", "лицензий"] }}
-        extra={can("edit") && <button className="btn ghost mini" onClick={() => void recount()} title={d?.usage_at ? `Последний подсчёт: ${fmt(d.usage_at)}` : "Подсчёт ещё не выполнялся"}><Icon name="refresh" size={15} />Пересчитать установки</button>}
-        report={{ onClick: () => rep.open(["licenses", "license_usage"], { q: aq, license_state: state }, "Лицензии"),
-          disabled: q !== aq, title: "Отчёт по лицензиям" }} />
-      {err && <p className="field-err">{err}</p>}
-      {!d ? <div className="card"><SkelRows rows={4} cols={6} /></div> : !d.items.length ? <div className="card"><Empty icon="key" title="Лицензий нет">Добавьте купленные лицензии: количество, срок, маски названия программы — установки посчитаются по данным KSC.</Empty></div> :
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Продукт, производитель, версия или редакция", label: "Поиск лицензий" }}
+        primary={<Segmented<St> label="Отбор" value={state} onChange={(v) => set("state", v)}
+          options={LICENSE_STATES} />}
+        more={<div className="inv-more wide">
+          <RefSelect kind="license_type" label="Тип лицензии" value={filters.license_type ? Number(filters.license_type) : null} onChange={(v) => set("license_type", v ? String(v) : "")} empty="Любой" />
+          <ColumnFilters columns={LICENSE_COLUMNS} values={filters} onChange={set} />
+          {LICENSE_OPTIONS.map(([key, label, options]) => <label key={key} className="field">{label}
+            <select value={filters[key] ?? ""} onChange={(e) => set(key, e.target.value)}><option value="">Любое значение</option>
+              {Object.entries(options).map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>)}
+        </div>}
+        moreActive={chips.length} chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+          ...(state ? [{ id: "state", label: LICENSE_STATES.find(([v]) => v === state)?.[1] ?? state, onRemove: () => set("state", "") }] : []), ...chips]}
+        onReset={() => { setQ(""); setSp(new URLSearchParams(), { replace: true }); }}
+        count={{ n: list.initial ? null : list.total, noun: ["лицензия", "лицензии", "лицензий"] }}
+        extra={can("edit") && <button className="btn ghost mini" onClick={() => void recount()} title={typeof usageAt === "string" ? `Последний подсчёт: ${fmt(usageAt)}` : "Подсчёт ещё не выполнялся"}><Icon name="refresh" size={15} />Пересчитать установки</button>}
+        onRefresh={list.reload} refreshing={list.refreshing}
+        report={{ onClick: () => rep.open(["licenses", "license_usage"], { q: aq, license_state: state, license_columns: filters }, "Лицензии"),
+          disabled: q !== aq || list.refreshing, title: "Отчёт по лицензиям" }} />
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={6} /></div> : !list.items.length ? <div className="card"><Empty icon="key" title="Лицензий нет">Добавьте купленные лицензии: количество, срок, маски названия программы — установки посчитаются по данным KSC.</Empty></div> :
         <div className="table-scroll"><table className="table"><thead><tr><th>Продукт</th><th className="num">Куплено</th><th className="num">Назначено</th><th className="num">Установлено</th><th>Срок</th><th>Расхождения</th></tr></thead><tbody>
-          {d.items.map((l) => <tr key={l.id} onClick={() => nav(`/inventory/licenses/${l.id}`)} className="clickable">
+          <VirtualRows list={list} colSpan={6} estimate={42} row={(l) => <tr key={l.id} onClick={() => nav(`/inventory/licenses/${l.id}`)} className="clickable">
             <td><Link to={`/inventory/licenses/${l.id}`}>{l.name}</Link><span className="sub">{[l.vendor, l.version, l.edition, l.type].filter(Boolean).join(" · ")}</span></td>
             <td className="num">{l.qty === null ? "∞" : num(l.qty)}</td><td className="num">{num(l.assigned)}</td><td className="num" title={l.usage_at ? `подсчёт ${fmt(l.usage_at)}` : "не подсчитано"}>{num(l.installs)}</td>
             <td className="nowrap small">{l.valid_until ? fmtDate(l.valid_until) : "бессрочно"}</td>
-            <td className="small">{l.issues.length ? <span className="warn-text">{l.issues.join("; ")}</span> : <span className="muted">нет</span>}</td></tr>)}</tbody></table></div>}
+            <td className="small">{l.issues.length ? <span className="warn-text">{l.issues.join("; ")}</span> : <span className="muted">нет</span>}</td></tr>} /></tbody></table></div>}
+      <ListFoot list={list} />
       {form && <LicForm onClose={() => setForm(false)} onSaved={(id) => nav(`/inventory/licenses/${id}`)} />}
       {rep.node}{toast}
     </div>

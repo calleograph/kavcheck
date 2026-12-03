@@ -12,7 +12,8 @@ import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../comp
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
 import { CVSS_RANGES, CvssCell, Kev, LevelBadge, StatusBadge } from "../components/VdbBits";
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
+import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters";
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
 import { fmt, fmtDate, num, plural } from "../util";
 
@@ -59,11 +60,29 @@ export default function VdbPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
-type Report = { title: string; keys: string[] };
+type Report = { title: string; keys: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
+const CATALOG_COLUMNS: ColumnFilter[] = [
+  { key: "software", label: "Продукты" },
+  { key: "finding", label: "Наша инфраструктура", options: [["not_found", "Не найдено"], ["confirmed", "Подтверждено источником"],
+    ["potential", "Потенциально затронуто"], ["clarify", "Требуется уточнение"], ["fixed", "Исправлено"], ["insufficient", "Недостаточно данных"]] },
+  { key: "installs_min", end: "installs_max", label: "Установок", type: "number" },
+];
+const FINDING_COLUMNS: ColumnFilter[] = [
+  { key: "affected_software", label: "Затронутое ПО" },
+  { key: "installs_min", end: "installs_max", label: "Установок", type: "number" },
+];
+const PLAN_COLUMNS: ColumnFilter[] = [
+  { key: "version", label: "Затронутая версия" },
+  { key: "vulns_min", end: "vulns_max", label: "Уязвимостей", type: "number" },
+  { key: "kev_min", end: "kev_max", label: "В CISA KEV", type: "number" },
+  { key: "hosts_min", end: "hosts_max", label: "Компьютеров по каталогу", type: "number" },
+  { key: "eol_status", label: "EOL", options: [["eol", "Поддержка закончилась"], ["extended", "Расширенная поддержка"], ["upcoming", "Скоро EOL"], ["none", "Нет сведений EOL"]] },
+];
 function ReportHost({ ctx, report, onClose }: { ctx: Ctx; report: Report | null; onClose: () => void }) {
   if (!report) return null;
-  return <QuickReportPanel kind="quick_extvulns" title={report.title} lede="Потенциально затронутые компьютеры по внешним базам и каталогу установленного ПО" options={{ scope: true, ext: true, zoneFilter: true }}
-    params={{ vuln_keys: report.keys }} activityDays={ctx.me.activity_days} canReport={ctx.me.user.role !== "viewer"} onClose={onClose} />;
+  return <QuickReportPanel kind="quick_extvulns" title={report.title} lede={report.plan ? "Приоритеты обновления по каталогу установленного ПО" : "Потенциально затронутые компьютеры по внешним базам и каталогу установленного ПО"}
+    options={report.plan ? { scope: false } : { scope: true, ext: true, zoneFilter: true }}
+    params={{ vuln_keys: report.keys, search_filters: report.criteria, plan_filters: report.plan }} activityDays={ctx.me.activity_days} canReport={ctx.me.user.role !== "viewer"} onClose={onClose} />;
 }
 
 function SearchView({ ctx }: { ctx: Ctx }) {
@@ -75,24 +94,26 @@ function SearchView({ ctx }: { ctx: Ctx }) {
   const [sev, setSev] = useKept<Sev>("vdb.sev", ""); const [kev, setKev] = useKept("vdb.kev", false); const [fix, setFix] = useKept("vdb.fix", false);
   const [mine, setMine] = useKept("vdb.mine", false); const [source, setSource] = useKept("vdb.source", "");
   const [pf, setPf] = useKept("vdb.pf", ""); const [pt, setPt] = useKept("vdb.pt", ""); const [mf, setMf] = useKept("vdb.mf", "");
+  const [mt, setMt] = useKept("vdb.mt", "");
   const [version, setVersion] = useKept("vdb.version", ""); const [appliedV, setAppliedV] = useState(version);
   const [range, setRange] = useKept("vdb.range", ""); const [lo, setLo] = useKept("vdb.lo", ""); const [hi, setHi] = useKept("vdb.hi", "");
   const [sort, setSort] = useKept("vdb.sort", "priority"); const [desc, setDesc] = useKept("vdb.desc", true);
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const ex = useExpanded<string>();
+  const columns = useColumnFilters("vdbcatalog", CATALOG_COLUMNS);
   const canReport = ctx.me.user.role !== "viewer";
   useEffect(() => { const t = window.setTimeout(() => { setApplied(q); setAppliedV(version); }, 350); return () => window.clearTimeout(t); }, [q, version]);
-  const list = useInfinite<VdbVulnRow>(`vdb:${sid}`, [applied, appliedV, sev, kev, fix, mine, source, pf, pt, mf, sort, desc, range, lo, hi],
-    (offset, limit) => api.vdb.list({ q: applied, version: appliedV.trim() || undefined, min_severity: sev, ...scoreParams(range, lo, hi), exploited: kev || undefined, has_fix: fix || undefined, affects: mine || undefined, source, published_from: pf, published_to: pt, modified_from: mf, sort, desc, offset, limit }) as unknown as Promise<Chunk<VdbVulnRow>>);
+  const criteria = { ...columns.values, q: applied, version: appliedV.trim() || undefined, min_severity: sev, ...scoreParams(range, lo, hi), exploited: kev || undefined,
+    has_fix: fix || undefined, affects: (mine && columns.values.finding !== "not_found") || undefined, source, published_from: pf, published_to: pt, modified_from: mf, modified_to: mt, sort, desc };
+  const selectionKey = JSON.stringify(criteria);
+  useEffect(() => { sel.clear(); setReport(null); }, [sid, selectionKey]);
+  const list = useInfinite<VdbVulnRow>(`vdb:${sid}`, [selectionKey],
+    (offset, limit) => api.vdb.list({ ...criteria, offset, limit }) as unknown as Promise<Chunk<VdbVulnRow>>);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const open = sp.get("v");
   const keys = list.items.map((v) => v.key);
-  const [note, setNote] = useState("");
-  /** Отметка есть — отчёт по ней; иначе по найденным по условиям страницы (в одном отчёте не больше 300 уязвимостей — уточните фильтр, если их больше). */
   const reportView = () => {
-    setNote("");
-    if (sel.count) { setReport({ keys: sel.ids, title: sel.count === 1 ? `Отчёт по ${sel.ids[0]}` : `Отчёт по выбранным уязвимостям (${sel.count})` }); return; }
-    if (list.total > 300) setNote(`Найдено ${list.total.toLocaleString("ru-RU")} уязвимостей: в отчёт войдут первые 300 по текущей сортировке — уточните фильтр или отметьте нужные строки.`);
-    setReport({ keys: keys.slice(0, 300), title: `Отчёт по найденным уязвимостям (${Math.min(keys.length, 300)})` });
+    const title = sel.count ? `Отчёт по выбранным уязвимостям (${num(sel.count)})` : "Уязвимости по условиям страницы";
+    setReport({ keys: sel.ids, title, criteria });
   };
   return (
     <>
@@ -100,7 +121,8 @@ function SearchView({ ctx }: { ctx: Ctx }) {
         primary={<>
           <Segmented<Sev> label="Уровень опасности" value={sev} onChange={setSev} options={SEV_OPTS} />
           <label className="check inline-check"><input type="checkbox" className="switch" checked={kev} onChange={(e) => setKev(e.target.checked)} />Эксплуатируется (KEV)</label>
-          <label className="check inline-check"><input type="checkbox" className="switch" checked={mine} onChange={(e) => setMine(e.target.checked)} />Затрагивает нашу инфраструктуру</label>
+          <label className="check inline-check"><input type="checkbox" className="switch" disabled={columns.values.finding === "not_found"} checked={!!criteria.affects}
+            onChange={(e) => setMine(e.target.checked)} />Затрагивает нашу инфраструктуру</label>
         </>}
         more={<>
           <label className="field">Версия программы<input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="Название — в поиске, версия — здесь" title="Введите название программы в поле поиска и версию здесь: найдутся уязвимости, затрагивающие эту версию" /></label>
@@ -111,19 +133,22 @@ function SearchView({ ctx }: { ctx: Ctx }) {
           <label className="field">Опубликована с<input type="date" value={pf} onChange={(e) => setPf(e.target.value)} /></label>
           <label className="field">по<input type="date" value={pt} onChange={(e) => setPt(e.target.value)} /></label>
           <label className="field">Изменена с<input type="date" value={mf} onChange={(e) => setMf(e.target.value)} /></label>
+          <label className="field">Изменена по<input type="date" value={mt} onChange={(e) => setMt(e.target.value)} /></label>
           <label className="check"><input type="checkbox" className="switch" checked={fix} onChange={(e) => setFix(e.target.checked)} />Есть исправление</label>
+          {columns.controls}
         </>}
-        moreActive={[version, range, lo, hi, source, pf, pt, mf, fix ? "1" : ""].filter(Boolean).length}
+        moreActive={[version, range, lo, hi, source, pf, pt, mf, mt, fix ? "1" : ""].filter(Boolean).length + columns.chips.length}
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(sev ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === sev)?.[1]}`, onRemove: () => setSev("") }] : []),
-          ...(kev ? [{ id: "kev", label: "Эксплуатируется (KEV)", onRemove: () => setKev(false) }] : []), ...(mine ? [{ id: "mine", label: "Затрагивает нашу инфраструктуру", onRemove: () => setMine(false) }] : []),
+          ...(kev ? [{ id: "kev", label: "Эксплуатируется (KEV)", onRemove: () => setKev(false) }] : []), ...(criteria.affects ? [{ id: "mine", label: "Затрагивает нашу инфраструктуру", onRemove: () => setMine(false) }] : []),
           ...(version ? [{ id: "ver", label: `Версия: ${version}`, onRemove: () => setVersion("") }] : []), ...(range ? [{ id: "rng", label: `CVSS: ${CVSS_RANGES.find((r) => r.id === range)?.label ?? range}`, onRemove: () => { setRange(""); setLo(""); setHi(""); } }] : []),
           ...(lo || hi ? [{ id: "lohi", label: `CVSS ${lo || "0"}–${hi || "10"}`, onRemove: () => { setLo(""); setHi(""); } }] : []), ...(fix ? [{ id: "fix", label: "Есть исправление", onRemove: () => setFix(false) }] : []),
           ...(source ? [{ id: "src", label: `Источник: ${SRC_TITLE[source] ?? source}`, onRemove: () => setSource("") }] : []), ...(pf || pt ? [{ id: "pub", label: `Опубликована ${pf || "…"} — ${pt || "…"}`, onRemove: () => { setPf(""); setPt(""); } }] : []),
-          ...(mf ? [{ id: "mod", label: `Изменена с ${mf}`, onRemove: () => setMf("") }] : [])]}
-        onReset={() => { setQ(""); setSev(""); setKev(false); setMine(false); setVersion(""); setRange(""); setLo(""); setHi(""); setFix(false); setSource(""); setPf(""); setPt(""); setMf(""); }}
+          ...(mf || mt ? [{ id: "mod", label: `Изменена ${mf || "…"} — ${mt || "…"}`, onRemove: () => { setMf(""); setMt(""); } }] : []),
+          ...columns.chips]}
+        onReset={() => { setQ(""); setSev(""); setKev(false); setMine(false); setVersion(""); setRange(""); setLo(""); setHi(""); setFix(false); setSource(""); setPf(""); setPt(""); setMf(""); setMt(""); setSp((p) => { columns.clear(p); return p; }); }}
         count={{ n: list.initial ? null : list.total, noun: ["уязвимость", "уязвимости", "уязвимостей"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={canReport ? { onClick: reportView, disabled: list.initial || !list.total, title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по найденным уязвимостям: потенциально затронутые компьютеры" } : null} />
-      {note && <p className="muted small fbar-note"><b className="warn-text">{note}</b></p>}
+        report={canReport ? { onClick: reportView, disabled: list.initial || list.refreshing || !!list.error || columns.editing || q !== applied || version !== appliedV || !list.total,
+          title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по найденным уязвимостям: потенциально затронутые компьютеры" } : null} />
       {VULN_ID.test(applied.trim()) && <IdLookup ctx={ctx} id={applied.trim()} onOpen={(k) => setSp((p) => { p.set("v", k); return p; })} onReport={canReport ? (k) => setReport({ title: `Проверка инфраструктуры: ${k}`, keys: [k] }) : null} />}
       {applied.trim().length >= 2 && !appliedV.trim() && <KscHits q={applied.trim()} />}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -164,7 +189,7 @@ function SearchView({ ctx }: { ctx: Ctx }) {
       </div>}
       {!(VULN_ID.test(applied.trim()) && !list.initial && list.total <= 1) && <ListFoot list={list} />}
       <ReportDock label="Выбранные уязвимости" count={sel.count} noun={["уязвимость выбрана", "уязвимости выбраны", "уязвимостей выбрано"]} canReport={canReport} onClear={sel.clear}
-        onReport={() => setReport({ title: `Проверка инфраструктуры: ${sel.count} ${plural(sel.count, "уязвимость", "уязвимости", "уязвимостей")}`, keys: sel.ids })} />
+        onReport={reportView} />
       {open && <VdbCardPanel ctx={ctx} id={open} onClose={() => setSp((p) => { p.delete("v"); return p; })} onReport={(r) => setReport(r)} />}
       <ReportHost ctx={ctx} report={report} onClose={() => setReport(null)} />
     </>
@@ -331,22 +356,32 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   const sid = ctx.current?.id ?? "";
   const [newOnly, setNewOnly] = useKept("vdbm.new", true); const [sev, setSev] = useKept<Sev>("vdbm.sev", ""); const [kev, setKev] = useKept("vdbm.kev", false);
   const [range, setRange] = useKept("vdbm.range", ""); const [sort, setSort] = useKept("vdbm.sort", "priority"); const [desc, setDesc] = useKept("vdbm.desc", true);
+  const [q, setQ] = useKept("vdbm.q", ""); const [applied, setApplied] = useState(q);
+  const [seenFrom, setSeenFrom] = useKept("vdbm.seen.from", ""); const [seenTo, setSeenTo] = useKept("vdbm.seen.to", "");
+  const columns = useColumnFilters("vdbmine", FINDING_COLUMNS);
   const [view, setView] = useKept<"plan" | "list">("vdbm.view", "plan"); const [cat, setCat] = useKept<Cat>("vdbm.cat", ""); const [stat, setStat] = useKept<Stat>("vdbm.stat", ""); const [eolF, setEolF] = useKept("vdbm.eolf", false);
   const [pkey, setPkey] = useState(""); const [pname, setPname] = useState("");
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const [toast, show] = useToast();
   const canReport = ctx.me.user.role !== "viewer";
+  useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
   const [type, setType] = useKept<"all" | "cve" | "eol">("vdbm.type", "all");
   const [eol, setEol] = useState<Awaited<ReturnType<typeof api.eol.summary>> | null>(null);
   useEffect(() => { api.eol.summary("", ctx.current?.id ?? "").then(setEol).catch(() => setEol(null)); }, [ctx.current?.id]);
   const eolOn = !!eol?.base.include_in_analytics;             // EOL включён в аналитику: в общем списке есть тип «EOL»
   const kind: "all" | "cve" | "eol" = eolOn ? type : "cve";
   const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming : 0;
-  const list = useInfinite<VdbVulnRow>(`vdb-mine:${sid}`, [newOnly, sev, kev, range, sort, desc, cat, stat, eolF, pkey], (offset, limit) => api.vdb.findings({ new_only: newOnly || undefined, min_severity: sev, ...scoreParams(range, "", ""), sort, desc, exploited: kev || undefined, category: cat, status: stat, eol: eolF || undefined, product_key: pkey, offset, limit }) as unknown as Promise<Chunk<VdbVulnRow>>);
+  const criteria = { ...columns.values, q: applied, new_only: newOnly, affects: true, findings_order: true, min_severity: sev, ...scoreParams(range, "", ""), sort, desc,
+    exploited: kev, category: cat, finding: stat, eol: eolF, product_key: pkey, first_seen_from: seenFrom, first_seen_to: seenTo };
+  const selectionKey = JSON.stringify(criteria);
+  useEffect(() => { sel.clear(); setReport(null); }, [sid, selectionKey]);
+  const list = useInfinite<VdbVulnRow>(`vdb-mine:${sid}`, [selectionKey], (offset, limit) =>
+    api.vdb.findings({ ...criteria, offset, limit }) as unknown as Promise<Chunk<VdbVulnRow>>);
   const extra = list.extra as { summary?: VdbCounts } | null;
   useEffect(() => { if (extra?.summary) onCounts(extra.summary); }, [extra?.summary]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = extra?.summary ?? counts;
   const keys = list.items.map((v) => v.key);
+  const reportView = () => setReport({ keys: sel.ids, criteria, title: sel.count ? `Отчёт по выбранным уязвимостям (${num(sel.count)})` : "Уязвимости инфраструктуры по условиям страницы" });
   const mark = async (all: boolean) => { try { const c = await api.vdb.seen(sel.ids, all); onCounts(c); sel.clear(); list.reload(); show("Отмечено как просмотренное"); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <>
@@ -371,22 +406,34 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
         <label className="check inline-check"><input type="checkbox" className="switch" checked={eolF} onChange={(e) => setEolF(e.target.checked)} />Только продукты с EOL</label>
       </div>
       {pkey && <div className="alert info"><Icon name="info" /><div className="alert-body">Уязвимости продукта «{pname || pkey}». <button type="button" className="link-btn" onClick={() => { setPkey(""); setPname(""); }}>Показать все</button></div></div>}
-      <FilterBar primary={<>
+      <FilterBar search={view === "list" ? { value: q, onChange: setQ, placeholder: "Идентификатор или название уязвимости", label: "Найти уязвимость" } : undefined} primary={<>
           <Segmented<Sev> label="Уровень опасности" value={sev} onChange={setSev} options={SEV_OPTS} />
           <label className="check inline-check"><input type="checkbox" className="switch" checked={newOnly} onChange={(e) => setNewOnly(e.target.checked)} />Только новые</label>
           <label className="check inline-check"><input type="checkbox" className="switch" checked={kev} onChange={(e) => setKev(e.target.checked)} />Только из каталога CISA KEV</label>
         </>}
-        more={view === "list" ? <label className="field">CVSS<select value={range} onChange={(e) => setRange(e.target.value)}>{CVSS_RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label> : undefined}
-        moreActive={view === "list" && range ? 1 : 0}
+        more={view === "list" ? <>
+          <label className="field">CVSS<select value={range} onChange={(e) => setRange(e.target.value)}>{CVSS_RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
+          <FilterRange type="date" label="Найдена" from={seenFrom} to={seenTo} onFrom={setSeenFrom} onTo={setSeenTo} />
+          {columns.controls}
+        </> : undefined}
+        moreActive={view === "list" ? [range, seenFrom, seenTo].filter(Boolean).length + columns.chips.length : 0}
         chips={[...(newOnly ? [{ id: "new", label: "Только новые", onRemove: () => setNewOnly(false) }] : []), ...(sev ? [{ id: "sev", label: `Опасность: ${SEV_OPTS.find((o) => o[0] === sev)?.[1]}`, onRemove: () => setSev("") }] : []),
           ...(kev ? [{ id: "kev", label: "Только KEV", onRemove: () => setKev(false) }] : []), ...(range && view === "list" ? [{ id: "rng", label: `CVSS: ${CVSS_RANGES.find((r) => r.id === range)?.label ?? range}`, onRemove: () => setRange("") }] : []),
-          ...(pkey ? [{ id: "pk", label: `Программа: ${pname || pkey}`, onRemove: () => { setPkey(""); setPname(""); } }] : [])]}
-        onReset={() => { setNewOnly(false); setSev(""); setKev(false); setRange(""); setPkey(""); setPname(""); }}
+          ...(pkey ? [{ id: "pk", label: `Программа: ${pname || pkey}`, onRemove: () => { setPkey(""); setPname(""); } }] : []),
+          ...(cat ? [{ id: "cat", label: CAT_TITLE[cat], onRemove: () => setCat("") }] : []),
+          ...(stat ? [{ id: "stat", label: STAT_OPTS.find(([id]) => id === stat)?.[1], onRemove: () => setStat("") }] : []),
+          ...(eolF ? [{ id: "eol", label: "Только продукты с EOL", onRemove: () => setEolF(false) }] : []),
+          ...(view === "list" ? [...columns.chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+            ...(seenFrom || seenTo ? [{ id: "seen", label: `Найдена ${seenFrom || "…"} — ${seenTo || "…"}`, onRemove: () => { setSeenFrom(""); setSeenTo(""); } }] : [])] : [])]}
+        onReset={() => { setNewOnly(false); setSev(""); setKev(false); setCat(""); setStat(""); setEolF(false); setRange(""); setPkey(""); setPname("");
+          setQ(""); setSeenFrom(""); setSeenTo(""); setSp((p) => { columns.clear(p); return p; }); }}
         count={view === "list" ? { n: list.initial ? null : list.total, noun: ["уязвимость", "уязвимости", "уязвимостей"] } : undefined}
-        report={canReport && view === "list" ? { onClick: () => setReport(sel.count ? { keys: sel.ids, title: `Отчёт по выбранным уязвимостям (${sel.count})` } : { keys: keys.slice(0, 300), title: `Отчёт по найденным уязвимостям (${Math.min(keys.length, 300)})` }),
-          disabled: list.initial || !list.total, title: list.total > 300 && !sel.count ? "В отчёт войдут первые 300 уязвимостей по текущей сортировке — уточните фильтр или отметьте строки" : "Потенциально затронутые компьютеры по найденным уязвимостям" } : null}
+        report={canReport && view === "list" ? { onClick: reportView,
+          disabled: list.initial || list.refreshing || !!list.error || columns.editing || q !== applied || !list.total,
+          title: "Потенциально затронутые компьютеры по найденным уязвимостям" } : null}
         extra={canReport && (s?.new ?? 0) > 0 ? <button type="button" className="btn ghost mini" onClick={() => mark(true)} title="Оценка по каталогу установленного ПО, без запросов к KSC">Отметить все просмотренными</button> : undefined} />
-      {view === "plan" && <PlanView ctx={ctx} filters={{ newOnly, sev, kev, cat, stat, eolF }} canEdit={ctx.me.user.role !== "viewer"} onOpen={(k, n) => { setPkey(k); setPname(n); setView("list"); }} />}
+      {view === "plan" && <PlanView ctx={ctx} filters={{ newOnly, sev, kev, cat, stat, eolF }} canEdit={canReport} onReport={setReport}
+        onOpen={(k, n) => { setPkey(k); setPname(n); setView("list"); }} />}
       {view === "list" && <>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -413,7 +460,7 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
       </>}
       </>}
       <ReportDock label="Выбранные уязвимости" count={sel.count} noun={["уязвимость выбрана", "уязвимости выбраны", "уязвимостей выбрано"]} canReport={canReport} onClear={sel.clear}
-        onReport={() => setReport({ title: `Проверка инфраструктуры: ${sel.count} ${plural(sel.count, "уязвимость", "уязвимости", "уязвимостей")}`, keys: sel.ids })} />
+        onReport={reportView} />
       {sel.count > 0 && canReport && <button className="btn mini seen-btn" onClick={() => mark(false)}><Icon name="check" size={15} />Отметить просмотренными</button>}
       {sp.get("v") && <VdbCardPanel ctx={ctx} id={sp.get("v")!} onClose={() => setSp((p) => { p.delete("v"); return p; })} onReport={(r) => setReport(r)} />}
       <ReportHost ctx={ctx} report={report} onClose={() => setReport(null)} />
@@ -422,19 +469,30 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   );
 }
 
-function PlanView({ ctx, filters, canEdit, onOpen }: { ctx: Ctx; filters: { newOnly: boolean; sev: Sev; kev: boolean; cat: Cat; stat: Stat; eolF: boolean }; canEdit: boolean; onOpen: (key: string, name: string) => void }) {
+function PlanView({ ctx, filters, canEdit, onOpen, onReport }: { ctx: Ctx; filters: { newOnly: boolean; sev: Sev; kev: boolean; cat: Cat; stat: Stat; eolF: boolean };
+  canEdit: boolean; onOpen: (key: string, name: string) => void; onReport: (report: Report) => void }) {
   const [q, setQ] = useState(""); const [applied, setApplied] = useState(""); const [sort, setSort] = useKept("vdbp.sort", "risk"); const [desc, setDesc] = useKept("vdbp.desc", true); const [toast, show] = useToast();
+  const [, setSp] = useSearchParams();
+  const columns = useColumnFilters("vdbplan", PLAN_COLUMNS);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const f = filters;
-  const list = useInfinite<VdbPlanRow>(`vdb-plan:${ctx.current?.id}`, [f.newOnly, f.sev, f.kev, f.cat, f.stat, f.eolF, applied, sort, desc], (offset, limit) =>
-    api.vdb.plan({ new_only: f.newOnly || undefined, min_severity: f.sev, exploited: f.kev || undefined, category: f.cat, status: f.stat, eol: f.eolF || undefined, q: applied, sort, desc, offset, limit }) as unknown as Promise<Chunk<VdbPlanRow>>, 50);
+  const plan = { ...columns.values, new_only: f.newOnly, min_severity: f.sev, exploited: f.kev, category: f.cat, status: f.stat,
+    eol: f.eolF && columns.values.eol_status !== "none", q: applied, sort, desc };
+  const list = useInfinite<VdbPlanRow>(`vdb-plan:${ctx.current?.id}`, [plan], (offset, limit) =>
+    api.vdb.plan({ ...plan, offset, limit }) as unknown as Promise<Chunk<VdbPlanRow>>, 50);
   const extra = list.extra as { summary?: { products: number; vulns: number } } | null;
   const setClass = async (r: VdbPlanRow, c: VdbCategory | "") => { try { await api.vdb.setClass(r.product_key, c); show(c ? "Категория назначена" : "Возвращено автоматическое определение"); list.reload(); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Продукт в плане (можно с *)", label: "Поиск продукта" }} chips={q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []} onReset={() => setQ("")}
-        count={extra?.summary ? { n: extra.summary.products, noun: ["продукт", "продукта", "продуктов"], hint: <span className="muted"> · {num(extra.summary.vulns)} уникальных уязвимостей</span> } : undefined} />
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Продукт в плане (можно с *)", label: "Поиск продукта" }}
+        more={columns.controls} moreActive={columns.chips.length}
+        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...columns.chips]}
+        onReset={() => { setQ(""); setSp((p) => { columns.clear(p); return p; }); }}
+        count={extra?.summary ? { n: extra.summary.products, noun: ["продукт", "продукта", "продуктов"], hint: <span className="muted"> · {num(extra.summary.vulns)} уникальных уязвимостей</span> } : undefined}
+        onRefresh={list.reload} refreshing={list.refreshing}
+        report={canEdit ? { onClick: () => onReport({ keys: [], title: "План устранения уязвимостей", plan }),
+          disabled: !list.total || list.refreshing || !!list.error || columns.editing || q !== applied } : null} />
       <p className="muted small">Что обновить в первую очередь: одна строка — один продукт каталога. «Компьютеров» — по каталогу, до проверки: компьютер с несколькими затронутыми версиями считается по каждой. Точный список компьютеров — «Проверить» у уязвимости.</p>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>

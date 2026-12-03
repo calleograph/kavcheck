@@ -140,7 +140,7 @@ async def admin(request: Request, su: SessionUser = Depends(require_admin), db: 
     st = await HS.get_state(request.app.state.session_maker)
     return {"settings": await request.app.state.settings_svc.public(db, "hier"), "state": {"next_run": st.get("next_run"), "requested": bool(st.get("requested")), "retry_n": st.get("retry_n") or 0},
             "snapshots": [snap_out(s) for s in snaps], "connections": [{"id": str(c.id), "name": c.name, "enabled": c.enabled, "host": c.host} for c in conns],
-            "depts": [{"raw": d, "n": n, "shown": cfg.dept_map.get(d, "")} for d, n in (res.raw_depts[:400] if res else [])], "domains": [{"domain": d, "n": n} for d, n in (res.domains if res else [])],
+            "depts": [{"raw": d, "n": n, "shown": cfg.dept_map.get(d, "")} for d, n in (res.raw_depts if res else [])], "domains": [{"domain": d, "n": n} for d, n in (res.domains if res else [])],
             "running": any(s.status == "running" for s in snaps), "last_ok": snap_out(snap) if snap is not None else None,
             "people_n": len(res.people) if res else 0, "stats": res.stats() if res else None}
 

@@ -1,6 +1,6 @@
 /** Сотрудники учёта: список с числом закреплённых единиц по ролям, перенос из адресной книги, карточка — оборудование по ролям, история закреплений, снятие при увольнении. */
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { ApiError } from "../../api";
 import type { Ctx } from "../../App";
 import { Modal } from "../../components/Dialogs";
@@ -12,15 +12,30 @@ import { useToast } from "../../components/Toast";
 import { BackLink, Empty, SkelRows } from "../../components/ui";
 import { fmt } from "../../util";
 import { StBadge, shortLabel, useInv } from "./InvBits";
+import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
 import { useInvReport } from "./InvReport";
 import { inv, type Person, type PersonCard } from "./invApi";
+
+const PEOPLE_COLUMNS = [
+  ["person_q", "Имя, логин, почта или должность", 200],
+  ["dept", "Подразделение", 200],
+  ["linked_min", "Закреплено единиц", "number", "linked_max"],
+] as const;
+const PEOPLE_SOURCES: Record<string, string> = { manual: "Вручную", bi: "BI", hier: "Адресная книга", ad: "AD" };
+const PEOPLE_STATES: Record<string, string> = { active: "Работает", inactive: "Не работает" };
 
 export default function InvPeople({ ctx }: { ctx: Ctx }) {
   void ctx;
   const { meta, can } = useInv();
+  const [params, setParams] = useSearchParams();
   const [q, setQ] = useState(""); const [aq, setAq] = useState("");
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<Person>("inv-people", [aq], (offset, limit) => inv.people({ q: aq, offset, limit, with_bi: false }) as unknown as Promise<Chunk<Person>>);
+  const filters = columnFilterValues(params, PEOPLE_COLUMNS, "linked_role", "person_source", "person_state");
+  const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
+  const list = useInfinite<Person>("inv-people", [aq, filters], (offset, limit) => inv.people({ q: aq, ...filters, offset, limit, with_bi: false }) as unknown as Promise<Chunk<Person>>);
+  const options = [["linked_role", "Роль закрепления", meta.roles], ["person_source", "Источник", PEOPLE_SOURCES], ["person_state", "Состояние сотрудника", PEOPLE_STATES]] as const;
+  const chips = [...columnFilterChips(PEOPLE_COLUMNS, filters, set), ...options.flatMap(([key, label, values]) => filters[key]
+    ? [{ id: key, label: `${label}: ${values[filters[key]] ?? filters[key]}`, onRemove: () => set(key, "") }] : [])];
   const [form, setForm] = useState<Partial<Person> | null>(null);
   const [importing, setImporting] = useState(false);
   const [toast, show] = useToast();
@@ -40,13 +55,23 @@ export default function InvPeople({ ctx }: { ctx: Ctx }) {
         <div className="row wrap">{can("refs") && <button className="btn" disabled={importing} onClick={() => void hier()} title="ФИО, почта, должность и подразделение из последней выгрузки «Иерархии предприятия»"><Icon name="sitemap" size={16} />{importing ? "Перенос…" : "Перенести из адресной книги"}</button>}
           {can("people") && <button className="btn primary" onClick={() => setForm({ name: "", active: true })}><Icon name="plus" size={16} />Добавить</button>}</div></div>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "ФИО, логин, почта, подразделение", label: "Поиск сотрудника" }} count={{ n: list.initial ? null : list.total, noun: ["сотрудник", "сотрудника", "сотрудников"] }}
-        onRefresh={() => list.reload()} refreshing={list.refreshing} report={{ onClick: () => rep.open(["by_person", "by_resp", "owner_history"], {}, "Оборудование по сотрудникам"), title: "Отчёт по сотрудникам" }} />
+        more={<div className="inv-more wide">
+          <ColumnFilters columns={PEOPLE_COLUMNS} values={filters} onChange={set} />
+          {options.map(([key, label, values]) => <label key={key} className="field">{label}
+            <select value={filters[key] ?? ""} onChange={(e) => set(key, e.target.value)}><option value="">Любое значение</option>
+              {Object.entries(values).map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>)}
+        </div>}
+        moreActive={chips.length} chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...chips]}
+        onReset={() => { setQ(""); setParams(new URLSearchParams(), { replace: true }); }}
+        onRefresh={list.reload} refreshing={list.refreshing} report={{
+          onClick: () => rep.open(q || chips.length ? ["people"] : ["people", "by_person", "by_resp", "owner_history"],
+            { q: aq, people_columns: filters }, "Оборудование по сотрудникам"), disabled: q !== aq || list.refreshing, title: "Отчёт по сотрудникам" }} />
       <div className="table-scroll">{list.initial ? <SkelRows cols={4} /> : <table className="table virt"><thead><tr><th>Сотрудник</th><th className="hide-sm">Подразделение</th><th>Закреплено</th><th className="hide-sm">Источник</th></tr></thead>
         <tbody><VirtualRows list={list} colSpan={4} estimate={48} row={(p) => <tr className={p.active ? "" : "muted"}>
           <td><Link to={`/inventory/people/${p.id}`}>{p.name}</Link>{!p.active && <span className="badge">не работает</span>}<span className="sub">{[p.email, p.title].filter(Boolean).join(" · ")}</span></td>
           <td className="hide-sm small">{p.dept}</td>
           <td className="small">{Object.entries(p.counts).filter(([, n]) => n).map(([r, n]) => `${meta.roles[r]}: ${n}`).join(" · ") || <span className="muted">—</span>}</td>
-          <td className="hide-sm small">{{ manual: "вручную", bi: "BI", hier: "адресная книга", ad: "AD" }[p.source] ?? p.source}</td></tr>} />
+          <td className="hide-sm small">{PEOPLE_SOURCES[p.source] ?? p.source}</td></tr>} />
           {!list.items.length && !list.loading && <tr><td colSpan={4}><Empty icon="users" title="Сотрудников нет">Добавьте вручную, перенесите из адресной книги или выберите сотрудника BI при выдаче оборудования.</Empty></td></tr>}</tbody></table>}</div>
       <ListFoot list={list} />
       {form && <PersonForm init={form} onClose={() => setForm(null)} onSaved={() => { setForm(null); list.reload(); show("Сохранено"); }} />}

@@ -8,6 +8,20 @@ export const ago = (sec: number | null | undefined) => (sec == null ? "—" : se
 export const plural = (n: number, one: string, few: string, many: string) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many; };
 export const versionLabel = (v: string, commit: string) => (commit && commit !== "unknown" ? `${v} (${commit.slice(0, 7)})` : v);
 
+export function isCalendarDate(value?: string): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** Граница календарного дня в часовом поясе интерфейса. Для правой границы берём начало следующих суток. */
+export function localDateBound(value?: string, nextDay = false) {
+  if (!isCalendarDate(value)) return undefined;
+  const date = new Date(value + "T00:00:00");
+  if (nextDay) date.setDate(date.getDate() + 1);
+  return date.getUTCFullYear() > 0 && date.getUTCFullYear() <= 9999 ? date.toISOString() : undefined;
+}
+
 /** Скрывает вероятные секреты в техническом тексте перед показом (ответы сервисов, баннеры, вывод скриптов): пароли, токены, ключи API, заголовки авторизации, пароль в адресе. Исходный текст в базе не меняется. */
 export function maskSecrets(text: string): string {
   return (text || "")

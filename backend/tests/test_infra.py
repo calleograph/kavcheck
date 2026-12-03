@@ -18,6 +18,36 @@ API = "/api/v1/inv"
 UUID_VMX = "4238d4b6-0090-3e75-9406-b310eafa2b1e"
 
 
+async def test_infrastructure_column_filters_match_reports(client, app):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        source = InfraSource(name="Example registry", kind="json")
+        db.add(source)
+        await db.flush()
+        db.add_all([
+            InfraObject(source_id=source.id, ext_id="host-a", kind="server", name="Example A", ips=["192.0.2.21"], attrs={"cpu": 4}),
+            InfraObject(source_id=source.id, ext_id="host-b", kind="server", name="Example B", ips=["192.0.2.22"], attrs={"cpu": 8}),
+            InfraFinding(key="example-a", code="no_backup", title="Example A", severity="high", expected="Резервная копия"),
+            InfraFinding(key="example-b", code="no_backup", title="Example B", severity="low", expected="Резервная копия"),
+        ])
+        await db.commit()
+        source_id = source.id
+    for path, field, expected, filters in (
+        ("objects", "name", "Example A", {"source": source_id, "address": "192.0.2.2", "cpu_min": 4, "cpu_max": 4}),
+        ("findings", "title", "Example A", {"values_q": "копия", "severity": "high"}),
+        ("ips", "ip", "192.0.2.21", {"object_q": "*A (*", "source_q": "registry", "registered": "no"}),
+    ):
+        page = await client.get(f"{API}/infra/{path}", params={**filters, "limit": 1})
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == 1
+        assert [row[field] for row in page.json()["items"]] == [expected]
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+            "view": f"infra_{path}", f"infra_{path}_columns": filters,
+        }})
+        assert report.status_code == 200, report.text
+        assert [row[field] for row in report.json()["items"]] == [expected]
+
+
 def test_uuid_byte_order_variants_match():
     win = "B6D43842-9000-753E-9406-B310EAFA2B1E"                                   # так видит Windows внутри гостя VMware
     assert K.uuid_variants(UUID_VMX) & K.uuid_variants(win)

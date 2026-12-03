@@ -1,7 +1,7 @@
 """Каталог, сохранённые проверки и отчёты проверки версий через API (SQLite; данные каталога — без KSC)."""
 import uuid
 
-from app.models import CatalogProduct, CatalogState, InvAsset, InvPerson, KscSource, utcnow
+from app.models import CatalogProduct, CatalogState, InvAsset, InvPerson, KscSource, VdbAnalysis, VdbFindingProduct, utcnow
 from tests.conftest import login
 
 
@@ -43,6 +43,55 @@ async def test_catalog_query_and_overrides(client, app):
     assert (await client.post("/api/v1/catalog/overrides", json={"kind": "merge", "from_key": "a", "to_key": "a"})).status_code == 422
     assert len((await client.get("/api/v1/catalog/overrides")).json()["items"]) == 1
     assert (await client.post("/api/v1/catalog/rebuild")).json()["requested_at"]
+
+
+async def test_catalog_column_filters_use_full_snapshot_in_list_and_report(client, app):
+    from app.reports.runner import Runner
+    from tests.test_audit_e2e import _run
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    sid = (await _source(client))["id"]
+    await _seed_catalog(app, sid)
+    async with app.state.session_maker() as db:
+        source_id = uuid.UUID(sid)
+        product = await db.get(CatalogProduct, (source_id, "google-chrome"))
+        product.versions = [{**product.versions[0], "version": "121.0", "branch": "121", "hosts_active": 0}, *product.versions]
+        product.versions_count = 2
+        product.latest_version = "121.0"
+        db.add(VdbAnalysis(source_id=source_id, built_at=utcnow(), status="ok"))
+        db.add(VdbFindingProduct(source_id=source_id, product_key="google-chrome", vuln_key="CVE-2026-77777", exploited=True, sev_rank=4))
+        await db.commit()
+
+    headers = {"X-Source-Id": sid}
+    filters = {"product_name": "Chrome", "publisher_name": "Google", "branch_name": "120", "latest": "120.0", "oldest": "120.0",
+               "versions_min": 1, "versions_max": 1, "computers_min": 10, "computers_max": 10, "vuln_state": "kev", "vuln_min": 1}
+    path = "/api/v1/catalog"
+    res = await client.get(path, headers=headers, params={**filters, "limit": 1, "sort": "name"})
+    assert res.status_code == 200 and res.json()["total"] == 1, res.text
+    assert res.json()["items"][0]["vuln_counts"] == {"total": 1, "kev": 1, "critical": 1, "confirmed": 0}
+    assert (await client.get(path, headers=headers, params={"latest": "121.0"})).json()["total"] == 0
+    assert (await client.get(path, headers=headers, params={"latest": "121.0", "all_hosts": True})).json()["total"] == 1
+    assert (await client.get(path, headers=headers, params={"vuln_state": "none"})).json()["items"][0]["key"] == "7-zip"
+
+    async def report(view, columns):
+        body = {"kind": "quick_catalog", "params": {"view": view, **columns}, "source_ids": [sid]}
+        response = await client.post("/api/v1/quick/preview", json=body)
+        assert response.status_code == 200 and response.json()["total"] == 1, response.text
+        return body, response.json()["items"][0]
+
+    body, result = await report("products", filters)
+    assert result["key"] == "google-chrome" and result["latest_version"] == "120.0" and result["vulnerabilities"] == 1
+    pub_filters = {"vendor_name": "Google", "top_product": "Chrome", "products_min": 1, "products_max": 1, "largest_min": 10}
+    res = await client.get(f"{path}/publishers", headers=headers, params={**pub_filters, "limit": 1})
+    assert res.status_code == 200 and res.json()["total"] == 1 and res.json()["items"][0]["publisher"] == "Google", res.text
+    assert (await report("publishers", pub_filters))[1]["publisher"] == "Google"
+
+    job = await client.post("/api/v1/reports", json=body)
+    assert job.status_code == 201, job.text
+    job_id = job.json()["id"]
+    await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
+    csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
+    assert csv.status_code == 200 and "Google Chrome" in csv.text and "7-Zip" not in csv.text
 
 
 async def test_catalog_hosts_show_owners_outside_the_shared_cache(client, app, monkeypatch):

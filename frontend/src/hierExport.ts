@@ -34,7 +34,7 @@ export function graphSvg(svg: SVGSVGElement, title: string, bg: string): { text:
   return { text: `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(copy)}`, w, h };
 }
 
-function save(blob: Blob, name: string) {
+export function downloadHierarchyFile(blob: Blob, name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   window.setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -44,7 +44,7 @@ function save(blob: Blob, name: string) {
 export async function downloadGraph(svg: SVGSVGElement, fmt: "svg" | "png", name: string, title: string): Promise<string> {
   const bg = getComputedStyle(svg.closest(".card") ?? document.body).backgroundColor || "#fff";
   const { text, w, h } = graphSvg(svg, title, bg === "rgba(0, 0, 0, 0)" ? "#fff" : bg);
-  if (fmt === "svg") { save(new Blob([text], { type: "image/svg+xml" }), `${name}.svg`); return ""; }
+  if (fmt === "svg") { downloadHierarchyFile(new Blob([text], { type: "image/svg+xml" }), `${name}.svg`); return ""; }
   const scale = Math.min(2, MAX_SIDE / Math.max(w, h), Math.sqrt(MAX_AREA / (w * h)));
   if (scale < 0.25) return "Схема слишком велика для PNG: выгрузите SVG или сверните ветки.";
   const img = new Image();
@@ -56,6 +56,6 @@ export async function downloadGraph(svg: SVGSVGElement, fmt: "svg" | "png", name
     g.drawImage(img, 0, 0, c.width, c.height);
     const blob: Blob | null = await new Promise((r) => c.toBlob(r, "image/png"));
     if (!blob) return "Не удалось создать PNG: выгрузите SVG.";
-    save(blob, `${name}.png`); return "";
+    downloadHierarchyFile(blob, `${name}.png`); return "";
   } catch { return "Не удалось создать PNG: выгрузите SVG."; } finally { URL.revokeObjectURL(url); }
 }

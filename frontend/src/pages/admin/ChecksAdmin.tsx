@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type PtCheck, type PtEngine } from "../../api";
 import { ConfirmDialog } from "../../components/Dialogs";
+import { FilterBar, FilterRange } from "../../components/FilterBar";
+import { AdminReportButton } from "../../components/QuickReport";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { Empty, SkelRows } from "../../components/ui";
@@ -15,10 +17,19 @@ const PAGE = 50;
 export default function ChecksAdmin() {
   const [eng, setEng] = useState<PtEngine | null>(null); const [err, setErr] = useState(""); const [toast, show] = useToast();
   const [engine, setEngine] = useState(""); const [category, setCategory] = useState(""); const [policy, setPolicy] = useState(""); const [state, setState] = useState(""); const [q, setQ] = useState(""); const [page, setPage] = useState(0);
+  const [columns, setColumns] = useState<Record<string, string>>({});
+  const setColumn = (key: string, value: string) => {
+    setColumns((current) => ({ ...current, [key]: value })); setPage(0);
+  };
+  const labels = { severity: "Критичность", protocols: "Протоколы", impact: "Воздействие", requests_min: "Запросов от",
+    requests_max: "Запросов до", updated_from: "Обновлена с", updated_to: "Обновлена по" };
+  const chips = Object.entries(labels).filter(([key]) => columns[key]).map(([key, label]) => ({
+    id: key, label: `${label}: ${key === "severity" ? SEV[columns[key]] : key === "impact" ? IMPACT[columns[key]] : columns[key]}`, onRemove: () => setColumn(key, ""),
+  }));
   const [data, setData] = useState<{ items: PtCheck[]; total: number; facets: { engine: string; category: string; policy: string; state: string; n: number }[] } | null>(null);
   const [ask, setAsk] = useState<PtCheck | null>(null); const [busy, setBusy] = useState("");
   const loadEng = useCallback(() => api.pentest.engine().then(setEng).catch((e) => setErr((e as ApiError).message)), []);
-  const loadList = useCallback(() => api.pentest.checks({ engine, category, policy, state, q, offset: page * PAGE, limit: PAGE }).then(setData).catch((e) => setErr((e as ApiError).message)), [engine, category, policy, state, q, page]);
+  const loadList = useCallback(() => api.pentest.checks({ ...columns, engine, category, policy, state, q, offset: page * PAGE, limit: PAGE }).then(setData).catch((e) => setErr((e as ApiError).message)), [columns, engine, category, policy, state, q, page]);
   useEffect(() => { loadEng(); }, [loadEng]);
   useEffect(() => { const t = window.setTimeout(loadList, 250); return () => window.clearTimeout(t); }, [loadList]);
   useEffect(() => { if (!eng || (eng.status !== "working" && !eng.pending)) return; const t = window.setInterval(() => { loadEng(); loadList(); }, 3000); return () => window.clearInterval(t); }, [eng, loadEng, loadList]);
@@ -51,13 +62,30 @@ export default function ChecksAdmin() {
       </section>
       <section className="card form">
         <h2>Каталог проверок</h2>
-        <div className="qr-fields">
-          <label className="field">Поиск<input value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} placeholder="Идентификатор, название, описание" /></label>
+        <FilterBar search={{ value: q, onChange: (value) => { setQ(value); setPage(0); }, placeholder: "Идентификатор, название или описание" }}
+          primary={<>
           <label className="field">Движок<select value={engine} onChange={(e) => { setEngine(e.target.value); setCategory(""); setPage(0); }}><option value="">Все</option><option value="nuclei">Nuclei</option><option value="nse">Nmap NSE</option></select></label>
           <label className="field">Категория<select value={category} onChange={(e) => { setCategory(e.target.value); setPage(0); }}><option value="">Все</option>{cats.map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
           <label className="field">Политика<select value={policy} onChange={(e) => { setPolicy(e.target.value); setPage(0); }}><option value="">Все</option><option value="safe">Проверена</option><option value="review">Требует утверждения</option><option value="forbidden">Запрещена</option></select></label>
           <label className="field">Состояние<select value={state} onChange={(e) => { setState(e.target.value); setPage(0); }}><option value="">Все</option><option value="allowed">Разрешена</option><option value="blocked">Заблокирована</option></select></label>
-        </div>
+          </>}
+          more={<>
+            <label className="field">Критичность<select value={columns.severity || ""} onChange={(e) => setColumn("severity", e.target.value)}>
+              <option value="">Любая</option>{Object.entries(SEV).map(([v, label]) => <option value={v} key={v}>{v === "unknown" ? "Неизвестна" : label}</option>)}
+            </select></label>
+            <label className="field">Протоколы<input value={columns.protocols || ""} maxLength={40} onChange={(e) => setColumn("protocols", e.target.value)} /></label>
+            <label className="field">Воздействие<select value={columns.impact || ""} onChange={(e) => setColumn("impact", e.target.value)}>
+              <option value="">Любое</option>{Object.entries(IMPACT).map(([v, label]) => <option value={v} key={v}>{label}</option>)}
+            </select></label>
+            <FilterRange type="number" label="Число запросов" min={0} from={columns.requests_min || ""} to={columns.requests_max || ""}
+              onFrom={(v) => setColumn("requests_min", v)} onTo={(v) => setColumn("requests_max", v)} />
+            <FilterRange type="date" label="Обновлена (UTC)" from={columns.updated_from || ""} to={columns.updated_to || ""}
+              onFrom={(v) => setColumn("updated_from", v)} onTo={(v) => setColumn("updated_to", v)} />
+          </>} moreActive={chips.length} chips={[...chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => { setQ(""); setPage(0); } }] : [])]}
+          onReset={() => { setColumns({}); setEngine(""); setCategory(""); setPolicy(""); setState(""); setQ(""); setPage(0); }}
+          count={{ n: data?.total ?? null, noun: ["проверка", "проверки", "проверок"] }}
+          extra={<AdminReportButton view="pt_checks" title="Каталог проверок" disabled={!data?.total}
+            params={{ check_columns: { ...Object.fromEntries(Object.entries(columns).filter(([, value]) => value)), engine, category, policy, state, q } }} />} />
         {!data ? <SkelRows rows={8} cols={7} /> : !data.items.length ? <Empty icon="search" title="Проверок нет">Измените условия поиска или загрузите шаблоны.</Empty> : (
           <div className="table-scroll"><table className="table compact">
             <thead><tr><th>Движок</th><th>Категория</th><th>Проверка</th><th>Критичность</th><th>Протокол</th><th>Воздействие</th><th>Политика</th><th>Состояние</th><th>Обновлена</th></tr></thead>

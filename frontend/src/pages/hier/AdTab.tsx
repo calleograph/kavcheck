@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AdGroup, type AdGroupCard, type AdMember, type AdStatus, type AdUserCard, type AdUserGroups, type AdUserRow, type ApiError } from "../../api";
 import { Icon } from "../../components/Icons";
-import { ReportButton } from "../../components/FilterBar";
+import { useSearchParams } from "react-router-dom";
+import { useAuditColumns, type AuditColumn } from "../../components/AdAuditColumnFilters";
+import { FilterBar } from "../../components/FilterBar";
 import { QuickReportPanel } from "../../components/QuickReport";
 import { Empty, Segmented, SkelRows } from "../../components/ui";
 import { fmt, num } from "../../util";
@@ -27,16 +29,38 @@ function CopyBtn({ text, label, k, c }: { text: string; label: string; k: string
 
 const initials = (n: string) => (n.split(/\s+/).slice(0, 2).map((x) => x.charAt(0)).join("") || "?").toUpperCase();
 
+const USER_COLUMNS: AuditColumn[] = [
+  { key: "ad_name", label: "Имя" },
+  { key: "ad_login", label: "Логин" },
+  { key: "ad_title", label: "Должность" },
+  { key: "ad_department", label: "Подразделение" },
+  { key: "ad_state", label: "Состояние", options: [["active", "Активна"], ["disabled", "Отключена"]] },
+];
+const GROUP_COLUMNS: AuditColumn[] = [
+  { key: "ad_name", label: "Название" },
+  { key: "ad_description", label: "Описание" },
+  { key: "ad_type", label: "Тип группы", options: [["security", "Безопасности"], ["distribution", "Рассылки"], ["directory", "Группа каталога"]] },
+  { key: "ad_scope", label: "Область действия", options: [["global", "Глобальная"], ["local", "Локальная в домене"], ["universal", "Универсальная"]] },
+];
+type CatalogReport = { view: string; group?: string; q?: string } & Record<string, unknown>;
+
 export default function AdTab({ sel, setSel, canReport, activityDays, onOpenPerson, exchangeOk }: { sel: AdSel | null; setSel: (s: AdSel | null) => void; canReport: boolean; activityDays: number; onOpenPerson: (id: string) => void; exchangeOk: boolean }) {
   const [status, setStatus] = useState<AdStatus | null>(null);
+  const [, setSp] = useSearchParams();
   const [mode, setMode] = useState<Mode>("users");
+  const userCols = useAuditColumns("directory_users", USER_COLUMNS);
+  const groupCols = useAuditColumns("directory_groups", GROUP_COLUMNS);
+  const columns = mode === "users" ? userCols : groupCols;
+  const columnSearch = (mode === "users" ? USER_COLUMNS : GROUP_COLUMNS)
+    .some((field) => !("end" in field) && !field.options && String(columns.values[field.key] ?? "").trim().replace(/\*/g, "").length >= 3);
   const [q, setQ] = useState("");
   const [applied, setApplied] = useState("");
+  const validSearch = applied ? applied.replace(/\*/g, "").length >= 3 : columnSearch;
   const [rows, setRows] = useState<(AdUserRow | AdGroup)[]>([]);
   const [page, setPage] = useState<{ total: number; has_more: boolean; truncated: boolean; max: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [report, setReport] = useState<{ view: string; group?: string; q?: string } | null>(null);
+  const [report, setReport] = useState<CatalogReport | null>(null);
   const [back, setBack] = useState<AdSel[]>([]);
   const seq = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -47,13 +71,13 @@ export default function AdTab({ sel, setSel, canReport, activityDays, onOpenPers
   useEffect(() => { const t = window.setTimeout(() => setApplied(q.trim()), 350); return () => window.clearTimeout(t); }, [q]);       // задержка перед запросом
   const load = useCallback((offset: number, refresh = false) => {
     const n = ++seq.current;
-    if (applied.replace(/\*/g, "").length < 3) { setRows([]); setPage(null); setErr(applied ? "Нужно хотя бы 3 символа без звёздочки: так запрос не перегружает контроллер домена." : ""); setBusy(false); return; }
+    if (!validSearch) { setRows([]); setPage(null); setErr(applied ? "Нужно хотя бы 3 символа без звёздочки: так запрос не перегружает контроллер домена." : ""); setBusy(false); return; }
     setBusy(true); setErr("");
-    (mode === "users" ? api.ad.users(applied, offset, refresh) : api.ad.groups(applied, offset, refresh))
+    (mode === "users" ? api.ad.users(applied, offset, refresh, columns.values) : api.ad.groups(applied, offset, refresh, columns.values))
       .then((r) => { if (n !== seq.current) return; setRows((cur) => (offset ? [...cur, ...r.items] : r.items)); setPage(r); })
       .catch((e) => { if (n === seq.current) { setErr((e as ApiError).message); if (!offset) { setRows([]); setPage(null); } } })
       .finally(() => { if (n === seq.current) setBusy(false); });
-  }, [applied, mode]);
+  }, [applied, mode, columns.key, validSearch]);
   useEffect(() => { load(0); }, [load]);
   useEffect(() => {                                                                  // подгрузка при прокрутке до конца списка
     const el = sentinel.current;
@@ -73,17 +97,19 @@ export default function AdTab({ sel, setSel, canReport, activityDays, onOpenPers
           <i aria-hidden />{!status ? "Проверка подключения…" : status.ok ? <>Подключено: <b>{status.name}</b>{status.ms !== undefined && <small> · {status.ms} мс</small>}</> : <>Каталог недоступен: {status.message}</>}</span>
         <button type="button" className="btn mini ghost" onClick={() => { checkStatus(true); load(0, true); }}><Icon name="refresh" size={14} />Проверить и обновить</button>
         <div className="spacer" />
-        {canReport && <ReportButton onClick={() => setReport(sel?.t === "g" ? { view: "group_members", group: sel.ref } : { view: "users", q: applied.replace(/\*/g, "").length >= 3 ? applied : "" })} title="Отчёты по пользователям, группам и расхождениям с Exchange" />}
       </div>
+      <FilterBar search={{ value: q, onChange: setQ, label: "Поиск в Active Directory", placeholder: mode === "users" ? "Имя, логин, почта, подразделение" : "Название, CN или DN группы" }}
+        primary={<Segmented label="Что искать" value={mode} onChange={(v) => { setMode(v); setRows([]); setPage(null); }} options={[["users", "Пользователи"], ["groups", "Группы"]]} />}
+        more={columns.controls} moreActive={columns.chips.length} chips={columns.chips}
+        count={{ n: page?.total ?? null, noun: ["запись", "записи", "записей"] }}
+        onReset={() => { setQ(""); setSp((p) => { columns.clear(p); return p; }); }}
+        report={canReport ? { disabled: busy || columns.editing || q.trim() !== applied || !!applied && !validSearch || mode === "groups" && !page,
+          onClick: () => setReport({ view: mode, q: applied.replace(/\*/g, "").length >= 3 ? applied : "", ...columns.values }) } : null} />
       <div className="ad-grid">
-        <section className="ad-col ad-find card" aria-label="Поиск">
-          <Segmented label="Что искать" value={mode} onChange={(v) => { setMode(v); setRows([]); setPage(null); }} options={[["users", "Пользователи"], ["groups", "Группы"]]} />
-          <div className="input-icon"><Icon name="search" size={16} />
-            <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={mode === "users" ? "ivan*, *иванов*, ivanov@*, *support*" : "Название, CN или DN группы"} aria-label="Поиск в Active Directory" autoFocus /></div>
-          <p className="muted small">{mode === "users" ? "ФИО, CN, логин, UPN, почта, подразделение, должность или DN. Без * — начало значения; * заменяет любые символы." : "Название, CN, логин группы или DN целиком."}</p>
+        <section className="ad-col ad-find card" aria-label="Результаты поиска">
           {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
           {busy && !rows.length && <SkelRows rows={5} cols={2} />}
-          {page && <div className="ad-count">{num(page.total)} найдено{page.truncated && <span className="warn"> · показаны первые {num(page.max)}: уточните запрос</span>}</div>}
+          {page?.truncated && <p className="ad-count warn">Показаны первые {num(page.max)} записей. Уточните запрос.</p>}
           <ul className="ad-list" aria-label="Результаты">
             {rows.map((r) => {
               const u = mode === "users" ? (r as AdUserRow) : null;
@@ -96,7 +122,7 @@ export default function AdTab({ sel, setSel, canReport, activityDays, onOpenPers
             })}
           </ul>
           {page?.has_more && <div ref={sentinel} className="ad-more">{busy ? <span className="spin sm" /> : <button type="button" className="btn mini" onClick={() => load(rows.length)}>Показать ещё</button>}</div>}
-          {!busy && !err && applied.replace(/\*/g, "").length >= 3 && !rows.length && <p className="muted small">Ничего не найдено. Попробуйте маску со звёздочкой: <span className="mono">*{applied.replace(/\*/g, "")}*</span>.</p>}
+          {!busy && !err && validSearch && !rows.length && <p className="muted small">Ничего не найдено. Попробуйте уточнить фильтры.</p>}
         </section>
 
         {!sel ? (

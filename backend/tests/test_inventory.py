@@ -729,6 +729,51 @@ async def test_license_reports_use_the_visible_search_and_state(client):
             assert [r["name"] for r in report.json()["items"]] == expected
 
 
+async def test_column_filters_count_before_paging_and_match_inventory_reports(client, app):
+    s = await setup(client, app)
+    sample_day = "2026-03-01"
+    number_field = {"name": "Показатель", "type": "text", "in_list": True}
+    prop = (await client.post(f"{API}/props", json=number_field)).json()
+    prop_number = prop["code"]
+    legacy = await client.post(f"{API}/assets", json={"data": {
+        "type_id": s["t"]["laptop"], "name": "Ранее учтённое устройство", "props": {prop_number: "не проверено"},
+    }})
+    assert legacy.status_code == 201, legacy.text
+    changed = await client.put(f"{API}/props/{prop['id']}", json={**number_field, "type": "number"})
+    assert changed.status_code == 200, changed.text
+    prop_options = (await client.post(f"{API}/props", json={"name": "Параметры", "type": "multiselect", "options": ["A", "A1"], "in_list": True})).json()["code"]
+    asset = (await client.post(f"{API}/assets", json={"data": {
+        "type_id": s["t"]["laptop"], "name": "Устройство Пример", "acc_no": "EXAMPLE-001", "serial": "S-001",
+        "warranty_until": sample_day, "location_id": s["room"]["id"], "user_id": s["p1"]["id"], "props": {prop_number: 1.5, prop_options: ["A1"]},
+    }})).json()
+    props_url = {f"p.{prop_number}": "1.5", f"p.{prop_options}": "A1"}
+    assert (await client.get(f"{API}/assets", params=props_url)).json()["total"] == 1
+    assert (await client.get(f"{API}/assets", params={f"p.{prop_options}": "A"})).json()["total"] == 0
+    doc = (await client.post(f"{API}/docs", json={"kind": "work", "date": sample_day, "resp_id": s["p1"]["id"],
+                                                  "to_location_id": s["room"]["id"], "items": [{"asset_id": asset["id"]}]})).json()
+    count = (await client.post(f"{API}/counts", json={"location_id": s["room"]["id"]})).json()
+    lic = (await client.post(f"{API}/licenses", json={"name": "Пример лицензии", "qty": 2, "valid_until": sample_day})).json()
+    await client.post(f"{API}/licenses/{lic['id']}/assign", json={"asset_ids": [asset["id"]]})
+    for path, view, field, expected, filters, report_filters in (
+        ("assets", "registry", "inv_no", asset["inv_no"], {"inv_no_q": "EXAMPLE-*", "asset_name_q": "стройство",
+          "serial_q": "S-001", "warranty_from": sample_day, "warranty_to": sample_day}, None),
+        ("docs", "docs", "no", doc["no"], {"doc_party": "101", "date_from": sample_day, "date_to": sample_day, "doc_items_min": 1}, None),
+        ("counts", "count_registry", "no", count["no"], {"scope_q": "101", "expected_min": 1, "expected_max": 1}, "count_columns"),
+        ("people", "people", "name", s["p1"]["name"], {"dept": "учёта", "linked_role": "user", "linked_min": 1}, "people_columns"),
+        ("licenses", "license_usage", "name", "Пример лицензии", {"qty_min": 2, "qty_max": 2, "assigned_min": 1, "valid_from": sample_day}, "license_columns"),
+    ):
+        page = await client.get(f"{API}/{path}", params={**filters, "limit": 1})
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == 1
+        assert [row[field] for row in page.json()["items"]] == [expected]
+        beyond = await client.get(f"{API}/{path}", params={**filters, "limit": 1, "offset": 1})
+        assert (beyond.json()["total"], beyond.json()["items"]) == (1, [])
+        params = {report_filters: filters} if report_filters else filters
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": view, **params}})
+        assert report.status_code == 200, report.text
+        assert [row[field] for row in report.json()["items"]] == [expected]
+
+
 async def test_print_xlsx_escapes_formulas(client, app):
     s = await setup(client, app)
     a = (await client.post(f"{API}/assets", json={"data": {"type_id": s["t"]["monitor"], "name": "=HYPERLINK(\"http://example.local\")"}})).json()

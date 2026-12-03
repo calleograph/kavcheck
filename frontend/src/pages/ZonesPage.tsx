@@ -1,4 +1,4 @@
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
 import { useEffect, useMemo, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -49,25 +49,42 @@ function ZonesHome({ ctx }: { ctx: Ctx }) {
   );
 }
 
+const ZONE_METRICS = [["total", "Всего"], ["active", "Активных"], ["online", "В сети"], ["critical", "Критические уязвимости"],
+  ["other", "Другие уязвимости"], ["protection", "Проблемы защиты"], ["problems", "Проблемных"], ["eol", "Устройства с EOL"]] as const;
+
 function ZoneList({ ctx }: { ctx: Ctx }) {
   const navigate = useNavigate();
   const [data, setData] = useState<ZoneOverview | null>(null); const [err, setErr] = useState("");
   const [q, setQ] = useKept("zones.q", ""); const [state, setState] = useKept("zones.state", ""); const [sort, setSort] = useKept("zones.sort", "risk"); const [desc, setDesc] = useKept("zones.desc", true);
+  const [responsible, setResponsible] = useKept("zones.responsible", "");
+  const [ranges, setRanges] = useKept<Record<string, string>>("zones.ranges", {});
+  const rangeValue = (key: string) => ranges[key] || "";
+  const setRange = (key: string, value: string) => setRanges((current) => ({ ...current, [key]: value }));
+  const metricChips = ZONE_METRICS.flatMap(([key, label]) => (["min", "max"] as const).flatMap((bound) => {
+    const id = `${key}_${bound}`;
+    return rangeValue(id) ? [{ id, label: `${label} ${bound === "min" ? "от" : "до"} ${rangeValue(id)}`, onRemove: () => setRange(id, "") }] : [];
+  }));
   const [force, setForce] = useState(0); const [report, setReport] = useState(false);
   const zoneIds = (data?.items ?? []).filter((z) => z.enabled !== false).map((z) => z.id).slice(0, 100);
   const calc = !!data?.freshness.job && data.freshness.job.status !== "done";
   useEffect(() => { if (!calc) return; const t = window.setInterval(() => setForce((x) => x + 1), 4000); return () => window.clearInterval(t); }, [calc]);        // пока идёт расчёт, список обновляется сам
   useEffect(() => {
     let live = true; setErr("");
-    const t = window.setTimeout(() => { api.zones.overview({ q, state, sort, desc }).then((r) => live && setData(r)).catch((e) => live && setErr((e as ApiError).message)); }, 200);
+    const t = window.setTimeout(() => { api.zones.overview({ q, state, sort, desc, responsible, ...ranges }).then((r) => live && setData(r)).catch((e) => live && setErr((e as ApiError).message)); }, 200);
     return () => { live = false; window.clearTimeout(t); };
-  }, [q, state, sort, desc, force]);
+  }, [q, state, sort, desc, force, responsible, ranges]);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
   return (<>
     <FilterBar search={{ value: q, onChange: setQ, placeholder: "Зона или ответственный", label: "Поиск зоны" }}
       primary={<Segmented label="Состояние" value={state} onChange={setState} options={[["", "Все"], ["critical", "Критические"], ["vulns", "Уязвимости"], ["protection", "Защита"], ["ok", "Без проблем"]]} />}
-      chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(state ? [{ id: "st", label: `Состояние: ${{ critical: "критические", vulns: "уязвимости", protection: "защита", ok: "без проблем" }[state] ?? state}`, onRemove: () => setState("") }] : [])]}
-      onReset={() => { setQ(""); setState(""); }} count={data ? { n: data.items.length, noun: ["зона", "зоны", "зон"], hint: <> · <DataStamp fr={data.freshness} /></> } : undefined}
+      more={<>
+        <label className="field">Ответственный<input value={responsible} onChange={(e) => setResponsible(e.target.value)} /></label>
+        {ZONE_METRICS.map(([key, label]) => <FilterRange key={key} label={label} type="number" min={0} from={rangeValue(`${key}_min`)} to={rangeValue(`${key}_max`)}
+          onFrom={(v) => setRange(`${key}_min`, v)} onTo={(v) => setRange(`${key}_max`, v)} />)}
+      </>}
+      moreActive={metricChips.length + (responsible ? 1 : 0)}
+      chips={[...metricChips, ...(responsible ? [{ id: "responsible", label: `Ответственный: ${responsible}`, onRemove: () => setResponsible("") }] : []), ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(state ? [{ id: "st", label: `Состояние: ${{ critical: "критические", vulns: "уязвимости", protection: "защита", ok: "без проблем" }[state] ?? state}`, onRemove: () => setState("") }] : [])]}
+      onReset={() => { setQ(""); setState(""); setResponsible(""); setRanges({}); }} count={data ? { n: data.items.length, noun: ["зона", "зоны", "зон"], hint: <> · <DataStamp fr={data.freshness} /></> } : undefined}
       report={ctx.me.user.role !== "viewer" ? { onClick: () => setReport(true), disabled: !zoneIds.length, title: "Отчёт по всем показанным зонам: сводка по каждой и проблемные компьютеры" } : null}
       extra={ctx.me.user.is_admin ? <Link className="btn ghost mini" to="/admin?tab=zcache" title="Расписание и состояние расчёта данных зон"><Icon name="clock" size={15} /><span>Расчёт данных</span></Link> : undefined} />
     {report && <QuickReportPanel kind="quick_zone" title={`Отчёт по зонам (${zoneIds.length})`} lede="Зоны, показанные в списке по текущим условиям: сводка, проблемные компьютеры, затем подробности" options={{ zone: true }}
@@ -109,7 +126,10 @@ function ZoneCount({ z, n, label, q = "", tone = "" }: { z: string; n: number; l
 }
 
 // ------------------------------------------------------------------------------------------------ дашборд зоны
-const PARAMS = ["state", "severity", "problem", "q", "online", "activity", "triage", "cve", "product", "source_id"] as const;
+const ZONE_COLUMNS = { ip: "IP-адрес", os: "ОС", connected_from: "Подключение с", connected_to: "Подключение по",
+  vulns_min: "Уязвимостей от", vulns_max: "Уязвимостей до" };
+const PARAMS = ["state", "severity", "problem", "q", "online", "activity", "triage", "cve", "product", "source_id",
+  "ip", "os", "connected_from", "connected_to", "vulns_min", "vulns_max"] as const;
 
 export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; portal?: boolean }) {
   const [sp, setSp] = useSearchParams();
@@ -119,7 +139,7 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
   const [sort, setSort] = useKept("zone.sort", "risk"); const [desc, setDesc] = useKept("zone.desc", true);
   const [ext, setExt] = useKept("zone.ext", true);
   const [open, setOpen] = useState<{ sid: string; hid: number } | null>(null);
-  const [report, setReport] = useState<"all" | "sel" | null>(null);
+  const [report, setReport] = useState<"all" | "filtered" | "sel" | null>(null);
   const [triage, setTriage] = useState<{ targets: TriageTarget[] } | null>(null);
   const sel = useRowSel<string>();
   const canReport = ctx.me.user.role !== "viewer";
@@ -143,14 +163,18 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
   const zone = d?.zone;
   const canAdmin = ctx.me.user.is_admin;
   const key = (h: ZoneHost) => `${h.source_id}:${h.host_id}`;
-  const filtered = !!(f.state || f.severity || f.problem || f.q || f.online || f.cve || f.product || f.source_id || f.triage !== "attention" || f.activity !== "active");
+  const hostChips = (Object.keys(ZONE_COLUMNS) as (keyof typeof ZONE_COLUMNS)[]).filter((k) => f[k]).map((k) => ({
+    id: k, label: `${ZONE_COLUMNS[k]}: ${f[k]}`, onRemove: () => setF({ [k]: "" }),
+  }));
+  const filtered = !!(hostChips.length || f.state || f.severity || f.problem || f.q || f.online || f.cve || f.product || f.source_id || f.triage !== "attention" || f.activity !== "active");
   const reset = () => { setQ(""); setCve(""); setProduct(""); setSp({}, { replace: true }); };
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name" && k !== "ip"); } };
   const reveal = () => window.requestAnimationFrame(() => document.getElementById("zone-hosts")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   const pick = (k: (typeof PARAMS)[number], v: string) => { setF({ [k]: f[k] === v ? "" : v }); if (f[k] !== v) reveal(); };
   const people = useMemo(() => (zone?.contacts ?? []).filter((c) => c.enabled), [zone]);
   if (list.error && list.initial) return <section><PageHead title="Зона ответственности" back={<Link to={portal ? "/?list=1" : "/zones"} className="btn ghost mini"><Icon name="arrowL" size={15} />{portal ? "Мои зоны" : "Все зоны"}</Link>} /><div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div></section>;
-  const reportParams = { zone_ids: [zid], categories: DEFAULT_ZONE_CATS, level: "technical", include_inactive: f.activity !== "active", hosts: report === "sel" ? sel.ids : [] };
+  const reportParams = { zone_ids: [zid], categories: DEFAULT_ZONE_CATS, level: "technical", include_inactive: report !== "all" && f.activity !== "active", hosts: report === "sel" ? sel.ids : [],
+    host_filters: report === "filtered" ? { ...Object.fromEntries(Object.entries(f).filter(([, value]) => value)), ext } : undefined };
   return (
     <section>
       <PageHead back={<Link to={portal ? "/?list=1" : "/zones"} className="btn ghost mini"><Icon name="arrowL" size={15} />{portal ? "Мои зоны" : "Все зоны"}</Link>} title={zone?.name ?? "Зона ответственности"}
@@ -195,22 +219,28 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
           <Segmented label="Связь с KSC" value={f.activity || "active"} onChange={(v) => setF({ activity: v === "active" ? "" : v })} options={[["active", "Активные"], ["all", "Все"], ["inactive", "Без связи"]]} />
         </>}
         more={<>
+          <label className="field">IP-адрес<input value={f.ip} onChange={(e) => setF({ ip: e.target.value })} placeholder="192.0.2.0/24" /></label>
+          <label className="field">ОС<input value={f.os} onChange={(e) => setF({ os: e.target.value })} /></label>
+          <FilterRange label="Подключение к KSC (UTC)" type="date" from={f.connected_from} to={f.connected_to}
+            onFrom={(v) => setF({ connected_from: v })} onTo={(v) => setF({ connected_to: v })} />
+          <FilterRange label="Уязвимостей" type="number" min={0} from={f.vulns_min} to={f.vulns_max}
+            onFrom={(v) => setF({ vulns_min: v })} onTo={(v) => setF({ vulns_max: v })} />
           <label className="field">Уязвимость<input value={cve} onChange={(e) => setCve(e.target.value)} placeholder="CVE или KLA" className="mono" /></label>
           <label className="field">Программа<input value={product} onChange={(e) => setProduct(e.target.value)} placeholder="Например, *Chrome*" /></label>
           <label className="field">Проблема защиты<select value={f.problem} onChange={(e) => setF({ problem: e.target.value })}><option value="">Любые</option>{(st?.problems ?? []).map((p) => <option key={p.key} value={p.key}>{p.title}</option>)}</select></label>
           <label className="field">Состояние обработки<select value={f.triage || "attention"} onChange={(e) => setF({ triage: e.target.value === "attention" ? "" : e.target.value })}><option value="attention">Требуют внимания</option><option value="all">Все, включая исключённые</option><option value="review">Ждут проверки</option></select></label>
-          <div className="field">В сети<Segmented label="В сети" value={f.online || "any"} onChange={(v) => setF({ online: v === "any" ? "" : v })} options={[["any", "Любые"], ["yes", "В сети"], ["no", "Не в сети"]]} /></div>
+          <div className="field">В сети<Segmented label="В сети" value={f.online || "any"} onChange={(v) => setF({ online: v === "any" ? "" : v })} options={[["any", "Любые"], ["yes", "В сети"], ["no", "Не в сети"], ["unknown", "Нет данных"]]} /></div>
           {d && d.sources.length > 1 && <label className="field">Источник KSC<select value={f.source_id} onChange={(e) => setF({ source_id: e.target.value })}><option value="">Все источники</option>{d.sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
           <label className="check" title="Потенциальные совпадения с NVD, БДУ ФСТЭК, OSV и CISA KEV по каталогу программ"><input type="checkbox" className="switch" checked={ext} onChange={(e) => setExt(e.target.checked)} />Внешние базы</label>
         </>}
-        moreActive={[cve, product, f.problem, f.triage !== "attention" ? f.triage : "", f.online, f.source_id, ext ? "1" : ""].filter(Boolean).length}
-        chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(cve ? [{ id: "cve", label: `Уязвимость: ${cve}`, onRemove: () => setCve("") }] : []), ...(product ? [{ id: "prod", label: `Программа: ${product}`, onRemove: () => setProduct("") }] : []),
+        moreActive={[cve, product, f.problem, f.triage !== "attention" ? f.triage : "", f.online, f.source_id, ext ? "1" : ""].filter(Boolean).length + hostChips.length}
+        chips={[...hostChips, ...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(cve ? [{ id: "cve", label: `Уязвимость: ${cve}`, onRemove: () => setCve("") }] : []), ...(product ? [{ id: "prod", label: `Программа: ${product}`, onRemove: () => setProduct("") }] : []),
           ...(f.severity ? [{ id: "sev", label: `Критичность: ${{ critical: "критическая", high: "высокая", warning: "предупреждение" }[f.severity] ?? f.severity}`, onRemove: () => setF({ severity: "" }) }] : []),
           ...(f.problem ? [{ id: "prob", label: `Проблема: ${st?.problems.find((p) => p.key === f.problem)?.title ?? f.problem}`, onRemove: () => setF({ problem: "" }) }] : []), ...(f.triage !== "attention" ? [{ id: "tri", label: `Обработка: ${f.triage === "all" ? "все" : "ждут проверки"}`, onRemove: () => setF({ triage: "" }) }] : []),
-          ...(f.activity !== "active" ? [{ id: "act", label: `Связь: ${f.activity === "all" ? "все" : "без связи"}`, onRemove: () => setF({ activity: "" }) }] : []), ...(f.online ? [{ id: "onl", label: `В сети: ${f.online === "yes" ? "да" : "нет"}`, onRemove: () => setF({ online: "" }) }] : []),
+          ...(f.activity !== "active" ? [{ id: "act", label: `Связь: ${f.activity === "all" ? "все" : "без связи"}`, onRemove: () => setF({ activity: "" }) }] : []), ...(f.online ? [{ id: "onl", label: `В сети: ${f.online === "yes" ? "да" : f.online === "unknown" ? "нет данных" : "нет"}`, onRemove: () => setF({ online: "" }) }] : []),
           ...(f.source_id && d ? [{ id: "src", label: `Источник: ${d.sources.find((s) => s.id === f.source_id)?.name ?? ""}`, onRemove: () => setF({ source_id: "" }) }] : []), ...(ext ? [{ id: "ext", label: "Внешние базы", onRemove: () => setExt(false) }] : [])]}
         onReset={reset} count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || !list.total, title: sel.count ? "Отчёт по отмеченным компьютерам — кнопка в панели выбора внизу" : "Отчёт по всем компьютерам списка с текущими фильтрами" } : null} />
+        report={canReport ? { onClick: () => setReport("filtered"), disabled: list.initial || !list.total, title: sel.count ? "Отчёт по отмеченным компьютерам — кнопка в панели выбора внизу" : "Отчёт по всем компьютерам списка с текущими фильтрами" } : null} />
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={8} /> : (
           <table className="table virt">
@@ -239,7 +269,7 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
       </div>
       <ListFoot list={list} />
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
-      {report && <QuickReportPanel kind="quick_zone" title={report === "sel" ? `Отчёт по выбранным компьютерам (${sel.count})` : `Отчёт: ${zone?.name ?? "зона"}`} lede="Тот же отчёт, что уходит по рассылке: сводка, список проблемных компьютеров, затем подробности" options={{ zone: true }}
+      {report && <QuickReportPanel kind="quick_zone" title={report === "sel" ? `Отчёт по выбранным компьютерам (${sel.count})` : report === "filtered" ? "Отчёт по фильтрам компьютеров" : `Отчёт: ${zone?.name ?? "зона"}`} lede="Тот же отчёт, что уходит по рассылке: сводка, список проблемных компьютеров, затем подробности" options={report === "filtered" ? { scope: false } : { zone: true }}
         activityDays={d?.activity_days ?? ctx.me.activity_days} canReport={canReport} params={reportParams} onClose={() => setReport(null)} />}
       {open && <HostDrawer ctx={ctx} zid={zid} sid={open.sid} hid={open.hid} onClose={() => setOpen(null)} onTriage={(targets) => setTriage({ targets })} refreshKey={forced} />}
       {triage && <TriageDialog targets={triage.targets} onClose={() => setTriage(null)} onDone={() => { setTriage(null); setForced((x) => x + 1); }} />}
@@ -333,11 +363,20 @@ function Decisions({ ctx }: { ctx: Ctx }) {
   const src = ctx.current?.id;
   const [status, setStatus] = useState(""); const [q, setQ] = useState("");
   const [err, setErr] = useState("");
+  const [report, setReport] = useState(false);
+  const [fields, setFields] = useKept<Record<string, string>>("triage.columns", {});
+  const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
+  const labels = { vuln: "Уязвимость", origin: "Источник обнаружения", scope: "Область", subject: "Компьютер, программа или зона",
+    basis: "Основание или комментарий", actor: "Кто", updated_from: "Изменено с", updated_to: "Изменено по", review_from: "Пересмотр с", review_to: "Пересмотр по" };
+  const labelsByValue: Record<string, string> = { ksc: "KSC", ext: "Внешние базы", host: "Компьютер", product: "Программа", zone: "Зона" };
+  const chips = Object.entries(labels).filter(([key]) => fields[key]).map(([key, label]) => ({
+    id: key, label: `${label}: ${labelsByValue[fields[key]] || fields[key]}`, onRemove: () => setField(key, ""),
+  }));
   const [hist, setHist] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [aq, setAq] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 250); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<TriageRow>(`triage:${src}`, [src, status, aq, tick], (offset, limit) => (src ? api.triage.list({ source_id: src, status, q: aq, offset, limit }) as unknown as Promise<Chunk<TriageRow>> : Promise.resolve({ items: [], total: 0 })), 50);
+  const list = useInfinite<TriageRow>(`triage:${src}`, [src, status, aq, tick, fields], (offset, limit) => (src ? api.triage.list({ ...fields, source_id: src, status, q: aq, offset, limit }) as unknown as Promise<Chunk<TriageRow>> : Promise.resolve({ items: [], total: 0 })), 50);
   const data = list.initial ? null : { items: list.items, total: list.total, counts: (list.extra?.counts ?? {}) as Record<string, number> };
   if (!src) return <NoSource ctx={ctx} />;
   const c = data?.counts ?? {};
@@ -345,8 +384,23 @@ function Decisions({ ctx }: { ctx: Ctx }) {
   return (<>
     <FilterBar search={{ value: q, onChange: setQ, placeholder: "Уязвимость, компьютер, программа, комментарий", label: "Поиск решений" }}
       primary={<Segmented label="Статус" value={status} onChange={setStatus} options={[["", "Все"], ["false_positive", `Ложные ${c.false_positive ?? 0}`], ["obsolete", `Неактуальные ${c.obsolete ?? 0}`], ["risk_accepted", `Риск принят ${c.risk_accepted ?? 0}`], ["confirmed", `Подтверждённые ${c.confirmed ?? 0}`], ["recheck", "На повторной проверке"], ["expiring", "Скоро истекают"]]} />}
-      chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(status ? [{ id: "st", label: `Статус: ${status}`, onRemove: () => setStatus("") }] : [])]} onReset={() => { setQ(""); setStatus(""); }}
-      count={data ? { n: data.total, noun: ["решение", "решения", "решений"] } : undefined} onRefresh={() => setTick((x) => x + 1)} />
+      more={<>
+        {(["vuln", "subject", "basis", "actor"] as const).map((key) => <label key={key} className="field">{labels[key]}<input value={fields[key] || ""} onChange={(e) => setField(key, e.target.value)} /></label>)}
+        <label className="field">Источник обнаружения<select value={fields.origin || ""} onChange={(e) => setField("origin", e.target.value)}>
+          <option value="">Все</option><option value="ksc">KSC</option><option value="ext">Внешние базы</option>
+        </select></label>
+        <label className="field">Область<select value={fields.scope || ""} onChange={(e) => setField("scope", e.target.value)}>
+          <option value="">Все</option><option value="host">Компьютер</option><option value="product">Программа</option><option value="zone">Зона</option>
+        </select></label>
+        {([["updated", "Изменено (UTC)"], ["review", "Пересмотр (UTC)"]] as const).map(([key, label]) => <FilterRange key={key} label={label} type="date"
+          from={fields[`${key}_from`] || ""} to={fields[`${key}_to`] || ""} onFrom={(v) => setField(`${key}_from`, v)} onTo={(v) => setField(`${key}_to`, v)} />)}
+      </>}
+      moreActive={chips.length}
+      chips={[...chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(status ? [{ id: "st", label: `Статус: ${status}`, onRemove: () => setStatus("") }] : [])]} onReset={() => { setQ(""); setStatus(""); setFields({}); }}
+      count={data ? { n: data.total, noun: ["решение", "решения", "решений"] } : undefined} onRefresh={() => setTick((x) => x + 1)}
+      report={isAnalyst(ctx.me.user.role) ? { onClick: () => setReport(true), disabled: !list.total } : null} />
+    {report && <QuickReportPanel kind="quick_triage" title="Решения по уязвимостям" params={{ q: aq, status, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) }}
+      sourceIds={[src]} activityDays={ctx.me.activity_days} options={{ scope: false }} canReport onClose={() => setReport(false)} />}
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={6} /> : !data.items.length ? <Empty icon="checkCircle" title="Решений нет">Откройте компьютер в зоне и отметьте обнаружение: ложное срабатывание, неактуальную уязвимость или принятый риск. Все решения хранятся с автором, датой и основанием.</Empty> : (
       <table className="table compact"><thead><tr><th>Уязвимость</th><th>Область</th><th>Статус</th><th>Основание</th><th>Кто и когда</th><th>Пересмотр</th><th /></tr></thead>

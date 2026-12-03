@@ -13,7 +13,7 @@ from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_admin, require_analyst, require_user
-from ..models import CatalogProduct, EolFinding, KscSource, ProductClass, VdbAffected, VdbFinding, VdbFindingProduct as FP, VdbMapping, VdbRecord, VdbRun, VdbSource, VdbVuln, utcnow
+from ..models import CatalogProduct, KscSource, ProductClass, VdbAffected, VdbFinding, VdbFindingProduct as FP, VdbMapping, VdbRecord, VdbRun, VdbSource, VdbVuln, utcnow
 from ..services.audit import write_audit
 from ..vdb import match as M
 from ..vdb import sources as S
@@ -22,7 +22,8 @@ from ..vdb import lookup as L
 from ..vdb import store
 from ..vdb.classify import CATEGORIES, CATEGORY_RU
 from ..vdb.normalize import SEV_RANK, SEV_RU, norm, pick_primary, score_key
-from ..search import clean, is_mask, local_like
+from ..vdb.plan import PlanFilters, plan_page
+from ..vdb.search import CatalogFilters, catalog_query, version_matches
 from ..services.catalog import text_conds
 from ..vdb.sync import MIN_ANALYSIS_H, analyze, upload_path
 
@@ -379,76 +380,26 @@ def _vuln_out(v: VdbVuln, f: VdbFinding | None = None) -> dict:
     return out
 
 
-def _score_filter(stmt, score_min: float | None, score_max: float | None, no_score: bool):
-    """Диапазон оценки CVSS (границы включены); уязвимости без оценки в диапазон не попадают, а отбираются отдельно (no_score)."""
-    if no_score:
-        return stmt.where(VdbVuln.score.is_(None))
-    if score_min is not None or score_max is not None:
-        stmt = stmt.where(VdbVuln.score.is_not(None))
-        if score_min is not None:
-            stmt = stmt.where(VdbVuln.score >= score_min)
-        if score_max is not None:
-            stmt = stmt.where(VdbVuln.score <= score_max)
-    return stmt
-
-
-def _text_cond(term: str):
-    """Слово или маска: идентификаторы (каждый — отдельно, по границам пробелов), название, продукты и описание. Звёздочка — любое число символов."""
-    p = local_like(term)
-    ids = VdbVuln.ids_text
-    cond = [func.lower(VdbVuln.title).like(p, escape="\\"), VdbVuln.products_text.like(p, escape="\\"), func.lower(VdbVuln.description).like(p, escape="\\")]
-    if is_mask(term):
-        cond += [ids.like(x, escape="\\") for x in (p, f"% {p}", f"{p} %", f"% {p} %")]
-    else:
-        cond.append(ids.like(p, escape="\\"))
-    return or_(*cond)
-
-
 @router.get("/vulns")
-async def vulns(q: str = Query("", max_length=200), min_severity: str = Query("", pattern=r"^(|critical|high|medium|low)$"), exploited: bool = False, has_fix: bool | None = None,
-                score_min: float | None = Query(None, ge=0, le=10), score_max: float | None = Query(None, ge=0, le=10), no_score: bool = False,
-                version: str = Query("", max_length=60), source: str = Query("", pattern=r"^(|nvd|kev|osv|bdu)$"), published_from: str = Query("", max_length=10), published_to: str = Query("", max_length=10),
-                modified_from: str = Query("", max_length=10), affects: bool = False,
-                sort: str = Query("priority", pattern=r"^(priority|published|modified|score|key)$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+async def vulns(request: Request, filters: CatalogFilters = Depends(), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                 su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    """Поиск по CVE, идентификатору БДУ/OSV, названию и производителю программы, версии и тексту описания; по умолчанию — подтверждённая эксплуатация и самые опасные сверху."""
-    sid = su.current_source_id
-    stmt = select(VdbVuln, VdbFinding).outerjoin(VdbFinding, (VdbFinding.vuln_key == VdbVuln.vuln_key) & (VdbFinding.source_id == sid))     # sid=None: соединение пусто
-    q = clean(q)
-    for term in [q] if is_mask(q) else q.split()[:6]:      # маска со звёздочкой — вся строка целиком; обычный текст — все слова
-        stmt = stmt.where(_text_cond(term))
-    if min_severity:
-        stmt = stmt.where(VdbVuln.sev_rank >= SEV_RANK[min_severity])
-    if exploited:
-        stmt = stmt.where(VdbVuln.exploited.is_(True))
-    stmt = _score_filter(stmt, score_min, score_max, no_score)
-    if has_fix is not None:
-        stmt = stmt.where(VdbVuln.has_fix.is_(True) if has_fix else or_(VdbVuln.has_fix.is_(False), VdbVuln.has_fix.is_(None)))
-    if source:
-        stmt = stmt.where(VdbVuln.sources.like(f"%{source}%"))
-    for col, val, op in ((VdbVuln.published, published_from, ">="), (VdbVuln.published, published_to, "<="), (VdbVuln.modified, modified_from, ">=")):
-        if val:
-            try:
-                d = datetime.fromisoformat(val).replace(tzinfo=timezone.utc)
-            except ValueError:
-                raise HTTPException(status_code=422, detail="Дата должна быть в формате ГГГГ-ММ-ДД") from None
-            stmt = stmt.where(col >= d if op == ">=" else col < d.replace(hour=23, minute=59, second=59))
-    if affects:
-        if not sid:
-            raise HTTPException(status_code=409, detail="Источник KSC не выбран")
-        stmt = stmt.where(VdbFinding.vuln_key.is_not(None))
-    # С текстовым запросом сортировка не должна идти по индексу: планировщик переоценивает число совпадений редкого слова или маски и проходит индекс порядка
-    # по всем записям (на 250 тыс. — секунды), вместо триграммного отбора и сортировки найденного. coalesce(c, c) не меняет значение, но отключает этот путь.
-    w = (lambda c: func.coalesce(c, c)) if q else (lambda c: c)
-    d = (lambda c: w(c).desc()) if desc else (lambda c: w(c).asc())
-    order = {"priority": [w(VdbVuln.exploited).desc(), w(VdbVuln.sev_rank).desc(), w(VdbVuln.published).desc()], "published": [d(VdbVuln.published)], "modified": [d(VdbVuln.modified)],
-             "score": [d(VdbVuln.score).nulls_last()], "key": [d(VdbVuln.vuln_key)]}[sort]
-    if version.strip():
-        return await _by_version(db, stmt.order_by(*order, VdbVuln.vuln_key), q, version.strip(), offset, limit)
+    """Поиск во внешних базах уязвимостей с отбором до пагинации."""
+    header = request.headers.get("x-source-id")
+    src = await current_source(request, su, db) if su.current_source_id or header not in (None, "", "all") else None
+    sid = src.id if src else None
+    if not sid and (filters.affects or filters.finding or filters.installs_min is not None or filters.installs_max is not None):
+        raise HTTPException(status_code=409, detail="Источник KSC не выбран")
+    try:
+        stmt = catalog_query(sid, filters)
+        if version := filters.version.strip():
+            hits, best, approximate = await version_matches(db, stmt, filters.q, version)
+            rows = [{**_vuln_out(v, finding), "version_match": best[v.vuln_key]} for v, finding in hits[offset:offset + limit]]
+            return {"items": rows, "total": len(hits), "offset": offset, "limit": limit, "approximate": approximate, "version": version}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     total = int((await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one())
-    rows = (await db.execute(stmt.order_by(*order, VdbVuln.vuln_key).offset(offset).limit(limit))).all()
-    items = [_vuln_out(v, f if isinstance(f, VdbFinding) else None) for v, f in rows]
-    return {"items": items, "total": total, "offset": offset, "limit": limit}
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
+    return {"items": [_vuln_out(v, f) for v, f in rows], "total": total, "offset": offset, "limit": limit}
 
 
 def _score_out(s: dict, ext: dict[str, str]) -> dict:
@@ -459,34 +410,6 @@ def _score_out(s: dict, ext: dict[str, str]) -> dict:
     eid = ext.get(src, "")
     url = {"nvd": f"https://nvd.nist.gov/vuln/detail/{eid}", "bdu": f"https://bdu.fstec.ru/vul/{eid.split(':', 1)[-1]}", "osv": f"https://osv.dev/vulnerability/{eid}"}.get(src, "") if eid else ""
     return {**s, "severity_ru": SEV_RU.get(s["severity"], ""), "source_title": S.INFO[src]["title"] if src in S.INFO else src, "origin_label": origin, "url": url}
-
-
-VERSION_CANDIDATES = 2000
-
-
-async def _by_version(db: AsyncSession, stmt, q: str, version: str, offset: int, limit: int) -> dict:
-    """Какие уязвимости программы затрагивают указанную версию: кандидаты по названию (самые приоритетные, до 2000) → диапазоны версий источников (те же правила, что при сопоставлении
-    с KSC). «yes» — версия в затронутом диапазоне; «unknown» — границы источника нельзя сравнить (потенциальное совпадение, требуется уточнение)."""
-    if not any(c.isdigit() for c in version):
-        raise HTTPException(status_code=422, detail="Версия должна содержать цифры, например 1.18.0")
-    words = [w for w in (norm(x) for x in clean(q).replace("*", " ").split()) if w][:4]
-    if not words:
-        raise HTTPException(status_code=422, detail="Версию можно проверить только вместе с названием программы: введите его в поле поиска")
-    cands = (await db.execute(stmt.limit(VERSION_CANDIDATES))).all()
-    affs = await M.affected_for(db, [v.vuln_key for v, _ in cands])
-    best: dict[str, str] = {}
-    rank = {"yes": 2, "unknown": 1}
-    for a in affs:
-        hay = " ".join((a.vendor_key, a.product_key, norm(a.pkg_name)))
-        if not all(w in hay for w in words):
-            continue
-        res, _why = M.verdict(version, "dpkg" if a.ecosystem.startswith(("Debian", "Ubuntu")) else "numeric", a)
-        if rank.get(res, 0) > rank.get(best.get(a.vuln_key, ""), 0):
-            best[a.vuln_key] = res
-    hits = [(v, f) for v, f in cands if v.vuln_key in best]
-    hits.sort(key=lambda x: -rank[best[x[0].vuln_key]])
-    items = [{**_vuln_out(v, f if isinstance(f, VdbFinding) else None), "version_match": best[v.vuln_key]} for v, f in hits[offset:offset + limit]]
-    return {"items": items, "total": len(hits), "offset": offset, "limit": limit, "approximate": len(cands) >= VERSION_CANDIDATES, "version": version}
 
 
 def _infra(ms: list) -> dict:
@@ -599,52 +522,22 @@ async def vuln_card(key: str, su: SessionUser = Depends(require_user), db: Async
 # ------------------------------------------------------------------------------------------------ находки для специалиста ИБ
 CAT_RE = "^(|os|system|application|unclassified)$"
 STATUS_RE = "^(|confirmed|potential|clarify|insufficient)$"
-PROBLEM_EOL = ("eol", "extended", "upcoming")
-
-
-def _fp_vulns(source_id, *, category: str = "", product_key: str = "", eol: bool = False):
-    """Ключи уязвимостей, у которых есть продукт нужной категории / нужный продукт / продукт с закончившейся поддержкой (по таблице «находка × продукт»)."""
-    sub = select(FP.vuln_key).where(FP.source_id == source_id)
-    if category:
-        sub = sub.where(FP.category == category)
-    if product_key:
-        sub = sub.where(FP.product_key == product_key)
-    if eol:
-        sub = sub.join(EolFinding, (EolFinding.source_id == FP.source_id) & (EolFinding.kind == "app") & (EolFinding.subject == FP.product_key) & (EolFinding.status.in_(PROBLEM_EOL)))
-    return sub
-
-
-def _finding_filters(stmt, source_id, *, new_only: bool, min_severity: str, exploited: bool, status: str, category: str, product_key: str, eol: bool):
-    if new_only:
-        stmt = stmt.where(VdbFinding.seen_at.is_(None))
-    if min_severity:
-        stmt = stmt.where(VdbVuln.sev_rank >= SEV_RANK[min_severity])
-    if exploited:
-        stmt = stmt.where(VdbVuln.exploited.is_(True))
-    if status:
-        stmt = stmt.where(VdbFinding.status == status)
-    if category or product_key or eol:
-        stmt = stmt.where(VdbFinding.vuln_key.in_(_fp_vulns(source_id, category=category, product_key=product_key, eol=eol)))
-    return stmt
 
 
 @router.get("/findings")
-async def findings(new_only: bool = False, min_severity: str = Query("", pattern=r"^(|critical|high|medium|low)$"), exploited: bool = False,
-                   status: str = Query("", pattern=STATUS_RE), category: str = Query("", pattern=CAT_RE), product_key: str = Query("", max_length=160), eol: bool = False,
-                   score_min: float | None = Query(None, ge=0, le=10), score_max: float | None = Query(None, ge=0, le=10), no_score: bool = False,
-                   sort: str = Query("priority", pattern=r"^(priority|score)$"), desc: bool = True,
+async def findings(filters: CatalogFilters = Depends(), status: str = Query("", pattern=STATUS_RE),
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
                    db: AsyncSession = Depends(get_db)):
-    """Уязвимости из внешних баз, потенциально затрагивающие установленное ПО выбранного источника KSC (оценка по каталогу): новые и ранее просмотренные.
-    Одна строка — одна уникальная уязвимость; фильтры по категории продукта, достоверности сопоставления, продукту и EOL отбирают уязвимости, у которых есть подходящий продукт."""
-    stmt = select(VdbFinding, VdbVuln).join(VdbVuln, VdbVuln.vuln_key == VdbFinding.vuln_key).where(VdbFinding.source_id == src.id)
-    stmt = _finding_filters(stmt, src.id, new_only=new_only, min_severity=min_severity, exploited=exploited, status=status, category=category, product_key=product_key, eol=eol)
-    stmt = _score_filter(stmt, score_min, score_max, no_score)
+    """Совпадения из подготовленного каталога выбранного источника."""
+    selected = filters.model_copy(update={"affects": True, "finding": status or filters.finding, "findings_order": True})
+    try:
+        stmt = catalog_query(src.id, selected)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     total = int((await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one())
-    order = [(VdbVuln.score.desc() if desc else VdbVuln.score.asc()).nulls_last()] if sort == "score" else [VdbVuln.exploited.desc(), VdbVuln.sev_rank.desc()]
-    rows = (await db.execute(stmt.order_by(*order, VdbFinding.first_seen_at.desc(), VdbFinding.vuln_key).offset(offset).limit(limit))).all()
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
     counts = await finding_counts(db, src.id)
-    return {"items": [_vuln_out(v, f) for f, v in rows], "total": total, "offset": offset, "limit": limit, "summary": counts}
+    return {"items": [_vuln_out(v, f) for v, f in rows], "total": total, "offset": offset, "limit": limit, "summary": counts}
 
 
 async def finding_counts(db: AsyncSession, source_id: uuid.UUID) -> dict:
@@ -668,73 +561,13 @@ async def findings_summary(su: SessionUser = Depends(require_user), src: KscSour
     return await finding_counts(db, src.id)
 
 
-SEV_PLAN = {4: "Критическая", 3: "Высокая", 2: "Средняя", 1: "Низкая", 0: "Нет данных"}
-EOL_RANK = {"eol": 3, "extended": 2, "upcoming": 1}
-
-
 @router.get("/plan")
-async def plan(new_only: bool = False, min_severity: str = Query("", pattern=r"^(|critical|high|medium|low)$"), exploited: bool = False, status: str = Query("", pattern=STATUS_RE),
-               category: str = Query("", pattern=CAT_RE), eol: bool = False, q: str = Query("", max_length=200), sort: str = Query("risk", pattern=r"^(risk|vulns|kev|name)$"), desc: bool = True,
-               offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
-    """План устранения: что обновить в первую очередь. Одна строка — один продукт каталога: сколько уникальных уязвимостей (из них в CISA KEV и критических), какие версии затронуты и на скольких компьютерах
-    они установлены (по каталогу, до проверки; компьютер с несколькими версиями считается по каждой), есть ли у продукта закончившаяся поддержка (EOL)."""
-    cond = [FP.source_id == src.id]
-    if category:
-        cond.append(FP.category == category)
-    if min_severity:
-        cond.append(FP.sev_rank >= SEV_RANK[min_severity])
-    if exploited:
-        cond.append(FP.exploited.is_(True))
-    if status:
-        cond.append(FP.status == status)
-    if new_only:
-        cond.append(FP.vuln_key.in_(select(VdbFinding.vuln_key).where(VdbFinding.source_id == src.id, VdbFinding.seen_at.is_(None))))
-    if eol:
-        cond.append(FP.product_key.in_(select(EolFinding.subject).where(EolFinding.source_id == src.id, EolFinding.kind == "app", EolFinding.status.in_(PROBLEM_EOL))))
-    needle = any_of_text(q, FP.name, FP.product_key)
-    if needle is not None:
-        cond.append(needle)
-    kev = func.coalesce(func.sum(case((FP.exploited.is_(True), 1), else_=0)), 0)
-    crit = func.coalesce(func.sum(case((FP.sev_rank >= 4, 1), else_=0)), 0)
-    top = func.max(FP.sev_rank)
-    agg = (select(FP.product_key, func.max(FP.name).label("name"), func.max(FP.category).label("category"), func.count().label("vulns"), kev.label("kev"), crit.label("critical"), top.label("max_sev"))
-           .where(*cond).group_by(FP.product_key))
-    total = int((await db.execute(select(func.count()).select_from(agg.subquery()))).scalar_one())
-    sub = agg.subquery()
-    d = (lambda c: c.desc()) if desc else (lambda c: c.asc())
-    order = {"risk": [d(sub.c.max_sev), d(sub.c.kev), d(sub.c.vulns)], "vulns": [d(sub.c.vulns)], "kev": [d(sub.c.kev), d(sub.c.vulns)], "name": [func.lower(sub.c.name).desc() if desc else func.lower(sub.c.name).asc()]}[sort]
-    rows = (await db.execute(select(sub).order_by(*order, sub.c.name).offset(offset).limit(limit))).all()
-    keys = [r.product_key for r in rows]
-    vers: dict[str, set[str]] = {k: set() for k in keys}
-    if keys:
-        for k, vs in (await db.execute(select(FP.product_key, FP.versions).where(*cond, FP.product_key.in_(keys)))).all():
-            vers[k].update(vs or [])
-    cat = {r.key: r for r in (await db.execute(select(CatalogProduct.key, CatalogProduct.versions, CatalogProduct.latest_version, CatalogProduct.publisher).where(CatalogProduct.source_id == src.id, CatalogProduct.key.in_(keys)))).all()} if keys else {}
-    eols: dict[str, dict] = {}
-    if keys:
-        for f in (await db.execute(select(EolFinding).where(EolFinding.source_id == src.id, EolFinding.kind == "app", EolFinding.subject.in_(keys), EolFinding.status.in_(PROBLEM_EOL)))).scalars():
-            cur = eols.get(f.subject)
-            if cur is None or EOL_RANK[f.status] > EOL_RANK[cur["status"]]:
-                eols[f.subject] = {"status": f.status, "status_ru": {"eol": "EOL", "extended": "Расширенная поддержка", "upcoming": "Скоро EOL"}[f.status], "eol_from": f.eol_from.isoformat() if f.eol_from else None,
-                                   "release": f.eol_release}
-    manual = {r for (r,) in (await db.execute(select(ProductClass.catalog_key).where(ProductClass.catalog_key.in_(keys)))).all()} if keys else set()
-    items = []
-    for r in rows:
-        c = cat.get(r.product_key)
-        by_ver = {str(v.get("version") or ""): int(v.get("hosts_active") or 0) for v in (c.versions if c else []) or []}
-        vlist = sorted(vers[r.product_key], key=lambda v: -by_ver.get(v, 0))
-        items.append({"product_key": r.product_key, "name": r.name, "publisher": c.publisher if c else "", "category": r.category, "category_ru": CATEGORY_RU.get(r.category, r.category), "manual": r.product_key in manual,
-                      "vulns": int(r.vulns), "kev": int(r.kev), "critical": int(r.critical), "severity_ru": SEV_PLAN.get(int(r.max_sev or 0), ""), "max_sev": int(r.max_sev or 0),
-                      "versions": [{"version": v, "hosts": by_ver.get(v, 0)} for v in vlist[:12]], "versions_total": len(vlist), "hosts": sum(by_ver.get(v, 0) for v in vlist),
-                      "latest": c.latest_version if c else "", "eol": eols.get(r.product_key)})
-    vulns_u = int((await db.execute(select(func.count(func.distinct(FP.vuln_key))).where(*cond))).scalar_one())
-    return {"items": items, "total": total, "offset": offset, "limit": limit, "summary": {"products": total, "vulns": vulns_u, "plan_ready": (await finding_counts(db, src.id))["plan_ready"]}}
-
-
-def any_of_text(text_: str, *cols):
-    from ..search import any_of  # noqa: PLC0415
-
-    return any_of(text_, *cols)
+async def plan(filters: PlanFilters = Depends(), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+               su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
+    """Одна строка — один продукт каталога с уязвимостями и затронутыми версиями."""
+    d = await plan_page(db, src.id, filters, offset=offset, limit=limit)
+    return {"items": d["items"], "total": d["total"], "offset": offset, "limit": limit,
+            "summary": {"products": d["total"], "vulns": d["vulns"], "plan_ready": (await finding_counts(db, src.id))["plan_ready"]}}
 
 
 class ClassIn(BaseModel):
@@ -818,10 +651,15 @@ async def catalog_counts(request: Request, keys: str = Query("", max_length=1200
 async def product_vulns(key: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
                         db: AsyncSession = Depends(get_db)):
     """Известные уязвимости продукта каталога (по внешним базам) для установленных версий выбранного источника KSC."""
-    rows = (await db.execute(select(VdbFinding, VdbVuln).join(VdbVuln, VdbVuln.vuln_key == VdbFinding.vuln_key).where(VdbFinding.source_id == src.id)
-                             .order_by(VdbVuln.exploited.desc(), VdbVuln.sev_rank.desc()))).all()
-    sel = [(f, v) for f, v in rows if any(p["key"] == key for p in f.products)]
-    return {"items": [{**_vuln_out(v, f), "versions": next((p["versions"] for p in f.products if p["key"] == key), [])} for f, v in sel[offset:offset + limit]], "total": len(sel)}
+    product = select(FP).where(FP.source_id == src.id, FP.product_key == key)
+    total = int((await db.scalar(select(func.count()).select_from(product.subquery()))) or 0)
+    stmt = (select(VdbVuln, VdbFinding, FP.versions).select_from(FP)
+            .join(VdbVuln, VdbVuln.vuln_key == FP.vuln_key)
+            .join(VdbFinding, (VdbFinding.vuln_key == FP.vuln_key) & (VdbFinding.source_id == FP.source_id))
+            .where(FP.source_id == src.id, FP.product_key == key)
+            .order_by(VdbVuln.exploited.desc(), VdbVuln.sev_rank.desc(), VdbVuln.vuln_key))
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
+    return {"items": [{**_vuln_out(v, f), "versions": versions} for v, f, versions in rows], "total": total}
 
 
 async def host_ext_items(db: AsyncSession, client, source_id: uuid.UUID, host_id: int, soft: list[dict] | None = None) -> tuple[list[dict], dict]:

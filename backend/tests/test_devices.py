@@ -307,6 +307,15 @@ async def test_devices_report_follows_page_filters_with_full_user_lists(client, 
     assert ws1["users_now"] == "petrova" and ws1["users_before"].count(";") == 11                      # входившие ранее — все 12, а не «три и +9»
     assert (await preview({"include_inactive": True}))["total"] == 3 and (await preview({"zone": "z2"}))["total"] == 1
     assert [r["name"] for r in (await preview({"user": "user03"}))["items"]] == ["ws-001"] and (await preview({"q": "192.0.2.102/32"}))["total"] == 1
+    async with sm() as db:
+        device = await db.get(ZcHost, (a.id, 6, 1))
+        device.data = {**device.data, "group": "Example office"}
+        await db.commit()
+    columns = {"ip": "192.0.2.100/30", "group": "office", "week_min": 1, "week_max": 1, "critical_max": 0}
+    listing = await client.get("/api/v1/devices", params={**columns, "limit": 1}, headers=h)
+    assert listing.status_code == 200 and listing.json()["total"] == 1, listing.text
+    assert [r["host_id"] for r in listing.json()["items"]] == [r["host_id"] for r in (await preview({**{k: v for k, v in columns.items() if k != "group"}, "ksc_group": columns["group"]}))["items"]] == [6]
+    assert (await client.get("/api/v1/devices", params={"connected_from": "2026-02-31"}, headers=h)).status_code == 422
     short = await preview({"detail": "summary"})
     assert [t["id"] for t in short["doc"]["tables"]] == ["by_os", "summary"] and short["doc"]["tables"][0]["n"] == 2
     cols = await preview({"columns": ["name", "users_now"]})
@@ -369,5 +378,40 @@ async def test_all_hosts_pages_devices_and_reports_use_distinct_sources(client, 
     assert report.status_code == 200 and report.json()["total"] == 3, report.text
     report = await client.post("/api/v1/quick/preview", json={**request, "params": {"prepared": True, "host_refs": [{"source_id": str(b.id), "host_id": 1}]}}, headers=h)
     assert report.status_code == 200 and report.json()["total"] == 1 and report.json()["items"][0]["source"] == b.name, report.text
+    cols = {"ip": "192.0.2.12", "online_state": "unknown", "connected_to": datetime.now(timezone.utc).date().isoformat()}
+    selected = await client.get("/api/v1/hosts", params={**cols, "limit": 1}, headers=h)
+    assert selected.status_code == 200 and selected.json()["total"] == 1, selected.text
+    filtered = await client.post("/api/v1/quick/preview", json={**request, "params": {"prepared": True, **cols}}, headers=h)
+    assert filtered.status_code == 200 and filtered.json()["total"] == 1, filtered.text
+    assert selected.json()["items"][0]["source"] == filtered.json()["items"][0]["source"] == b.name
     job = await client.post("/api/v1/reports", json=request, headers=h)
     assert job.status_code == 201 and set(job.json()["source_ids"]) == {str(a.id), str(b.id), str(c.id), str(stale.id), str(empty.id)}, job.text
+
+
+
+async def test_ksc_users_filter_aggregates_and_bi_before_pagination(client, app):
+    from app.models import BiPerson, BiSource
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    source = await _src(app)
+    await _zone_data(app, source, [(1, "desk-1", 1, "Windows 11", True, "z1"), (2, "desk-2", 2, "Windows 11", True, "z1")])
+    sm = app.state.session_maker
+    rows = [vrow(1, 1, "sample_user", True, sid="x1"), vrow(2, 2, "sample_user", True, sid="x1"), vrow(3, 1, "samplexuser", True, sid="x2", user_id=2)]
+    await U.poll_source(sm, FakeUsers(rows), source, MASKS)
+    async with sm() as db:
+        bi = BiSource(name="Example directory")
+        db.add(bi)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        for key, email, name in (("x", "samplexuser@example.local", "Another person"), ("y", "sample_user@example.local", "Example Person")):
+            db.add(BiPerson(source_id=bi.id, pkey=key, full_name=name, email=email, first_seen_at=now, last_seen_at=now))
+        await db.commit()
+    headers = {"X-Source-Id": str(source.id)}
+    params = {"host_q": "desk-2", "hosts_min": 2, "person_q": "example person", "in_session": True}
+    listing = await client.get("/api/v1/bi/ksc-users", params={**params, "limit": 1}, headers=headers)
+    assert listing.status_code == 200 and listing.json()["total"] == 1, listing.text
+    result = listing.json()["items"][0]
+    assert result["login"] == "sample_user" and result["hosts"] == 2 and result["bi_person"]["name"] == "Example Person"
+    preview = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {"view": "users", **params}})
+    assert preview.status_code == 200 and preview.json()["total"] == 1, preview.text
+    assert preview.json()["items"][0]["login"] == result["login"]

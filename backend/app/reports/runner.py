@@ -241,7 +241,7 @@ class Runner:
             src = KscSource(id=uuid.uuid4(), name=quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
             client = None
         else:
-            client = None if job.kind == "quick_detections" or prepared_hosts or prepared_patch else self.sources.client(src)
+            client = None if job.kind in ("quick_detections", "quick_catalog", "quick_triage") or prepared_hosts or prepared_patch else self.sources.client(src)
         flag = {"cancel": False}
         loop = asyncio.get_running_loop()
 
@@ -261,7 +261,7 @@ class Runner:
             from ..services.ldap_store import LdapStore  # noqa: PLC0415
 
             ctx.ad = AdService(LdapStore(self._svc), self._svc)
-        if prepared_hosts or job.kind in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions"):
+        if prepared_hosts or job.kind in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions", "quick_catalog"):
             ctx.source_ids = [uuid.UUID(str(x)) for x in (job.source_ids or [str(job.source_id)])]
         if job.kind == "quick_vulns" and (len(job.source_ids or []) > 1 or (job.params or {}).get("source_refs")):
             from ..zones.reporter import ZoneData
@@ -305,6 +305,7 @@ class Runner:
             d = job_dir(self._cfg, job.id)
             d.mkdir(parents=True, exist_ok=True)
             if job.kind == "quick_detections":
+                from ..api.schemas import DetectionColumns
                 from .detection_export import document, write_detection_report
 
                 p = job.params
@@ -312,7 +313,8 @@ class Runner:
                     data = await write_detection_report(db, path=d / "report.xlsx", csv_path=d / "report.csv",
                                 source_ids=[uuid.UUID(k) for k in job.source_ids], start=p["start"], end=p["end"],
                                 category=p["category"], group=p["ksc_group"], snapshot=p["snapshot"],
-                                host_id=p.get("host_id"), top_only=p.get("top_only", False), cancelled=ctx.cancelled)
+                                host_id=p.get("host_id"), top_only=p.get("top_only", False), cancelled=ctx.cancelled,
+                                columns=DetectionColumns.model_validate(p).model_dump())
                 doc = document(data, p["start"], p["end"])
                 doc.update(kind=job.kind, generated_at=ctx.now.isoformat(), source=job.source_name, org=org)
             else:

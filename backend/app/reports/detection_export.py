@@ -40,19 +40,22 @@ def _comment(row):
 
 
 async def detection_summary(db, source_ids, start, end, *, group="", category="", snapshot=None, personal_groups=(),
-                            host_id=None, top_only=False, detail_limit=20, include_comments=True):
+                            host_id=None, top_only=False, detail_limit=20, include_comments=True, columns=None):
     start, end = _at(start), _at(end)
-    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **(columns or {}))
     data = await read.summary(db, source_ids, start, end, **filters)
     filters["snapshot"] = data["snapshot"]
     if include_comments:
         hosts = [(r["source_id"], r["host_id"]) for r in data["top"]]
         evidence = await read.evidence(db, source_ids, start, end, hosts=hosts, personal_groups=personal_groups,
-                                       category=category, group=group, snapshot=data["snapshot"]) if hosts else []
+                                       category=category, group=group, snapshot=data["snapshot"], **(columns or {})) if hosts else []
         by = {(str(r["source_id"]), r["host_id"]): r for r in evidence}
         data["top"] = [dict(r, comment=_comment(by.get((str(r["source_id"]), r["host_id"]), {}))) for r in data["top"]]
     data["selection"] = [(label, val) for label, val in (("Группа KSC", group), ("Вид срабатывания",
                         next((c["label"] for c in data["categories"] if c["key"] == category), category))) if val]
+    labels = {"device_q": "Устройство рейтинга", "count_min": "Срабатываний от", "count_max": "Срабатываний до",
+              "row_device": "Устройство события", "detection_q": "Обнаружение", "action_q": "Действие", "event_from": "Событие с (МСК)", "event_to": "Событие по (МСК)"}
+    data["selection"] += [(label, str(filters[key])) for key, label in labels.items() if filters.get(key) not in ("", None)]
     if host_id is not None or top_only:
         device = data["top"][0]["device"] if data["top"] else ""
         data["scope"] = "События топ-10 ПК" if top_only else f"Срабатывания ПК · {device or f'ID {host_id}'}"
@@ -120,11 +123,12 @@ async def _spool(path, rows, cancelled):
 
 
 async def write_detection_report(db, *, path: Path, source_ids, start, end, group="", category="", snapshot=None,
-                                 personal_groups=(), host_id=None, top_only=False, csv_path=None, cancelled=lambda: False):
+                                 personal_groups=(), host_id=None, top_only=False, csv_path=None, cancelled=lambda: False, columns=None):
     start, end = _at(start), _at(end)
     args = (db, source_ids, start, end)
-    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
-    data = await detection_summary(*args, **filters, personal_groups=personal_groups, detail_limit=100)
+    filters = dict(category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **(columns or {}))
+    data = await detection_summary(*args, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only,
+                                   columns=columns, personal_groups=personal_groups, detail_limit=100)
     filters["snapshot"] = data["snapshot"]
     # Длительная упаковка XML работает в отдельном потоке. В памяти только порция исходных строк и индекс устройств.
     with TemporaryDirectory(dir=path.parent) as tmp:

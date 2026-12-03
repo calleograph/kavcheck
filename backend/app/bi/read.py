@@ -16,10 +16,12 @@ import re
 from sqlalchemy import String, and_, case, cast, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..ksc.hosts import connected_bounds
 from ..ksc.protection import PROBLEMS
 from ..models import BiDevice, BiImport, BiMatch, BiOwner, BiPerson, BiRecord, BiSource, DeviceUser, InvAsset, InvPerson, KscSource, ZcHost, ZcSource
 from ..devices.read import zone_names
 from ..search import any_of, column_like, local_like
+from .filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from .match import ACT_RU, LEVEL_RU, LINKED
 
 STATE_RU = {"current": "Текущий владелец по BI", "past": "Прежний владелец", "unknown": "Историческая связь, текущий статус неизвестен"}
@@ -217,7 +219,14 @@ def _owns(st: str, p: str | None = None):
     return exists(select(1).select_from(BiOwner).join(BiDevice, BiDevice.id == BiOwner.device_id).where(*c))
 
 
-async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None = None, dept: str = "", st: str = "", offset: int = 0, limit: int = 50, pd: bool) -> dict:
+def _time_range(column, start, end):
+    if start is not None:
+        yield column >= start
+    if end is not None:
+        yield column < end
+
+
+async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None = None, dept: str = "", st: str = "", offset: int = 0, limit: int = 50, pd: bool, cols: BiPeopleColumns | None = None) -> dict:
     """Сотрудники BI: поиск по ФИО, почте, подразделению, текущим и прежним именам устройств; отбор «текущие» / «прежние» владельцы (вместе с поиском по устройству — владельцы этого устройства)."""
     w = []
     if source_id:
@@ -229,11 +238,20 @@ async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None =
         w.append(_owns(st))
     if (c := column_like(BiPerson.department, dept)) is not None:
         w.append(c)
+    if cols is not None:
+        if (match := any_of(cols.person_name, BiPerson.full_name, BiPerson.email)) is not None:
+            w.append(match)
+        for st_name, val in (("current", cols.current_device), ("past", cols.previous_device)):
+            if (mask := local_like(val)) is not None:
+                w.append(_owns(st_name, mask))
+        w.extend(_time_range(BiPerson.last_seen_at, cols.seen_from, cols.seen_to))
     total = int((await db.execute(select(func.count()).select_from(BiPerson).where(*w))).scalar_one())
     ps = (await db.execute(select(BiPerson).where(*w).order_by(func.lower(BiPerson.full_name), BiPerson.id).offset(offset).limit(limit))).scalars().all()
     devs: dict[int, dict] = defaultdict(lambda: {"current": [], "past": [], "unknown": []})
-    if ps:
-        q2 = select(BiOwner.person_id, BiDevice.name, BiOwner.present, BiDevice.present).join(BiDevice, BiDevice.id == BiOwner.device_id).where(BiOwner.person_id.in_([p.id for p in ps])).order_by(BiOwner.last_seen_at.desc())
+    for i in range(0, len(ps), 1000):
+        q2 = (select(BiOwner.person_id, BiDevice.name, BiOwner.present, BiDevice.present)
+              .join(BiDevice, BiDevice.id == BiOwner.device_id)
+              .where(BiOwner.person_id.in_([p.id for p in ps[i:i + 1000]])).order_by(BiOwner.last_seen_at.desc()))
         for pid, name, op, dp in (await db.execute(q2)).all():
             devs[pid][state(op, dp)].append(name)
     bi, _ = await _src_names(db)
@@ -265,7 +283,7 @@ async def person_card(db: AsyncSession, pid: int, *, pd: bool, can_source=lambda
 DEVICE_FILTERS = ("", "unknown_owner", "multi", "no_ksc", "candidates", "issues", "linked")
 
 
-def _device_where(q: str, source_id, flt: str, os_family: str, personal: str):
+def _device_where(q: str, source_id, flt: str, os_family: str, personal: str, cols: BiDeviceColumns | None = None):
     w = []
     if source_id:
         w.append(BiDevice.source_id == source_id)
@@ -292,19 +310,35 @@ def _device_where(q: str, source_id, flt: str, os_family: str, personal: str):
     elif flt == "issues":                        # «Расхождения BI и KSC»: противоречия сопоставленных пар, неоднозначные и противоречивые совпадения, несколько владельцев
         iss = exists(select(1).where(BiMatch.device_id == BiDevice.id, or_(BiMatch.level.in_(("ambiguous", "conflict")), and_(BiMatch.level.in_(LINKED), cast(BiMatch.issues, String) != "[]"))))
         w.append(or_(iss, and_(BiDevice.present.is_(True), BiDevice.owners_now > 1)))
+    if cols is not None:
+        for column, value in ((BiDevice.search, cols.device_name), (BiDevice.os, cols.os_name)):
+            if (cond := column_like(column, value)) is not None:
+                w.append(cond)
+        for current, value in ((True, cols.owner_name), (False, cols.previous_owner)):
+            if (person := any_of(value, BiPerson.full_name, BiPerson.email, BiPerson.department)) is not None:
+                active = and_(BiOwner.present.is_(True), BiDevice.present.is_(True))
+                w.append(exists(select(1).select_from(BiOwner).join(BiPerson, BiOwner.person_id == BiPerson.id)
+                                .where(BiOwner.device_id == BiDevice.id, active if current else ~active, person)))
+        if (host := any_of(cols.ksc_query, BiMatch.host_name, KscSource.name)) is not None:
+            w.append(exists(select(1).select_from(BiMatch).join(KscSource, KscSource.id == BiMatch.ksc_source_id)
+                            .where(BiMatch.device_id == BiDevice.id, BiMatch.level != "history", host)))
+        if cols.ksc_state:
+            pending = exists(select(1).where(BiMatch.device_id == BiDevice.id, BiMatch.level.in_(PENDING)))
+            observed = exists(select(1).where(BiMatch.device_id == BiDevice.id, ~BiMatch.level.in_(("rejected", "history"))))
+            w.append({"linked": linked, "candidates": and_(~linked, pending), "inactive": and_(~linked, ~pending, observed), "none": ~observed}[cols.ksc_state])
     return w
 
 
 async def devices(db: AsyncSession, *, q: str = "", source_id=None, flt: str = "", os_family: str = "", personal: str = "", offset: int = 0, limit: int = 50, pd: bool,
-                  can_source=lambda _s: True) -> dict:
+                  can_source=lambda _s: True, cols: BiDeviceColumns | None = None) -> dict:
     """Устройства BI с текущим (или последним известным) владельцем и состоянием сопоставления с KSC."""
-    w = _device_where(q, source_id, flt, os_family, personal)
+    w = _device_where(q, source_id, flt, os_family, personal, cols)
     total = int((await db.execute(select(func.count()).select_from(BiDevice).where(*w))).scalar_one())
     ds = (await db.execute(select(BiDevice).where(*w).order_by(BiDevice.short, BiDevice.id).offset(offset).limit(limit))).scalars().all()
     return {"total": total, "items": await device_rows(db, ds, pd=pd, can_source=can_source)}
 
 
-async def device_rows(db: AsyncSession, ds: list[BiDevice], *, pd: bool, can_source=lambda _s: True) -> list[dict]:
+async def device_rows(db: AsyncSession, ds: list[BiDevice], *, pd: bool, can_source=lambda _s: True, full=False) -> list[dict]:
     ids = [x.id for x in ds]
     own: dict[int, list] = defaultdict(list)
     mt: dict[int, list] = defaultdict(list)
@@ -328,7 +362,7 @@ async def device_rows(db: AsyncSession, ds: list[BiDevice], *, pd: bool, can_sou
             issues.insert(0, f"несколько владельцев в последней выгрузке ({len(cur)})")
         out.append({"id": x.id, "source_id": str(x.source_id), "source": bi[x.source_id].name if x.source_id in bi else "", "name": x.name, "os": x.os, "os_family": x.os_family, "personal": x.personal,
                     "generic": x.generic, "present": x.present, "last_seen_at": x.last_seen_at, "av": x.av,
-                    "owners": [person_out(p, pd) | {"confidence": o.confidence} for o, p in cur], "previous": [person_out(p, pd) | {"state": s, "last_seen_at": o.last_seen_at} for s, o, p in prev[:5]],
+                    "owners": [person_out(p, pd) | {"confidence": o.confidence} for o, p in cur], "previous": [person_out(p, pd) | {"state": s, "last_seen_at": o.last_seen_at} for s, o, p in (prev if full else prev[:5])],
                     "previous_n": len(prev), "ksc": [{"ksc_source_id": str(m.ksc_source_id), "ksc_source": ksc.get(m.ksc_source_id, ""), "host_id": m.host_id, "host_name": m.host_name, "level": m.level,
                                                       "level_ru": LEVEL_RU[m.level], "last_connected": m.host_last_connected, "activity": m.activity} for m in shown(ms)],
                     "ksc_state": ksc_state(m.level for m in ms), "issues": issues})
@@ -366,7 +400,7 @@ def match_where(flt: str, source_id=None) -> list:
     return w
 
 
-async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_id=None, offset: int = 0, limit: int = 50, can_source=lambda _s: True) -> dict:
+async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_id=None, offset: int = 0, limit: int = 50, can_source=lambda _s: True, cols: BiMatchColumns | None = None, detail=True) -> dict:
     """Сопоставления для решения администратора и проверки. Порядок стабилен (имя устройства, id): порции бесконечной прокрутки без пропусков и повторов."""
     from .match import NAME_RU  # noqa: PLC0415
 
@@ -376,12 +410,36 @@ async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_i
     w.append(BiMatch.ksc_source_id.in_(allowed))                       # фильтр прав — в запросе: число и порции совпадают
     if (c := any_of(q, BiMatch.host_name, BiDevice.name)) is not None:
         w.append(c)
+    if cols is not None:
+        for col, value in ((BiDevice.name, cols.bi_device), (BiDevice.os, cols.bi_device_os), (BiMatch.host_name, cols.ksc_host)):
+            if (cond := column_like(col, value)) is not None:
+                w.append(cond)
+        for model, ident, query in ((BiSource, BiMatch.bi_source_id, cols.bi_name), (KscSource, BiMatch.ksc_source_id, cols.ksc_name)):
+            if (cond := column_like(model.name, query)) is not None:
+                w.append(exists(select(1).where(model.id == ident, cond)))
+        if cols.match_name:
+            w.append(BiMatch.name_match.in_(("exact", "exact_dup")) if cols.match_name == "exact" else BiMatch.name_match == cols.match_name)
+        if local_like(term := cols.match_basis):
+            postgres = db.bind.dialect.name == "postgresql"
+            signal_fn = func.jsonb_array_elements_text if postgres else func.json_each
+            issue_fn = func.jsonb_array_elements if postgres else func.json_each
+            signals = signal_fn(BiMatch.signals).table_valued("value")
+            issues = issue_fn(BiMatch.issues).table_valued("value")
+            issue_text = issues.c.value.op("->>")("text") if postgres else func.json_extract(issues.c.value, "$.text")
+            w.append(or_(exists(select(1).select_from(signals).where(column_like(signals.c.value, term))),
+                         exists(select(1).select_from(issues).where(column_like(issue_text, term)))))
+        if cols.decision_kind:
+            w.append(BiMatch.decided_by != "" if cols.decision_kind == "manual" else BiMatch.decided_by == "")
+        if (cond := any_of(cols.decision_text, BiMatch.decided_by, BiMatch.note)) is not None:
+            w.append(cond)
+        w.extend(_time_range(BiMatch.decided_at, cols.decision_from, cols.decision_to))
+        w.extend(_time_range(BiMatch.host_last_connected, cols.match_connected_from, cols.match_connected_to))
     base = select(BiMatch, BiDevice).join(BiDevice, BiDevice.id == BiMatch.device_id).where(*w)
     total = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one())
     rows = (await db.execute(base.order_by(BiDevice.short, BiMatch.id).offset(offset).limit(limit))).all()
     bi, ksc = await _src_names(db)
     sib: dict[int, list] = defaultdict(list)                           # другие записи KSC того же устройства (в том числе устаревшие) — для ручного решения нужны все
-    if rows:
+    if rows and detail:
         ids = {m.id for m, _dv in rows}
         for o in (await db.execute(select(BiMatch).where(BiMatch.device_id.in_({dv.id for _m, dv in rows}), BiMatch.ksc_source_id.in_(allowed)).order_by(BiMatch.host_last_connected.desc().nulls_last(), BiMatch.id))).scalars():
             if o.id not in ids:
@@ -394,15 +452,17 @@ async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_i
                       "issues": m.issues, "decided_by": m.decided_by, "decided_at": m.decided_at, "note": m.note, "name_match": m.name_match, "name_ru": NAME_RU.get(m.name_match, ""),
                       "last_connected": m.host_last_connected, "activity": m.activity, "activity_ru": ACT_RU.get(m.activity, ""), "others": sib.get(dv.id, [])})
     counts = {}
-    for k in MATCH_FILTERS:
+    for k in MATCH_FILTERS if detail else ():
         if k == "unmatched":                                            # устройства BI, которым не с чем сопоставиться (нет записи KSC или ни одна не активна); список — во вкладке «Пользователи BI»
-            counts[k] = int((await db.execute(select(func.count()).select_from(BiDevice).where(*_device_where("", source_id, "no_ksc", "", "")))).scalar_one())
+            counts[k] = int((await db.execute(select(func.count()).select_from(BiDevice).where(*_device_where(q if level == "unmatched" else "", source_id, "no_ksc", "", "")))).scalar_one())
             continue
         counts[k] = int((await db.execute(select(func.count()).select_from(BiMatch).where(*match_where(k, source_id), BiMatch.ksc_source_id.in_(allowed)))).scalar_one())
     return {"total": total, "items": items, "counts": counts}
 
 
-async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all_os: bool = False, offset: int = 0, limit: int = 50, names_max: int | None = 3) -> dict:
+async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all_os: bool = False, offset: int = 0, limit: int = 50, names_max: int | None = 3,
+                    host_q: str = "", person_q: str = "", hosts_min: int | None = None, hosts_max: int | None = None,
+                    session_from: str | None = None, session_to: str | None = None, in_session: bool | None = None) -> dict:
     """Пользователи KSC: учётные записи из списков вошедших (накопленные наблюдения), с числом компьютеров. По умолчанию — только Windows-компьютеры:
     для Linux KSC обычно не передаёт пользователей, фиктивные записи не создаются."""
     U, H = DeviceUser, ZcHost
@@ -415,8 +475,27 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
     key = func.lower(U.login)
     g = select(key.label("login"), func.max(U.domain).label("domain"), func.count().label("hosts"),            # запись dev_users уникальна по (источник, компьютер, логин): число строк = число компьютеров
                func.max(U.last_session_at).label("last_session_at"), func.max(case((U.session_now.is_(True), 1), else_=0)).label("now")).select_from(j).where(*w).group_by(key)
-    total = int((await db.execute(select(func.count()).select_from(g.subquery()))).scalar_one())
-    rows = (await db.execute(g.order_by(key).offset(offset).limit(limit))).all()
+    if (host_match := column_like(H.name, host_q)) is not None:
+        g = g.having(func.max(case((host_match, 1), else_=0)) == 1)
+    first, stop = connected_bounds(session_from, session_to)
+    for value, expr in ((hosts_min, func.count() >= hosts_min if hosts_min is not None else None),
+                        (hosts_max, func.count() <= hosts_max if hosts_max is not None else None),
+                        (first, func.max(U.last_session_at) >= first if first is not None else None),
+                        (stop, func.max(U.last_session_at) < stop if stop is not None else None)):
+        if value is not None:
+            g = g.having(expr)
+    if in_session is not None:
+        g = g.having(func.max(case((U.session_now.is_(True), 1), else_=0)) == int(in_session))
+    grouped = g.subquery()
+    statement = select(grouped)
+    if (person_match := any_of(person_q, BiPerson.full_name, BiPerson.department)) is not None:
+        # Используем ту же запись, которую показываем в строке, включая случай одинакового локального имени в BI.
+        escaped = func.replace(func.replace(func.replace(grouped.c.login, "\\", "\\\\"), "%", "\\%"), "_", "\\_")
+        person_id = (select(BiPerson.id).where(func.lower(BiPerson.email).like(escaped + "@%", escape="\\"))
+                     .order_by(BiPerson.id).limit(1).correlate(grouped).scalar_subquery())
+        statement = statement.where(exists(select(1).where(BiPerson.id == person_id, person_match)))
+    total = int((await db.execute(select(func.count()).select_from(statement.subquery()))).scalar_one())
+    rows = (await db.execute(statement.order_by(grouped.c.login).offset(offset).limit(limit))).all()
     names = defaultdict(list)
     if rows:
         logins = [r.login for r in rows]
@@ -426,7 +505,7 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
                 names[login].append(hn)
     bi_by = {}
     if rows:
-        for p in (await db.execute(select(BiPerson).where(or_(*(func.lower(BiPerson.email).like(re.sub(r"[\\\\%_]", lambda m: "\\" + m.group(), r.login) + "@%", escape="\\") for r in rows))))).scalars():
+        for p in (await db.execute(select(BiPerson).where(or_(*(func.lower(BiPerson.email).like(re.sub(r"[\\\\%_]", lambda m: "\\" + m.group(), r.login) + "@%", escape="\\") for r in rows))).order_by(BiPerson.id))).scalars():
             bi_by.setdefault(p.email.split("@", 1)[0].lower(), p)
     return {"total": total, "items": [{"login": r.login, "domain": r.domain, "hosts": int(r.hosts), "host_names": names[r.login], "last_session_at": r.last_session_at, "now": bool(r.now),
                                        "bi_person": ({"id": bi_by[r.login].id, "name": bi_by[r.login].full_name, "department": bi_by[r.login].department} if r.login in bi_by else None)} for r in rows],

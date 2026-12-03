@@ -2,12 +2,12 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { type ApiError, qs, req } from "../../api";
 import { DB_IP_LITE, GEOLITE, GeoIpAttribution } from "../../components/DbIpAttribution";
-import { FilterBar } from "../../components/FilterBar";
+import { FilterBar, FilterRange } from "../../components/FilterBar";
 import { ListFoot, useInfinite, VirtualRows } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
 import { Empty, SkelRows } from "../../components/ui";
-import { fmt, num } from "../../util";
-import { useInv } from "./InvBits";
+import { fmt, fmtDate, num } from "../../util";
+import { LocationPicker, useInv } from "./InvBits";
 import { GEO_STATUS, placeOf, type GeoObservation } from "./InvGeoCard";
 import InvGeoMap, { type GeoGroup } from "./InvGeoMap";
 import InvGeoRules from "./InvGeoRules";
@@ -24,10 +24,10 @@ const LEVELS: Record<Level, string> = { country: "Страны", region: "Рег
 const LABELS: Record<string, string> = {
   q: "Поиск", dept_id: "Подразделение", zone_id: "Зона", type_id: "Тип", country: "Страна", region: "Регион", city: "Город", site_id: "Площадка",
   freshness: "Актуальность", network: "Сеть", observation_source: "Источник", status: "Состояние наблюдения", fill_available: "Предложения для пустых полей",
-  reason: "Координаты и причины",
+  reason: "Координаты и причины", location: "Учётное местоположение", observed_from: "Наблюдение с", observed_to: "Наблюдение по",
 };
 const FRESH: Record<string, string> = { fresh: "Актуально", stale: "Старше 7 дней", unknown: "Время неизвестно" };
-const ACCOUNT = new Set(["q", "dept_id", "zone_id", "type_id"]);
+const ACCOUNT = new Set(["q", "dept_id", "zone_id", "type_id", "location"]);
 
 function pickGroup(g: GeoGroup, level?: Level): Filters {
   if (level === "site" || (!level && g.site_id)) return g.site_id ? { site_id: g.site_id, ...(!level && g.reason ? { reason: g.reason } : {}) } : {};
@@ -100,9 +100,10 @@ export default function InvGeography() {
     if (key === "status") return GEO_STATUS[value];
     if (key === "reason") return diagnostics.find((item) => item.code === value)?.label ?? String(value);
     if (key === "freshness") return FRESH[value];
+    if (key === "observed_from" || key === "observed_to") return fmtDate(value + "T00:00:00");
     if (key === "observation_source") return source.find((s) => s.id === value)?.name ?? String(value);
     if (key === "zone_id") return meta.zones.find((s) => s.id === value)?.name ?? String(value);
-    if (key === "site_id") return locs?.find((s) => s.id === Number(value))?.path ?? String(value);
+    if (key === "site_id" || key === "location") return locs?.find((s) => s.id === Number(value))?.path ?? String(value);
     if (key === "dept_id" || key === "type_id") return meta.refs.find((s) => s.id === Number(value))?.name ?? String(value);
     return String(value);
   };
@@ -132,12 +133,21 @@ export default function InvGeography() {
       primary={<>{option("freshness", Object.entries(FRESH).map(([id, name]) => ({ id, name })), "Любая")}
         <label className="chip-check"><input type="checkbox" checked={fill} onChange={(e) => setFill(e.target.checked)} />Есть предложения</label></>}
       more={<>
+        <LocationPicker label="Учётное местоположение (с вложенными)" value={f.location ? Number(f.location) : null}
+          onChange={(v) => change("location", v ?? "")} placeholder="Все местоположения" />
+        <LocationPicker label="Сетевая площадка" value={f.site_id ? Number(f.site_id) : null}
+          onChange={(v) => change("site_id", v ?? "")} placeholder="Все площадки" />
         {option("dept_id", meta.refs.filter((r) => r.kind === "dept" && r.active), "Все подразделения")}
         {option("zone_id", meta.zones, "Все зоны")}
         {option("type_id", meta.refs.filter((r) => r.kind === "type" && r.active), "Все типы")}
         {option("observation_source", source, "Все источники")}
         {option("status", Object.entries(GEO_STATUS).map(([id, name]) => ({ id, name })), "Все состояния")}
         {option("reason", diagnostics.map(({ code, label }) => ({ id: code, name: label })), "Все причины")}
+        {(["country", "region", "city"] as const).map((key) => <label key={key} className="field">{LABELS[key]}
+          <input value={f[key] ?? ""} onChange={(e) => change(key, e.target.value)} maxLength={200} />
+        </label>)}
+        <FilterRange type="date" label="Наблюдение (UTC)" from={String(f.observed_from ?? "")} to={String(f.observed_to ?? "")}
+          onFrom={(v) => change("observed_from", v)} onTo={(v) => change("observed_to", v)} />
         <label className="field">Сеть из правила<input value={f.network ?? ""} onChange={(e) => change("network", e.target.value)} maxLength={300} placeholder="192.0.2.0/24" /></label>
       </>}
       moreActive={Object.keys(filters).filter((k) => !["q", "freshness"].includes(k)).length}

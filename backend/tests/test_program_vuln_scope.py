@@ -125,3 +125,133 @@ async def test_vulnerabilities_scope_totals_failure_and_report_selection(client,
     monkeypatch.setattr(vulns.V, "hosts_aggregate", unavailable)
     partial = (await client.get("/api/v1/vulnerabilities/hosts?refresh=true", headers=ALL)).json()
     assert partial["total"] == 1 and partial["source_errors"][0]["source_id"] == str(b)
+
+
+async def test_vulnerability_columns_match_report_selection_across_sources(client, app, monkeypatch):
+    a, _, b = await setup_sources(client)
+    from app.api import vulns
+
+    monkeypatch.setattr(app.state.sources, "client", lambda src: src.id)
+
+    async def descriptions(sid, **_):
+        return [
+            {"descr_id": 1, "kla_id": "KLA10001", "severity": "critical", "cve": ["CVE-2024-0001"], "products": ["Example Tool"],
+             "hosts": 2 if sid == a else 1, "total": 3, "patchable": 0, "last_detected": None},
+            {"descr_id": 2, "kla_id": "KLA10002", "severity": "critical", "cve": ["CVE-2024-0002"], "products": ["Example Tool"],
+             "hosts": 2, "total": 3, "patchable": 3, "last_detected": None},
+        ]
+
+    retained = {}
+
+    async def details(sid, *, descr_ids, **_):
+        retained[sid] = descr_ids
+        return [{"descr_id": did, "kla_id": "KLA10001", "host_id": 1, "name": "example-host", "severity": 4,
+                 "product": "Example Tool", "occurrence_id": did} for did in descr_ids]
+
+    async def groups(_):
+        return {}
+
+    async def names(*_):
+        return {}
+
+    monkeypatch.setattr(vulns.V, "descr_list", descriptions)
+    monkeypatch.setattr(vulns.V, "detail_rows", details)
+    monkeypatch.setattr(vulns.V, "names_for", names)
+    monkeypatch.setattr(vulns.H, "groups_map", groups)
+    columns = {"software": "Example*", "hosts_min": 2, "detections_max": 3, "fix": "unavailable", "severity": "critical"}
+    res = await client.get("/api/v1/vulnerabilities/list", params={**columns, "all_hosts": True, "limit": 1}, headers=ALL)
+    assert res.status_code == 200 and res.json()["total"] == 1 and res.json()["items"][0]["source_id"] == str(a)
+    preview = await client.post("/api/v1/quick/preview", headers=ALL, json={
+        "kind": "quick_vulns", "params": {**columns, "describe_selection": True, "include_inactive": True},
+    })
+    assert preview.status_code == 200, preview.text
+    assert retained == {a: [1]} and b not in retained
+    assert {r["kla_id"] for r in preview.json()["items"]} == {"KLA10001"}
+
+
+async def test_vulnerable_host_columns_use_aggregate_before_report_details(client, app, monkeypatch):
+    a, _, _ = await setup_sources(client)
+    from app.api import vulns
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(app.state.sources, "client", lambda src: src.id)
+    at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    async def aggregates(_sid, **_):
+        return [
+            {"host_id": 1, "name": "example-host", "os_name": "Debian", "os_major": 12, "last_connected": at, "critical": 1, "total": 2, "patchable": 1},
+            {"host_id": 2, "name": "example-test", "os_name": "Debian", "os_major": 12, "last_connected": at, "critical": 1, "total": 2, "patchable": 0},
+            {"host_id": 3, "name": "example-other", "os_name": "Debian", "os_major": 12, "last_connected": at, "critical": 1, "total": 4, "patchable": 1},
+        ]
+
+    async def details(_sid, *, host_ids, cve_like, severity, patchable, **_):
+        assert host_ids == [1] and cve_like == "CVE-2024-*"
+        assert severity is None and not patchable
+        return [{"descr_id": n, "kla_id": f"KLA1000{n}", "host_id": 1, "name": "example-host", "os_name": "Debian",
+                 "last_connected": at, "severity": level, "patches_available": fixed, "occurrence_id": n}
+                for n, level, fixed in ((1, 4, False), (2, 1, True))]
+
+    async def groups(_):
+        return {}
+
+    async def names(*_):
+        return {}
+
+    monkeypatch.setattr(vulns.V, "hosts_aggregate", aggregates)
+    monkeypatch.setattr(vulns.V, "detail_rows", details)
+    monkeypatch.setattr(vulns.V, "names_for", names)
+    monkeypatch.setattr(vulns.H, "groups_map", groups)
+    columns = {"host_os": "debian 12", "host_patch_min": 1, "host_total_max": 2, "severity": "critical", "patchable": True,
+               "host_connected_from": "2026-01-02T00:00:00Z", "host_connected_to": "2026-01-03T00:00:00Z"}
+    headers = {"X-Source-Id": str(a)}
+    response = await client.get("/api/v1/vulnerabilities/hosts", params={**columns, "all_hosts": True, "limit": 1}, headers=headers)
+    assert response.status_code == 200 and response.json()["total"] == 1
+    reversed_dates = await client.get("/api/v1/vulnerabilities/hosts",
+                                      params={**columns, "host_connected_to": "2026-01-01T00:00:00Z"}, headers=headers)
+    assert reversed_dates.status_code == 422
+    preview = await client.post("/api/v1/quick/preview", headers=headers, json={
+        "kind": "quick_vulns", "params": {**columns, "describe_hosts": True, "include_inactive": True, "cve_like": "CVE-2024-*"},
+    })
+    assert preview.status_code == 200, preview.text
+    assert {r["name"] for r in preview.json()["items"]} == {"example-host"}
+    assert preview.json()["total"] == 2
+
+
+async def test_vulnerable_product_columns_are_shared_by_detail_report(client, app, monkeypatch):
+    a, _, _ = await setup_sources(client)
+    from app.api import vulns
+
+    monkeypatch.setattr(app.state.sources, "client", lambda src: src.id)
+
+    async def aggregates(_sid, *, cve, **_):
+        assert cve == "CVE-2024-*"
+        return [
+            {"vp_id": 0, "name": "", "hosts": 3, "vulns": 3, "total": 5, "high": 2, "patchable": 1},
+            {"vp_id": 20, "name": "Example Browser", "hosts": 2, "vulns": 3, "total": 5, "high": 2, "patchable": 1},
+            {"vp_id": 21, "name": "Example Editor", "hosts": 4, "vulns": 4, "total": 6, "high": 2, "patchable": 0},
+        ]
+
+    async def details(_sid, *, vp_ids, cve_like, unidentified_product, **_):
+        assert not vp_ids and cve_like == "CVE-2024-*" and unidentified_product
+        return [{"descr_id": 1, "kla_id": "KLA10001", "host_id": 1, "name": "example-host", "severity": 2, "occurrence_id": 1}]
+
+    async def groups(_):
+        return {}
+
+    async def names(*_):
+        return {}
+
+    monkeypatch.setattr(vulns.V, "products_aggregate", aggregates)
+    monkeypatch.setattr(vulns.V, "detail_rows", details)
+    monkeypatch.setattr(vulns.V, "names_for", names)
+    monkeypatch.setattr(vulns.H, "groups_map", groups)
+    columns = {"product_hosts_min": 3, "product_vulns_max": 3, "product_total_min": 5, "product_patch_min": 1, "severity": "high"}
+    headers = {"X-Source-Id": str(a)}
+    response = await client.get("/api/v1/vulnerabilities/products", params={**columns, "all_hosts": True, "limit": 1, "cve": "CVE-2024-*"}, headers=headers)
+    assert response.status_code == 200 and response.json()["total"] == 1
+    assert response.json()["items"][0]["product_id"] is None
+    preview = await client.post("/api/v1/quick/preview", headers=headers, json={
+        "kind": "quick_vulns", "params": {**columns, "describe_products": True, "include_inactive": True, "cve_like": "CVE-2024-*"},
+    })
+    assert preview.status_code == 200, preview.text
+    assert {r["name"] for r in preview.json()["items"]} == {"example-host"}

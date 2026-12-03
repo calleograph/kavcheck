@@ -66,8 +66,16 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
     assert devices["items"][0]["employees"] == [{"id": a, "login": "alpha@example.local", "name": "Alpha", "evidence": ["Учёт"]}]
     assert (await client.get(f"{URL}/employees", params={"ownership": "corporate", "employee_id": a})).json()["items"][0]["status"] == "partial"
     assert (await client.get(f"{URL}/employees", params={"q": "personal-example"})).json()["total"] == 1
+    bounds = {"connected_from": (connected - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+              "connected_to": (connected + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")}
+    columns = {**bounds, "device_text": "shared-*", "account_text": "alpha@", "device_count_min": 2, "os_text": "linux"}
+    rows = (await client.get(f"{URL}/devices", params={**columns, "limit": 1})).json()
+    assert rows["total"] == 1 and rows["items"][0]["id"] == "first:1"
+    assert [p["id"] for p in rows["items"][0]["employees"]] == [a]
+    people_page = (await client.get(f"{URL}/employees", params={"device_count_max": 0})).json()
+    assert people_page["total"] == 1 and people_page["items"][0]["id"] == c
     header = {"X-Source-Id": str(uuid.uuid4())}
-    body = {"kind": KIND, "params": {"view": "devices", "employee_id": a, "os": "Linux"}}
+    body = {"kind": KIND, "params": {"view": "devices", "employee_id": a, "os": "Linux", **columns}}
     preview = await client.post("/api/v1/quick/preview", json=body, headers=header)
     assert preview.status_code == 200, preview.text
     assert preview.json()["total"] == 1 and preview.json()["items"][0]["users"] == "Alpha"
@@ -259,7 +267,7 @@ async def test_diagnostics_and_report_follow_the_same_source_filter(client, app)
     await login(client, "viewer", "Viewer-Passw0rd-123")
     assert (await client.get(f"{URL}/diagnostics")).status_code == 403
     await login(client, "admin", "Admin-Passw0rd-123")
-    params = {"q": "проверку", "source_id": str(first)}
+    params = {"q": "проверку", "source_id": str(first), "possible_min": 17, "possible_max": 17, "diagnosis_state": "review"}
     page = await client.get(f"{URL}/diagnostics", params=params)
     assert page.status_code == 200, page.text
     assert page.json()["total"] == 1 and page.json()["items"][0]["possible"] == 17

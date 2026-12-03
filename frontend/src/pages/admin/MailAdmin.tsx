@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ApiError, type DetectionLetter, type OutboxRow, type Schedule, type SourceRef, type ZoneBrief } from "../../api";
 import { SecretInput, secretToSend } from "../../components/Common";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
+import { FilterBar, FilterRange } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { ListFoot, useInfinite, type Chunk } from "../../components/Infinite";
+import { ListFoot, useInfinite, useKept, type Chunk } from "../../components/Infinite";
 import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
 import { fmt, num } from "../../util";
 import { DEFAULT_ZONE_CATS, ZONE_CATEGORIES } from "../zoneCats";
@@ -190,15 +191,46 @@ function History() {
   const [letter, setLetter] = useState<(DetectionLetter & { id: string }) | null>(null);
   const [aq, setAq] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 250); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<OutboxRow>("mail:outbox", [status, aq, tick], (offset, limit) => api.admin.mail.outbox({ status, q: aq, offset, limit }) as unknown as Promise<Chunk<OutboxRow>>, 50);
+  const [columns, setColumns] = useKept<Record<string, string>>("mail.outbox.columns", {});
+  const setColumn = (key: string, value: string) => setColumns((current) => ({ ...current, [key]: value }));
+  const [applied, setApplied] = useState(columns);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setApplied(Object.fromEntries(Object.entries(columns).filter(([, value]) => value))), 300);
+    return () => window.clearTimeout(timer);
+  }, [columns]);
+  const labels = { created_from: "Сформировано с", created_to: "Сформировано по", report_text: "Отчёт или тема", period_text: "Период", recipient: "Получатель",
+    error_text: "Ошибка", attempts_min: "Попыток от", attempts_max: "Попыток до", mail_kind: "Запуск" };
+  const mailKinds: Record<string, string> = { schedule: "По расписанию", manual: "Ручной", test: "Тестовый" };
+  const chips = Object.entries(labels).filter(([k]) => columns[k]).map(([k, label]) => ({
+    id: k, label: `${label}: ${k === "mail_kind" ? mailKinds[columns[k]] : columns[k]}`, onRemove: () => setColumn(k, ""),
+  }));
+  const list = useInfinite<OutboxRow>("mail:outbox", [status, aq, tick, applied], (offset, limit) => api.admin.mail.outbox({ ...applied, status, q: aq, offset, limit }) as unknown as Promise<Chunk<OutboxRow>>, 50);
   const data = list.initial ? null : { items: list.items, total: list.total, counts: (list.extra?.counts ?? {}) as Record<string, number> };
   useEffect(() => { if (!data?.items.some((r) => r.status === "queued" || r.status === "sending")) return; const t = window.setInterval(() => setTick((x) => x + 1), 5000); return () => window.clearInterval(t); }, [data]);
   const retry = async (r: OutboxRow) => { try { await api.admin.mail.retry(r.id); show("Отправка поставлена в очередь повторно"); setTick(tick + 1); } catch (e) { setErr((e as ApiError).message); } };
   const openLetter = async (id: string) => { try { setLetter({ ...await api.admin.mail.letter(id), id }); } catch (e) { setErr((e as ApiError).message); } };
   const c = data?.counts ?? {};
   return (<>
-    <div className="toolbar"><AdminReportButton view="mail_outbox" title="История рассылок" params={{ q: aq, status }} /><div className="input-icon grow"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Зона, тема, адрес, ошибка" aria-label="Поиск" /></div>
-      <Segmented label="Статус" value={status} onChange={setStatus} options={[["", "Все"], ["accepted", `Принято ${c.accepted ?? 0}`], ["queued", `В очереди ${c.queued ?? 0}`], ["failed", `Не отправлено ${c.failed ?? 0}`], ["skipped", `Пропущено ${c.skipped ?? 0}`]]} /></div>
+    <FilterBar search={{ value: q, onChange: setQ, placeholder: "Зона, тема, адрес, ошибка" }}
+      primary={<Segmented label="Статус" value={status} onChange={setStatus} options={[["", "Все"], ["accepted", `Принято ${c.accepted ?? 0}`],
+        ["queued", `В очереди ${c.queued ?? 0}`], ["sending", `Отправляется ${c.sending ?? 0}`], ["failed", `Не отправлено ${c.failed ?? 0}`], ["skipped", `Пропущено ${c.skipped ?? 0}`]]} />}
+      more={<>
+        <FilterRange type="date" label="Сформировано (UTC)" from={columns.created_from || ""} to={columns.created_to || ""}
+          onFrom={(v) => setColumn("created_from", v)} onTo={(v) => setColumn("created_to", v)} />
+        {(["report_text", "period_text", "recipient", "error_text"] as const).map((key) => <label className="field" key={key}>{labels[key]}
+          <input value={columns[key] || ""} maxLength={200} onChange={(e) => setColumn(key, e.target.value)} />
+        </label>)}
+        <FilterRange type="number" label="Попыток" min={0} from={columns.attempts_min || ""} to={columns.attempts_max || ""}
+          onFrom={(v) => setColumn("attempts_min", v)} onTo={(v) => setColumn("attempts_max", v)} />
+        <label className="field">Запуск<select value={columns.mail_kind || ""} onChange={(e) => setColumn("mail_kind", e.target.value)}>
+          <option value="">Любой</option>{Object.entries(mailKinds).map(([v, label]) => <option value={v} key={v}>{label}</option>)}
+        </select></label>
+      </>}
+      moreActive={chips.length} chips={[...chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
+        ...(status ? [{ id: "status", label: STATUS[status as OutboxRow["status"]][0], onRemove: () => setStatus("") }] : [])]}
+      onReset={() => { setQ(""); setStatus(""); setColumns({}); }}
+      count={{ n: data?.total ?? null, noun: ["письмо", "письма", "писем"] }} onRefresh={list.reload} refreshing={list.refreshing}
+      extra={<AdminReportButton view="mail_outbox" title="История рассылок" params={{ q: aq, status, outbox_columns: applied }} />} />
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={6} /> : !data.items.length ? <Empty icon="mail" title="Отправок пока не было">Здесь появятся плановые и ручные отправки: когда сформирован отчёт, кому направлен и принял ли его сервер почты.</Empty> : (
       <table className="table compact"><thead><tr><th>Сформировано</th><th>Отчёт и период</th><th>Кому</th><th>Статус</th><th>Попыток</th><th /></tr></thead>

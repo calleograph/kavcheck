@@ -79,7 +79,7 @@ def _select(res: P.Result, p: dict, lay: L, with_parents: bool) -> tuple[list[in
         if top is None:
             raise KscError("params", "Сотрудник для ветки не найден в последней выгрузке")
         if p.get("direct"):
-            sub = {top, *lay.kids[top]}
+            sub = set(lay.kids[top]) if p.get("direct_only") else {top, *lay.kids[top]}
         else:
             sub, stack = set(), [top]
             while stack:
@@ -87,7 +87,7 @@ def _select(res: P.Result, p: dict, lay: L, with_parents: bool) -> tuple[list[in
                 sub.add(v)
                 stack += lay.kids[v]
         keep &= sub
-        cond.append({"label": "Руководитель", "text": f"{people[top]['name']}: " + ("он сам и непосредственные подчинённые" if p.get("direct") else "он сам и вся его ветка подчинения")})
+        cond.append({"label": "Руководитель", "text": f"{people[top]['name']}: " + ("непосредственные подчинённые" if p.get("direct_only") and p.get("direct") else "он сам и непосредственные подчинённые" if p.get("direct") else "он сам и вся его ветка подчинения")})
     names = [d["name"] for d in res.depts]
     if p.get("dept"):
         keep &= {i for i, x in enumerate(people) if names[x["dept"]] == p["dept"]}
@@ -96,6 +96,14 @@ def _select(res: P.Result, p: dict, lay: L, with_parents: bool) -> tuple[list[in
         t = p["q"].strip().casefold()
         keep &= {i for i, x in enumerate(people) if t in f"{x['name']} {x['title']} {x['email']} {names[x['dept']]}".casefold()}
         cond.append({"label": "Поиск", "text": f"«{p['q'].strip()}»"})
+    for key, label, value in (
+        ("person_name", "Сотрудник", lambda x: x["name"]),
+        ("person_title", "Должность", lambda x: x["title"]),
+        ("person_manager", "Руководитель", lambda x: people[x["mgr"]]["name"] if x["mgr"] >= 0 else "Без руководителя в почте"),
+    ):
+        if term := (p.get(key) or "").strip():
+            keep = {i for i in keep if term.lower() in value(people[i]).lower()}
+            cond.append({"label": label, "text": term})
     if not cond:
         cond.append({"label": "Охват", "text": "вся организация: все сотрудники текущей структуры"})
     if with_parents and len(keep) < len(people):                            # в дереве у выбранных остаются вышестоящие руководители: иначе ветка теряет связность

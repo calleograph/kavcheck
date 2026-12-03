@@ -66,8 +66,14 @@ def user_row(e: dict, login_attr: str = "sAMAccountName") -> dict:
             "disabled": bool(uac is not None and uac & F.UAC_DISABLED)}
 
 
-def search_users(cfg: LdapConfig, text: str, max_n: int) -> tuple[list[dict], bool]:
-    entries, trunc = run_search(cfg, cfg.base_dn, F.user_search_filter(text, _flt(cfg.user_filter), cfg.login_attribute), list_attrs(cfg), max_n=max_n)
+def search_users(cfg: LdapConfig, text: str, max_n: int, columns: dict | None = None) -> tuple[list[dict], bool]:
+    columns = columns or {}
+    flt = _flt(cfg.user_filter)
+    if text.strip():
+        flt = F.user_search_filter(text, flt, cfg.login_attribute)
+    else:
+        F.require_column_search(columns, "ad_name", "ad_login", "ad_title", "ad_department")
+    entries, trunc = run_search(cfg, cfg.base_dn, f"(&{flt}{F.user_columns(columns, cfg.login_attribute)})", list_attrs(cfg), max_n=max_n)
     rows = [user_row(e, cfg.login_attribute) for e in entries]
     rows.sort(key=lambda r: (r["name"].casefold(), r["login"].casefold()))
     return rows, trunc
@@ -81,8 +87,15 @@ def group_info(e: dict) -> dict:
     return {"ref": F.make_ref(guid, dn), "dn": dn, "cn": F.first(v, "cn") or F.cn_of(dn), "sam": F.first(v, "sAMAccountName"), "description": F.first(v, "description"), "type": typ, "scope": scope}
 
 
-def search_groups(cfg: LdapConfig, text: str, max_n: int) -> tuple[list[dict], bool]:
-    entries, trunc = run_search(cfg, cfg.base_dn, F.group_search_filter(text), GROUP_LIST_ATTRS, max_n=max_n)
+def search_groups(cfg: LdapConfig, text: str, max_n: int, columns: dict | None = None, *, report=False) -> tuple[list[dict], bool]:
+    columns = columns or {}
+    flt = F.GROUP_CLASS
+    if text.strip():
+        flt = F.group_search_filter(text)
+    elif not report:
+        F.require_column_search(columns, "ad_name", "ad_description")
+    entries, trunc = run_search(cfg, cfg.base_dn, f"(&{flt}{F.group_columns(columns)})", GROUP_LIST_ATTRS,
+                                max_n=max_n, time_limit=120 if report else 15)
     rows = [group_info(e) for e in entries]
     rows.sort(key=lambda r: r["cn"].casefold())
     return rows, trunc

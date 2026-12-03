@@ -11,17 +11,18 @@ import hashlib
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Integer, cast, delete, func, or_, select, tuple_
+from sqlalchemy import Integer, cast, delete, exists, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..config import Settings
 from ..ksc import catalog_build as CB
 from ..ksc.driver import KscError, Session
 from .. import search as msearch
-from ..models import CatalogOverride, CatalogProduct, CatalogState, KscSource, utcnow
+from ..models import CatalogOverride, CatalogProduct, CatalogState, KscSource, VdbAnalysis, VdbFindingProduct, utcnow
 from .audit import Journal
+from .catalog_filters import CatalogFilters, PublisherFilters
 from .resources import RES
 from .settings import SettingsService
 
@@ -315,8 +316,75 @@ def text_conds(q: str) -> list:
     return [CatalogProduct.search.like(msearch.local_like(w), escape="\\") for w in q.split()[:5]]
 
 
+def _number_bounds(column, low, high):
+    if low is not None:
+        yield column >= low
+    if high is not None:
+        yield column <= high
+
+
+def _json_elements(db, column):
+    if db.bind.dialect.name == "postgresql":
+        values = func.jsonb_array_elements(column).table_valued("value", with_ordinality="position").render_derived()
+        return values, values.c.position, lambda key: values.c.value.op("->>")(key)
+    values = func.json_each(column).table_valued("value", "key")
+    return values, values.c.key, lambda key: func.json_extract(values.c.value, f"$.{key}")
+
+
+def _catalog_conditions(db, cols, hosts, all_hosts, count, ready):
+    P, F = CatalogProduct, VdbFindingProduct
+    for term, column in ((cols.product_name, P.name), (cols.publisher_name, P.publisher)):
+        if (match := msearch.column_like(column, term)) is not None:
+            yield match
+    yield from _number_bounds(hosts, cols.computers_min, cols.computers_max)
+    if msearch.clean(cols.branch_name):
+        entries, _index, field = _json_elements(db, P.branches)
+        conditions = [msearch.column_like(field("branch"), cols.branch_name)]
+        if not all_hosts:
+            conditions.append(cast(field("hosts_active"), Integer) > 0)
+        yield exists(select(1).select_from(entries).where(*conditions).correlate(P))
+    if cols.latest or cols.oldest or cols.versions_min is not None or cols.versions_max is not None:
+        entries, index, field = _json_elements(db, P.versions)
+        versions = [] if all_hosts else [cast(field("hosts_active"), Integer) > 0]
+        size = select(func.count()).select_from(entries).where(*versions).correlate(P).scalar_subquery()
+        yield from _number_bounds(size, cols.versions_min, cols.versions_max)
+        preferred = (func.coalesce(field("branch"), "") != "").desc()
+        for term, position, fallback in ((cols.latest, index.asc(), P.latest_version), (cols.oldest, index.desc(), "")):
+            if msearch.clean(term):
+                version = select(field("version")).select_from(entries).where(*versions).order_by(preferred, position).limit(1).correlate(P).scalar_subquery()
+                yield msearch.column_like(func.coalesce(version, fallback), term)
+    if cols.vuln_min is not None or cols.vuln_max is not None:
+        yield ready
+        yield from _number_bounds(count, cols.vuln_min, cols.vuln_max)
+    if cols.vuln_state == "pending":
+        yield ~ready
+    elif cols.vuln_state == "none":
+        yield ready & (count == 0)
+    elif cols.vuln_state == "known":
+        yield count > 0
+    elif cols.vuln_state == "kev":
+        yield exists(select(1).where(F.source_id == P.source_id, F.product_key == P.key, F.exploited.is_(True)))
+
+
+async def _catalog_counts(db, scope, rows):
+    if not rows:
+        return {}, {}
+    F, A = VdbFindingProduct, VdbAnalysis
+    sids = scope if isinstance(scope, list) else [scope]
+    ready = dict((await db.execute(select(A.source_id, A.built_at).where(A.source_id.in_(sids), A.built_at.is_not(None)))).all())
+    counts = {}
+    for start in range(0, len(rows), 1000):
+        pairs = [(r.source_id, r.key) for r in rows[start:start + 1000]]
+        stmt = (select(F.source_id, F.product_key, func.count(), func.count().filter(F.exploited.is_(True)),
+                       func.count().filter(F.sev_rank >= 4), func.count().filter(F.status == "confirmed"))
+                .where(tuple_(F.source_id, F.product_key).in_(pairs)).group_by(F.source_id, F.product_key))
+        for sid, key, total, kev, critical, confirmed in (await db.execute(stmt)).all():
+            counts[sid, key] = {"total": total, "kev": kev, "critical": critical, "confirmed": confirmed}
+    return counts, ready
+
+
 async def query(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: str = "", publisher_key: str = "", platform: str = "", sort: str = "hosts", desc: bool = True,
-                all_hosts: bool = False, components: bool = False, offset: int = 0, limit: int = 50, roots: bool = False, family: str = "") -> dict:
+                all_hosts: bool = False, components: bool = False, offset: int = 0, limit: int = 50, roots: bool = False, family: str = "", cols: CatalogFilters | None = None, full: bool = False) -> dict:
     """roots — только основные продукты семейств (компоненты раскрываются запросом family); family — продукты одного семейства без основного."""
     scoped = CatalogProduct.source_id.in_(source_id) if isinstance(source_id, list) else CatalogProduct.source_id == source_id
     hosts_col = CatalogProduct.hosts_all if all_hosts else CatalogProduct.hosts_active
@@ -332,11 +400,30 @@ async def query(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: 
         conds.append(CatalogProduct.platforms.op("&")(1 if platform == "windows" else 2) != 0)
     if not components:
         conds.append(CatalogProduct.component.is_(False))
-    col = SORTS.get(sort) or hosts_col
+    if cols is not None:
+        V, A = VdbFindingProduct, VdbAnalysis
+        count = select(func.count()).select_from(V).where(V.source_id == CatalogProduct.source_id, V.product_key == CatalogProduct.key).scalar_subquery()
+        ready = exists(select(1).where(A.source_id == CatalogProduct.source_id, A.built_at >= CatalogProduct.built_at)) | (count > 0)
+        conds.extend(_catalog_conditions(db, cols, hosts_col, all_hosts, count, ready))
+    col = SORTS.get(sort)
+    if col is None:
+        col = hosts_col
     order = [col.desc() if desc else col.asc(), CatalogProduct.name, CatalogProduct.source_id, CatalogProduct.key]
     total = (await db.execute(select(func.count()).select_from(CatalogProduct).where(*conds))).scalar_one()
     rows = (await db.execute(select(CatalogProduct).where(*conds).order_by(*order).offset(offset).limit(limit))).scalars().all()
     items = [product_out(p, all_hosts=all_hosts) for p in rows]
+    if full:
+        for item, row in zip(items, rows):
+            item["branches"] = [{"branch": b["branch"], "hosts": b["hosts"] if all_hosts else b["hosts_active"]}
+                                for b in row.branches if all_hosts or b.get("hosts_active")]
+    counts, ready = await _catalog_counts(db, source_id, rows)
+    for item, row in zip(items, rows):
+        item["vuln_counts"] = counts.get((row.source_id, row.key))
+        last = ready.get(row.source_id)
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        if item["vuln_counts"] is None and last and last >= row.built_at:
+            item["vuln_counts"] = {"total": 0, "kev": 0, "critical": 0, "confirmed": 0}
     if isinstance(source_id, list):
         for item, product_row in zip(items, rows):
             item["source_id"] = str(product_row.source_id)
@@ -349,7 +436,7 @@ async def query(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: 
     return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
-async def publishers(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: str = "", all_hosts: bool = False, offset: int = 0, limit: int = 50) -> dict:
+async def publishers(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *, q: str = "", all_hosts: bool = False, offset: int = 0, limit: int = 50, cols: PublisherFilters | None = None) -> dict:
     scoped = CatalogProduct.source_id.in_(source_id) if isinstance(source_id, list) else CatalogProduct.source_id == source_id
     hosts_col = CatalogProduct.hosts_all if all_hosts else CatalogProduct.hosts_active
     conds = [scoped, hosts_col > 0, CatalogProduct.component.is_(False), CatalogProduct.publisher_key != ""]
@@ -362,13 +449,22 @@ async def publishers(db: AsyncSession, source_id: uuid.UUID | list[uuid.UUID], *
     grp = (select(src, key, func.max(CatalogProduct.publisher).label("publisher"), func.count().label("products"),
                   func.max(hosts_col).label("max_hosts"))
            .where(*conds).group_by(src, key))
+    rank = func.row_number().over(partition_by=[src, key], order_by=[hosts_col.desc(), CatalogProduct.key]).label("position")
+    if cols is not None and msearch.clean(cols.top_product):
+        ranked = select(src, key, CatalogProduct.name, rank).where(*conds).subquery()
+        top_matches = select(ranked.c.source_id, ranked.c.publisher_key).where(ranked.c.position <= 4, msearch.column_like(ranked.c.name, cols.top_product))
+        grp = grp.having(tuple_(src, key).in_(top_matches))
+    if cols is not None:
+        grp = grp.having(*_number_bounds(func.count(), cols.products_min, cols.products_max),
+                         *_number_bounds(func.max(hosts_col), cols.largest_min, cols.largest_max))
+        if (term := msearch.column_like(func.max(CatalogProduct.publisher), cols.vendor_name)) is not None:
+            grp = grp.having(term)
     total = (await db.execute(select(func.count()).select_from(grp.subquery()))).scalar_one()
     rows = (await db.execute(grp.order_by(func.max(hosts_col).desc(), src, key).offset(offset).limit(limit))).all()
     top = {}
-    if rows:
-        top_rank = func.row_number().over(partition_by=[src, key], order_by=[hosts_col.desc(), CatalogProduct.key]).label("position")
-        page_keys = [(r.source_id, r.publisher_key) for r in rows]
-        top_q = (select(src, key, CatalogProduct.name, top_rank)
+    for start in range(0, len(rows), 1000):
+        page_keys = [(r.source_id, r.publisher_key) for r in rows[start:start + 1000]]
+        top_q = (select(src, key, CatalogProduct.name, rank)
                  .where(*conds, tuple_(src, key).in_(page_keys)).subquery())
         for s_id, p_key, name, _ in (await db.execute(select(top_q).where(top_q.c.position <= 4).order_by(top_q.c.position))).all():
             top.setdefault((s_id, p_key), []).append(name)

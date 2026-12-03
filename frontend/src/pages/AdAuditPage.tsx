@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, type AdAccount, type AdAccountCard, type AdCategory, type AdChange, type AdChangeKind, type AdDecision, type AdEvent, type AdFinding, type AdGroupMembers, type AdOu, type AdPolicy, type AdRun, type AdState, type ApiError } from "../api";
 import type { Ctx } from "../App";
+import { auditAccountColumns, auditEventColumns, auditFindingColumns, auditLogonColumns, auditAccountState, useAuditColumns, type AuditColumn } from "../components/AdAuditColumnFilters";
 import { AdAuditFilters, MAX_EXCLUDED_GROUPS } from "../components/AdAuditFilters";
-import { AdKrbtgtCard } from "../components/AdKrbtgtCard";
 import { CompactList } from "../components/CompactList";
 import { Modal } from "../components/Dialogs";
 import { FilterBar } from "../components/FilterBar";
@@ -29,24 +29,27 @@ const SRC_RU: Record<string, string> = { dc: "lastLogon всех контрол�
 const BUCKETS: [string, string, string][] = [["gt180", "более 180 дней", "critical"], ["le180", "90–180 дней", "high"], ["le90", "30–90 дней", "warning"], ["le30", "до 30 дней", "ok"], ["unknown", "дата неизвестна", "none"]];
 
 type Report = { params: Record<string, unknown>; title: string };
-type AuditScope = { run: string; include: boolean; exclude: readonly string[] };
+type AuditScope = { run: string; include: boolean; exclude: readonly string[]; excludeOus: readonly string[]; setExcludedOus: (ous: readonly string[]) => void };
+const MAX_EXCLUDED_OUS = 16;
+const NO_OUS: readonly string[] = [];
 const days = (n: number | null | undefined) => (n === null || n === undefined ? "" : `${num(n)} ${plural(n, "день", "дня", "дней")}`);
 const ouLabel = (ou: string) => ou || "корень домена";
 
 // подразделения проверки — один запрос на проверку за сеанс страницы (список для подсказок и обзора)
 const ousCache = new Map<string, Promise<AdOu[]>>();
-function useOus(run: string, include: boolean, exclude: readonly string[]): AdOu[] | null {
+function useOus(run: string, include: boolean, exclude: readonly string[], excludeOus = NO_OUS): AdOu[] | null {
   const [v, setV] = useState<AdOu[] | null>(null);
   useEffect(() => {
     const key = `${run}:${include}`;
-    let p = exclude.length ? undefined : ousCache.get(key);
+    const reuse = !exclude.length && !excludeOus.length;
+    let p = reuse ? ousCache.get(key) : undefined;
     if (!p) {
-      p = api.adaudit.ous(run || undefined, include, exclude).then((r) => r.items);
-      if (!exclude.length) { ousCache.set(key, p); p.catch(() => ousCache.delete(key)); }
+      p = api.adaudit.ous(run || undefined, include, exclude, excludeOus).then((r) => r.items);
+      if (reuse) { ousCache.set(key, p); p.catch(() => ousCache.delete(key)); }
     }
     let live = true; p.then((x) => { if (live) setV(x); }).catch(() => { if (live) setV([]); });
     return () => { live = false; };
-  }, [run, include, exclude]);
+  }, [run, include, exclude, excludeOus]);
   return v;
 }
 
@@ -70,6 +73,32 @@ function OuField({ value, onChange, run, include, exclude }: { value: string; on
   );
 }
 
+function ExcludeOuField({ run, include, exclude, excludeOus, setExcludedOus }: AuditScope) {
+  const ous = useOus(run, include, exclude);
+  const selected = new Set(excludeOus.map((ou) => ou.toLowerCase()));
+  const paths = new Set<string>();
+  for (const { ou } of ous ?? []) {
+    const parts = ou.split("/");
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const path = parts.slice(0, depth).join("/");
+      if (path && !selected.has(path.toLowerCase())) paths.add(path);
+    }
+  }
+  const available = [...paths].sort((a, b) => a.localeCompare(b, "ru"));
+  const full = excludeOus.length >= MAX_EXCLUDED_OUS;
+  return <label className="field">Исключая OU
+    <select value="" aria-label="Исключая OU" title="Исключает подразделение со всеми вложенными OU" disabled={full || !available.length}
+      onChange={(e) => { if (e.target.value) setExcludedOus([...excludeOus, e.target.value]); }}>
+      <option value="">{full ? "Достигнут предел выбора" : available.length ? "Выберите подразделение" : ous ? "Нет подразделений" : "Загрузка…"}</option>
+      {available.map((ou) => <option key={ou} value={ou}>{ou}</option>)}
+    </select>
+  </label>;
+}
+
+function excludedOuChips(excludeOus: readonly string[], setExcludedOus: AuditScope["setExcludedOus"]) {
+  return excludeOus.map((ou) => ({ id: `exclude-ou:${ou}`, label: `Исключая OU: ${ou}`, onRemove: () => setExcludedOus(excludeOus.filter((value) => value !== ou)) }));
+}
+
 /** Раздел «Аудит домена»: ежемесячная и квартальная проверка учётных записей AD, замечания с решениями, карточка учётной записи, смена и сброс пароля по журналам контроллеров. Только чтение домена. */
 export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
@@ -79,8 +108,11 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
   const encodedGroups = JSON.stringify(sp.getAll("exclude_group"));
   const exclude = useMemo(() => [...new Set((JSON.parse(encodedGroups) as string[]).filter((key) => key.length && key.length <= 512))]
     .slice(0, MAX_EXCLUDED_GROUPS), [encodedGroups]);
+  const encodedOus = JSON.stringify(sp.getAll("exclude_ou"));
+  const excludeOus = useMemo(() => [...new Set((JSON.parse(encodedOus) as string[]).filter((ou) => ou && ou.length <= 1000))]
+    .slice(0, MAX_EXCLUDED_OUS), [encodedOus]);
   const runScope = `${run}:${include}`;
-  const [state, setState] = useState<{ runScope: string; exclude: readonly string[]; data: AdState } | null>(null);
+  const [state, setState] = useState<{ runScope: string; exclude: readonly string[]; excludeOus: readonly string[]; data: AdState } | null>(null);
   const st = state?.runScope === runScope ? state.data : null;
   const [err, setErr] = useState("");
   const seq = useRef(0);
@@ -90,25 +122,40 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
   const [toast, show] = useToast();
   const load = useCallback(() => {
     const request = ++seq.current;
-    return api.adaudit.state(run || undefined, include, exclude)
-      .then((data) => { if (request === seq.current) { setState({ runScope, exclude, data }); setErr(""); } })
+    return api.adaudit.state(run || undefined, include, exclude, excludeOus)
+      .then((data) => { if (request === seq.current) { setState({ runScope, exclude, excludeOus, data }); setErr(""); } })
       .catch((e) => { if (request === seq.current) setErr((e as ApiError).message); });
-  }, [run, include, runScope, exclude]);
+  }, [run, include, runScope, exclude, excludeOus]);
   useEffect(() => { void load(); }, [load]);
   const busy = !!st && (st.requested || st.last?.status === "running");
   useEffect(() => { if (!busy) return; const t = window.setInterval(() => void load(), 8000); return () => window.clearInterval(t); }, [busy, load]);
-  const go = (t: Tab, extra: Record<string, string> = {}) => setSp((p) => { p.set("tab", t); for (const [k, v] of Object.entries(extra)) { if (v) p.set(k, v); else p.delete(k); } return p; });
+  const go = (t: Tab, extra: Record<string, string> = {}) => setSp((p) => {
+    p.set("tab", t);
+    if (extra.code === "krbtgt_overdue") {
+      for (const key of [...p.keys()]) {
+        if (key.startsWith("ada_findings_") || ["finding_q", "finding_status", "finding_category", "finding_state"].includes(key)) p.delete(key);
+      }
+    }
+    for (const [k, v] of Object.entries(extra)) { if (v) p.set(k, v); else p.delete(k); }
+    return p;
+  });
   const start = async (kind: "manual" | "quarterly") => { try { await api.adaudit.run(kind); show(kind === "quarterly" ? "Квартальная проверка поставлена в очередь" : "Проверка поставлена в очередь"); void load(); } catch (e) { show((e as ApiError).message, "error"); } };
   const latest = st?.latest ?? null;
   const viewing = run && latest && run !== latest.id;
   const snapshot = run || latest?.id || "";
-  const open = (r: Report) => setReport({ ...r, params: { ...r.params, run: snapshot, include_inactive: include, ...(exclude.length && r.params.view !== "krbtgt" ? { exclude_group: exclude } : {}) } });
+  const open = (r: Report) => setReport({ ...r, params: { ...r.params, run: snapshot, include_inactive: include, ...(exclude.length && r.params.view !== "krbtgt" ? { exclude_group: exclude } : {}), ...(excludeOus.length && r.params.view !== "krbtgt" ? { exclude_ou: excludeOus } : {}) } });
   const setGroups = (keys: readonly string[]) => {
     setAcc(null);
     setReport(null);
     setSp((p) => { p.delete("exclude_group"); keys.forEach((key) => p.append("exclude_group", key)); return p; });
   };
-  const auditScope = { run: snapshot, include, exclude };
+  const setExcludedOus = (ous: readonly string[]) => {
+    setAcc(null);
+    setReport(null);
+    setSp((p) => { p.delete("exclude_ou"); ous.forEach((ou) => p.append("exclude_ou", ou)); return p; });
+  };
+  const auditScope = { run: snapshot, include, exclude, excludeOus, setExcludedOus };
+  const scopeReady = state?.exclude === exclude && state.excludeOus === excludeOus;
   return (
     <section className="adaudit">
       <PageHead title="Аудит домена" lede="Регулярная проверка учётных записей Active Directory: пароли и сроки, активность, привилегированные и сервисные учётные записи, смена и сброс пароля. Раздел только читает домен и ничего в нём не меняет.">
@@ -129,8 +176,8 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
         <div className="card"><Empty icon="users" title="Проверок домена ещё не было" action={<button className="btn primary" disabled={busy} onClick={() => void start("manual")}>{busy ? "Идёт проверка…" : "Запустить первую проверку"}</button>}>
           Раздел использует подключение LDAPS из «Администрирование → Источники данных → Каталог LDAPS» (только чтение). Сроки паролей, категории учётных записей и расписание — в «Администрирование → Аудит домена».</Empty></div>)}
       {st && latest && <>
-        <Tabs label="Раздел аудита" value={tab} onChange={(t) => go(t, { code: "", bucket: "" })} items={TABS.map((t) => ({ ...t, count: t.id === "findings" && state?.exclude === exclude ? st.open ?? undefined : undefined }))} />
-        {tab === "overview" && (state?.exclude === exclude ? <Overview st={st} {...auditScope} go={go} report={open} /> : !err && <div className="card"><SkelRows rows={4} cols={4} /></div>)}
+        <Tabs label="Раздел аудита" value={tab} onChange={(t) => go(t, { code: "", bucket: "" })} items={TABS.map((t) => ({ ...t, count: t.id === "findings" && scopeReady ? st.open ?? undefined : undefined }))} />
+        {tab === "overview" && (scopeReady ? <Overview st={st} {...auditScope} go={go} report={open} /> : !err && <div className="card"><SkelRows rows={4} cols={4} /></div>)}
         {tab === "findings" && <FindingsView st={st} {...auditScope} onOpen={setAcc} report={open} />}
         {tab === "accounts" && <AccountsView key={`a:${include}`} {...auditScope} onOpen={setAcc} report={open} views={[["", include ? "Все состояния" : "Активные"], ...(include ? [["enabled", "Активные"], ["disabled", "Отключённые"]] as [string, string][] : []),
           ["with_findings", "С замечаниями"], ["must_change", "Сменить при входе"]]} reportView={(v) => (v === "enabled" ? "active" : "accounts")} cats />}
@@ -141,13 +188,13 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
         {tab === "changes" && <ChangesView {...auditScope} onOpen={setAcc} report={open} />}
         {tab === "resets" && <ResetsView st={st} {...auditScope} onOpen={setAcc} report={open} onImported={load} />}
         {tab === "catalog" && <>
-          <p className="muted small fbar-note">Живой поиск LDAP. Отбор по состоянию и группам действует на сохранённые проверки аудита.</p>
+          <p className="muted small fbar-note">Живой поиск LDAP. Отбор по состоянию, группам и OU действует на сохранённые проверки аудита.</p>
           <AdTab sel={adSel} setSel={setAdSel} canReport activityDays={ctx.me.activity_days} exchangeOk={false} onOpenPerson={() => undefined} />
         </>}
         {tab === "policy" && <PolicyView st={st} onSaved={load} />}
         {tab === "runs" && <RunsView include={include} current={run || latest.id} onPick={(id) => setSp((p) => { if (id === latest.id) p.delete("run"); else p.set("run", id); p.set("tab", "overview"); return p; })} />}
       </>}
-      {acc && <AccountPanel guid={acc} run={snapshot} include={include} onClose={() => setAcc(null)} onChanged={load} onCatalog={(g) => { setAcc(null); setAdSel({ t: "u", ref: g }); go("catalog"); }} />}
+      {acc && <AccountPanel guid={acc} {...auditScope} onClose={() => setAcc(null)} onChanged={load} onCatalog={(g) => { setAcc(null); setAdSel({ t: "u", ref: g }); go("catalog"); }} />}
       {report && <QuickReportPanel kind="quick_adaudit" title={report.title} lede="Отчёт по сохранённой проверке домена: учётные записи, даты, основания, категория, статус и решения администратора" params={report.params}
         options={{}} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(null)} />}
       {toast}
@@ -169,7 +216,8 @@ function RunLine({ st, viewing, run, onBack }: { st: AdState; viewing: boolean; 
   );
 }
 
-function Overview({ st, run, include, exclude, go, report }: AuditScope & { st: AdState; go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
+function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
+  const { include } = scope;
   const r = st.viewed ?? st.latest;
   if (!r) return null;
   const s = r.stats as Record<string, number>;
@@ -185,15 +233,14 @@ function Overview({ st, run, include, exclude, go, report }: AuditScope & { st: 
         <div className="meter"><button type="button" className="meter-link" onClick={() => go("findings", { severity: "high" })}><span className="l">Критических и высоких</span><span className={`v ${crit ? "bad-text" : ""}`}>{num(crit)}</span><span className="t">открытых замечаний</span></button></div>
         <div className="meter"><button type="button" className="meter-link" onClick={() => go("findings", { carried: "1" })}><span className="l">С прошлых проверок</span><span className={`v ${st.carried ? "warn-text" : ""}`}>{num(st.carried)}</span><span className="t">{s.prev_run ? `новых ${num(v("new_since_prev"))}, устранено ${num(v("fixed_since_prev"))}` : "первая проверка — сравнивать не с чем"}</span></button></div>
       </div>
-      {st.krbtgt && <AdKrbtgtCard value={st.krbtgt} onReport={() => report({ title: "Состояние пароля KRBTGT", params: { view: "krbtgt" } })} />}
       <div className="split ada-split">
         <div className="card">
           <div className="card-head"><h2>Что требует внимания</h2><div className="spacer" /><button className="btn mini" onClick={() => report({ title: "Результаты проверки домена", params: { view: "audit" } })}><Icon name="file" size={15} />Отчёт о проверке</button></div>
           {st.by_code.length === 0 ? <p className="muted">Замечаний нет.</p> : (
             <ul className="ada-issues">{st.by_code.map((c) => (
-              <li key={c.code}><button type="button" className="ada-issue" onClick={() => go("findings", { code: c.code })}>
+              <li key={c.code}><button type="button" className="ada-issue" onClick={() => go("findings", { code: c.code, ou: "", severity: "", carried: "", gone: "", decision: "" })}>
                 <span className={`badge ${SEV_TONE[c.severity]}`}>{SEV_RU[c.severity]}</span>
-                <span className="ada-issue-t">{c.title}{c.status === "review" && <span className="sub muted">требует дополнительной проверки</span>}</span>
+                <span className="ada-issue-t">{c.title}{c.code === "krbtgt_overdue" && st.krbtgt?.password_set_at && <span className="sub muted">Последняя смена {fmtDate(st.krbtgt.password_set_at)} · {days(st.krbtgt.age_days)}</span>}{c.status === "review" && <span className="sub muted">требует дополнительной проверки</span>}</span>
                 <span className="ada-issue-n"><b>{num(c.open + c.in_progress)}</b>{c.exception > 0 && <span className="sub muted">+{num(c.exception)} искл.</span>}</span>
               </button></li>))}</ul>)}
         </div>
@@ -219,15 +266,15 @@ function Overview({ st, run, include, exclude, go, report }: AuditScope & { st: 
           </div>
         </div>
       </div>
-      <OusCard run={run} include={include} exclude={exclude} go={go} report={report} />
+      <OusCard {...scope} go={go} report={report} />
       {!!r.notes?.length && <details className="disclosure"><summary>Примечания проверки ({r.notes.length})</summary><ul className="small">{r.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
     </>
   );
 }
 
 /** Обзор: подразделения (OU), где больше всего замечаний, требующих внимания, — переход к замечаниям и учётным записям подразделения. */
-function OusCard({ run, include, exclude, go, report }: AuditScope & { go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
-  const ous = useOus(run, include, exclude);
+function OusCard({ run, include, exclude, excludeOus, go, report }: AuditScope & { go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
+  const ous = useOus(run, include, exclude, excludeOus);
   const [all, setAll] = useState(false);
   const withF = useMemo(() => (ous ?? []).filter((o) => o.open), [ous]);
   if (!ous || ous.length < 2) return null;
@@ -279,65 +326,80 @@ function DecisionForm({ keys, init, onDone, onCancel }: { keys: string[]; init?:
   );
 }
 
-function FindingsView({ st, run, include, exclude, onOpen, report }: AuditScope & { st: AdState; onOpen: (g: string) => void; report: (r: Report) => void }) {
+function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, onOpen, report }: AuditScope & { st: AdState; onOpen: (g: string) => void; report: (r: Report) => void }) {
   const [sp, setSp] = useSearchParams();
   const code = sp.get("code") ?? ""; const severity = sp.get("severity") ?? ""; const carried = sp.get("carried") === "1"; const gone = sp.get("gone") === "1"; const ou = sp.get("ou") ?? "";
-  const set = (k: string, v: string) => setSp((p) => { if (v) p.set(k, v); else p.delete(k); return p; });
-  const [q, setQ] = useKept("ada.f.q", ""); const [applied, setApplied] = useState(q);
-  const [status, setStatus] = useKept<"" | "violation" | "review">("ada.f.status", "");
-  const [cat, setCat] = useKept("ada.f.cat", ""); const [decision, setDecision] = useState(sp.get("decision") ?? "unresolved");
-  const [selectedState, setAstate] = useKept<"" | "enabled" | "disabled">("ada.f.astate", "");
-  const astate = include ? selectedState : "";
-  const filter = { include_inactive: include, q: applied, code, severity: severity === "high" ? "high_or_critical" : severity,
-    status, category: cat, decision: gone ? "" : decision, carried, gone, ou, state: astate };
+  const set = (k: string, v: string, replace = false) => setSp((p) => { if (v) p.set(k, v); else p.delete(k); return p; }, { replace });
+  const q = sp.get("finding_q") ?? "";
+  const [applied, setApplied] = useState(q);
+  const status = sp.get("finding_status") ?? "";
+  const cat = sp.get("finding_category") ?? "";
+  const decision = sp.get("decision") ?? "unresolved";
+  const astate = include ? sp.get("finding_state") ?? "" : "";
+  const columns = useAuditColumns("findings", auditFindingColumns);
+  const filter = { ...columns.values, include_inactive: include, q: applied, code, severity: severity === "high" ? "high_or_critical" : severity,
+    status, category: cat, decision: gone || decision === "all" ? "" : decision, carried, gone, ou, state: astate };
   const [sel, setSel] = useState<string[]>([]); const [deciding, setDeciding] = useState(false);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  useEffect(() => { setSel([]); setDeciding(false); }, [exclude]);
-  const list = useInfinite<AdFinding>(`ada-f:${run}`, [applied, code, severity, status, cat, decision, carried, gone, ou, astate, run, include, exclude], (offset, limit) =>
-    api.adaudit.findings({ run: run || undefined, ...filter, exclude_group: exclude, offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
+  useEffect(() => { setSel([]); setDeciding(false); }, [applied, code, severity, status, cat, decision, carried, gone, ou, astate, run, include, exclude, excludeOus, columns.key]);
+  const list = useInfinite<AdFinding>(`ada-f:${run}`, [applied, code, severity, status, cat, decision, carried, gone, ou, astate, run, include, exclude, excludeOus, columns.key], (offset, limit) =>
+    api.adaudit.findings({ run: run || undefined, ...filter, exclude_group: exclude, exclude_ou: excludeOus, offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
   const toggle = (k: string) => setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]));
   const title = st.by_code.find((c) => c.code === code)?.title;
-  const keys = list.items.map((f) => f.key); const allSel = keys.length > 0 && keys.every((k) => sel.includes(k));
+  const keys = list.items.filter((f) => f.guid).map((f) => f.key); const allSel = keys.length > 0 && keys.every((k) => sel.includes(k));
   return (
     <>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Логин, имя или подразделение", label: "Поиск замечаний" }}
+      <FilterBar search={{ value: q, onChange: (v) => set("finding_q", v, true), placeholder: "Логин, имя или подразделение", label: "Поиск замечаний" }}
         primary={<>
-          <Segmented label="Статус проверки" value={status} onChange={setStatus} options={[["", "Все"], ["violation", "Нарушения"], ["review", "Требуют проверки"]]} />
-          <label className="field">Решение<select value={gone ? "gone" : decision} onChange={(e) => { if (e.target.value === "gone") set("gone", "1"); else { set("gone", ""); setDecision(e.target.value); } }}>
-            <option value="unresolved">Не решённые</option><option value="">Все</option><option value="open">Без решения</option><option value="in_progress">В работе</option><option value="exception">Исключения</option><option value="fixed">Отмечены устранёнными, но найдены снова</option><option value="gone">Устранены с прошлой проверки</option></select></label>
+          <Segmented label="Статус проверки" value={status} onChange={(v) => set("finding_status", v)} options={[["", "Все"], ["violation", "Нарушения"], ["review", "Требуют проверки"]]} />
+          <label className="field">Решение<select value={gone ? "gone" : decision} onChange={(e) => {
+            const value = e.target.value;
+            setSp((p) => {
+              if (value === "gone") p.set("gone", "1");
+              else { p.delete("gone"); p.set("decision", value); }
+              return p;
+            });
+          }}>
+            <option value="unresolved">Не решённые</option><option value="all">Все</option><option value="open">Без решения</option><option value="in_progress">В работе</option><option value="exception">Исключения</option><option value="fixed">Отмечены устранёнными, но найдены снова</option><option value="gone">Устранены с прошлой проверки</option></select></label>
         </>}
         more={<>
           <label className="field">Замечание<select value={code} onChange={(e) => set("code", e.target.value)}><option value="">Все</option>{code && !title && <option value={code}>Нет в текущей выборке</option>}{st.by_code.map((c) => <option key={c.code} value={c.code}>{c.title}</option>)}</select></label>
           <label className="field">Важность<select value={severity} onChange={(e) => set("severity", e.target.value)}><option value="">Любая</option><option value="high">Критическая и высокая</option><option value="critical">Критическая</option><option value="medium">Средняя</option><option value="low">Низкая</option></select></label>
-          <label className="field">Категория<select value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>
+          <label className="field">Категория<select value={cat} onChange={(e) => set("finding_category", e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>
           <OuField value={ou} onChange={(v) => set("ou", v)} run={run} include={include} exclude={exclude} />
-          {include && <label className="field">Учётная запись<select value={astate} onChange={(e) => setAstate(e.target.value as "" | "enabled" | "disabled")}><option value="">Любая</option><option value="enabled">Активная</option><option value="disabled">Отключённая</option></select></label>}
+          <ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />
+          {include && <label className="field">Учётная запись<select value={astate} onChange={(e) => set("finding_state", e.target.value)}><option value="">Любая</option><option value="enabled">Активная</option><option value="disabled">Отключённая</option></select></label>}
           <label className="check"><input type="checkbox" className="switch" checked={carried} onChange={(e) => set("carried", e.target.checked ? "1" : "")} />Остались с прошлых проверок</label>
-        </>} moreActive={[code, severity, cat, ou, astate, carried ? "1" : ""].filter(Boolean).length}
-        chips={[...(code ? [{ id: "code", label: title ?? code, onRemove: () => set("code", "") }] : []), ...(severity ? [{ id: "sev", label: severity === "high" ? "Критические и высокие" : `Важность: ${SEV_RU[severity]}`, onRemove: () => set("severity", "") }] : []),
+          {columns.controls}
+        </>} moreActive={[code, severity, cat, ou, astate, carried ? "1" : ""].filter(Boolean).length + excludeOus.length + columns.chips.length}
+        chips={[...excludedOuChips(excludeOus, setExcludedOus), ...(code ? [{ id: "code", label: title ?? code, onRemove: () => set("code", "") }] : []), ...(severity ? [{ id: "sev", label: severity === "high" ? "Критические и высокие" : `Важность: ${SEV_RU[severity]}`, onRemove: () => set("severity", "") }] : []),
           ...(carried ? [{ id: "car", label: "С прошлых проверок", onRemove: () => set("carried", "") }] : []), ...(gone ? [{ id: "gone", label: "Устранены с прошлой проверки", onRemove: () => set("gone", "") }] : []),
-          ...(cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => setCat("") }] : []), ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => set("ou", "") }] : []),
-          ...(astate ? [{ id: "ast", label: astate === "enabled" ? "Активные учётные записи" : "Отключённые учётные записи", onRemove: () => setAstate("") }] : [])]}
-        onReset={() => { setQ(""); setStatus(""); setCat(""); setAstate(""); setSp((p) => { ["code", "severity", "carried", "gone", "ou"].forEach((k) => p.delete(k)); return p; }); }}
+          ...(cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => set("finding_category", "") }] : []), ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => set("ou", "") }] : []),
+          ...(astate ? [{ id: "ast", label: astate === "enabled" ? "Активные учётные записи" : "Отключённые учётные записи", onRemove: () => set("finding_state", "") }] : []), ...columns.chips]}
+        onReset={() => setSp((p) => {
+          ["code", "severity", "carried", "gone", "ou", "exclude_ou", "decision", "finding_q", "finding_status", "finding_category", "finding_state"].forEach((k) => p.delete(k));
+          columns.clear(p);
+          return p;
+        })}
         count={{ n: list.initial ? null : list.total, noun: ["замечание", "замечания", "замечаний"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={{ disabled: list.refreshing, onClick: () => report({ title: title ? `Замечания: ${title}` : "Замечания аудита домена", params: { view: "findings", ...filter } }) }} />
+        report={{ disabled: list.refreshing || columns.editing || q !== applied, onClick: () => report({ title: title ? `Замечания: ${title}` : "Замечания аудита домена", params: { view: "findings", ...filter } }) }} />
       {sel.length > 0 && !gone && !list.refreshing && <div className="ada-bulk"><span><b>{sel.length}</b> {plural(sel.length, "замечание выбрано", "замечания выбраны", "замечаний выбрано")}</span><button className="btn mini primary" onClick={() => setDeciding(true)}>Решение…</button><button className="btn mini ghost" onClick={() => setSel([])}>Снять выбор</button></div>}
       {deciding && <Modal title={`Решение по ${sel.length} ${plural(sel.length, "замечанию", "замечаниям", "замечаниям")}`} onClose={() => setDeciding(false)}>
         <DecisionForm keys={sel} onCancel={() => setDeciding(false)} onDone={() => { setDeciding(false); setSel([]); list.reload(); }} /></Modal>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : !list.items.length ? <Empty icon="check" title={gone ? "Устранённых с прошлой проверки нет" : "Замечаний нет"}>Измените условия отбора.</Empty> : (
           <table className="table">
-            <thead><tr>{!gone && <th className="check"><input type="checkbox" aria-label="Выбрать все загруженные замечания" checked={allSel} disabled={list.refreshing} onChange={() => setSel(allSel ? [] : keys)} /></th>}<th>Важность</th><th>Учётная запись</th><th className="hide-sm">Категория</th><th>Замечание</th><th className="hide-md">Обнаружено</th><th>Решение</th></tr></thead>
+            <thead><tr>{!gone && <th className="check"><input type="checkbox" aria-label="Выбрать все загруженные замечания" checked={allSel} disabled={list.refreshing || !keys.length} onChange={() => setSel(allSel ? [] : keys)} /></th>}<th>Важность</th><th>Учётная запись</th><th className="hide-sm">Категория</th><th>Замечание</th><th className="hide-md">Обнаружено</th><th>Решение</th></tr></thead>
             <tbody>{list.items.map((f) => (
-              <tr key={f.key} className={`${f.code === "reset" ? "row-bad" : ""} ${sel.includes(f.key) ? "sel" : ""}`}>
-                {!gone && <td className="check"><input type="checkbox" aria-label={`Выбрать: ${f.login}, ${f.title}`} checked={sel.includes(f.key)} disabled={list.refreshing} onChange={() => toggle(f.key)} /></td>}
+              <tr key={f.key} className={`${f.code === "reset" || f.code === "krbtgt_overdue" ? "row-bad" : ""} ${sel.includes(f.key) ? "sel" : ""}`}>
+                {!gone && <td className="check">{f.guid && <input type="checkbox" aria-label={`Выбрать: ${f.login}, ${f.title}`} checked={sel.includes(f.key)} disabled={list.refreshing} onChange={() => toggle(f.key)} />}</td>}
                 <td><SevBadge s={f.severity} />{f.status === "review" && <span className="sub small muted">проверить</span>}</td>
-                <td><button type="button" className="link-btn strong-link" onClick={() => onOpen(f.guid)}>{f.login}</button>{f.name && f.name !== f.login && <span className="sub">{f.name}</span>}
-                  <OuSub ou={f.ou} onPick={(v) => set("ou", v)} />{f.acc_state && f.acc_state !== "активна" && <span className="sub small muted">{f.acc_state}</span>}</td>
+                <td>{f.guid ? <button type="button" className="link-btn strong-link" onClick={() => onOpen(f.guid)}>{f.login}</button> : <b>{f.login}</b>}{f.name && f.name !== f.login && <span className="sub">{f.name}</span>}
+                  {f.guid && <OuSub ou={f.ou} onPick={(v) => set("ou", v)} />}{f.acc_state && f.acc_state !== "активна" && <span className="sub small muted">{f.acc_state}</span>}</td>
                 <td className="hide-sm small">{f.category_ru}</td>
                 <td className="ada-basis"><b>{f.title}</b><span className="sub small">{f.basis}</span></td>
                 <td className="hide-md small nowrap">{fmtDate(f.first_seen)}{f.runs_n > 1 && <span className="sub warn-text">{f.runs_n}-я проверка подряд</span>}</td>
-                <td><DecisionBadge d={f.decision} /></td>
+                <td>{f.guid ? <DecisionBadge d={f.decision} /> : <button type="button" className="link-btn small" onClick={() => report({ title: "Состояние пароля KRBTGT", params: { view: "krbtgt" } })}>Отчёт</button>}</td>
               </tr>))}</tbody>
           </table>)}
       </div>
@@ -365,17 +427,18 @@ function AccountRow({ a, onOpen, onOu }: { a: AdAccount; onOpen: (g: string) => 
   );
 }
 
-function AccountsView({ run, include, exclude, onOpen, report, views, reportView, cats, catViews, sortDefault = "risk" }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void; views?: [string, string][]; reportView: (v: string) => string;
+function AccountsView({ run, include, exclude, excludeOus, setExcludedOus, onOpen, report, views, reportView, cats, catViews, sortDefault = "risk" }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void; views?: [string, string][]; reportView: (v: string) => string;
   cats?: boolean; catViews?: boolean; sortDefault?: string }) {
   const [sp, setSp] = useSearchParams();
   const ou = sp.get("ou") ?? ""; const setOu = (v: string) => setSp((p) => { if (v) p.set("ou", v); else p.delete("ou"); return p; });
   const [q, setQ] = useState(""); const [applied, setApplied] = useState("");
   const [view, setView] = useState(views?.[0]?.[0] ?? "");
   const [cat, setCat] = useState(sp.get("cat") ?? (catViews ? "admin" : ""));
+  const columns = useAuditColumns(catViews ? "privileged" : sortDefault === "idle" ? "activity" : "accounts", auditAccountColumns);
   const [sort, setSort] = useState(sortDefault); const [desc, setDesc] = useState(true);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<AdAccount>(`ada-a:${run}:${catViews ? "p" : views?.[0]?.[0] ?? ""}`, [applied, view, cat, sort, desc, ou, run, include, exclude], (offset, limit) =>
-    api.adaudit.accounts({ run: run || undefined, q: applied, view, category: cat, sort, desc, ou, include_inactive: include, exclude_group: exclude, offset, limit }) as unknown as Promise<Chunk<AdAccount>>);
+  const list = useInfinite<AdAccount>(`ada-a:${run}:${catViews ? "p" : views?.[0]?.[0] ?? ""}`, [applied, view, cat, sort, desc, ou, run, include, exclude, excludeOus, columns.key], (offset, limit) =>
+    api.adaudit.accounts({ ...columns.values, run: run || undefined, q: applied, view, category: cat, sort, desc, ou, include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, offset, limit }) as unknown as Promise<Chunk<AdAccount>>);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   return (
     <>
@@ -385,12 +448,12 @@ function AccountsView({ run, include, exclude, onOpen, report, views, reportView
           {catViews && <Segmented label="Категория" value={cat as AdCategory} onChange={(v) => setCat(v)} options={[["admin", "Административные"], ["service", "Сервисные"], ["temp", "Временные"], ["contractor", "Подрядчики"], ["undefined", "Не определено"]]} />}
           {cats && <label className="field">Категория<select value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>}
         </>}
-        more={<OuField value={ou} onChange={setOu} run={run} include={include} exclude={exclude} />} moreActive={ou ? 1 : 0}
-        chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(cats && cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => setCat("") }] : []),
-          ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => setOu("") }] : [])]}
-        onReset={() => { setQ(""); setOu(""); if (cats) setCat(""); }}
+        more={<><OuField value={ou} onChange={setOu} run={run} include={include} exclude={exclude} /><ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />{columns.controls}</>} moreActive={(ou ? 1 : 0) + excludeOus.length + columns.chips.length}
+        chips={[...excludedOuChips(excludeOus, setExcludedOus), ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(cats && cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => setCat("") }] : []),
+          ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => setOu("") }] : []), ...columns.chips]}
+        onReset={() => { setQ(""); if (cats) setCat(""); setView(views?.[0]?.[0] ?? ""); setSp((p) => { p.delete("ou"); p.delete("exclude_ou"); columns.clear(p); return p; }); }}
         count={{ n: list.initial ? null : list.total, noun: ["учётная запись", "учётные записи", "учётных записей"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={{ disabled: list.refreshing, onClick: () => report({ title: "Учётные записи домена", params: { view: reportView(view), account_view: view, q: applied, category: cat, ou } }) }} />
+        report={{ disabled: list.refreshing || columns.editing || q !== applied, onClick: () => report({ title: "Учётные записи домена", params: { ...columns.values, view: reportView(view), account_view: view, q: applied, category: cat, ou } }) }} />
       {catViews && cat === "service" && <p className="muted small fbar-note">Сервисным учётным записям допускается бессрочный пароль только как согласованное исключение с ручной сменой не реже раза в 180 дней; ответственный и назначение должны быть указаны (manager или info, Description).</p>}
       {catViews && cat === "undefined" && <p className="muted small fbar-note">Категория не определена: признаков недостаточно или они противоречат друг другу. Откройте карточку и назначьте категорию вручную.</p>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -407,20 +470,32 @@ function AccountsView({ run, include, exclude, onOpen, report, views, reportView
   );
 }
 
-function PasswordsView({ run, include, exclude, onOpen, report, policy }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void; policy: AdState["policy"] }) {
+function PasswordsView({ run, include, exclude, excludeOus, setExcludedOus, onOpen, report, policy }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void; policy: AdState["policy"] }) {
   const [sp, setSp] = useSearchParams();
   const bucket = sp.get("bucket") ?? "";
   const mode = bucket ? "age" : "pne";
-  const list = useInfinite<AdAccount>(`ada-p:${run}`, [bucket, run, include, exclude], (offset, limit) =>
-    api.adaudit.accounts({ run: run || undefined, view: bucket ? "" : "pne", bucket, include_inactive: include, exclude_group: exclude, sort: "pwd_age", desc: true, offset, limit }) as unknown as Promise<Chunk<AdAccount>>);
+  const set = (key: string, value: string) => setSp((p) => { if (value) p.set(key, value); else p.delete(key); return p; });
+  const ou = sp.get("ou") ?? ""; const cat = sp.get("pwd_category") ?? "";
+  const [q, setQ] = useState(""); const [applied, setApplied] = useState("");
+  useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
+  const columns = useAuditColumns("passwords", auditAccountColumns);
+  const filters = { ...columns.values, q: applied, ou, category: cat, bucket };
+  const list = useInfinite<AdAccount>(`ada-p:${run}`, [bucket, run, include, exclude, applied, ou, cat, columns.key], (offset, limit) =>
+    api.adaudit.accounts({ ...filters, run: run || undefined, view: bucket ? "" : "pne", include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, sort: "pwd_age", desc: true, offset, limit }) as unknown as Promise<Chunk<AdAccount>>);
   return (
     <>
-      <div className="toolbar">
-        <Segmented label="Проверка паролей" value={mode} onChange={(m) => setSp((p) => { if (m === "pne") p.delete("bucket"); else p.set("bucket", "gt180"); return p; })} options={[["pne", "Бессрочный пароль"], ["age", "Давность смены"]]} />
-        {mode === "age" && <Segmented label="Давность" value={bucket} onChange={(b) => setSp((p) => { p.set("bucket", b); return p; })} options={BUCKETS.map(([k, l]) => [k, l] as [string, string])} />}
-        <div className="spacer" />
-        <button className="btn mini primary" disabled={list.refreshing} onClick={() => report({ title: mode === "pne" ? "Пароль без срока действия" : "Давность смены паролей", params: { view: mode === "pne" ? "pne" : "pwd_age", bucket } })}><Icon name="file" size={15} />Сформировать отчёт</button>
-      </div>
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Логин, имя, описание, отдел, OU", label: "Поиск учётных записей" }}
+        primary={<><Segmented label="Проверка паролей" value={mode} onChange={(m) => set("bucket", m === "pne" ? "" : "gt180")} options={[["pne", "Бессрочный пароль"], ["age", "Давность смены"]]} />
+          {mode === "age" && <Segmented label="Давность" value={bucket} onChange={(b) => set("bucket", b)} options={BUCKETS.map(([k, l]) => [k, l] as [string, string])} />}</>}
+        more={<><label className="field">Категория<select value={cat} onChange={(e) => set("pwd_category", e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>
+          <OuField value={ou} onChange={(v) => set("ou", v)} run={run} include={include} exclude={exclude} />
+          <ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />{columns.controls}</>}
+        moreActive={excludeOus.length + columns.chips.length + Number(!!cat) + Number(!!ou)}
+        chips={[...excludedOuChips(excludeOus, setExcludedOus), ...columns.chips, ...(cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => set("pwd_category", "") }] : []),
+          ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => set("ou", "") }] : [])]}
+        onReset={() => { setQ(""); setSp((p) => { p.delete("bucket"); p.delete("pwd_category"); p.delete("ou"); p.delete("exclude_ou"); columns.clear(p); return p; }); }}
+        count={{ n: list.initial ? null : list.total, noun: ["учётная запись", "учётные записи", "учётных записей"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
+        report={{ disabled: list.refreshing || columns.editing || q !== applied, onClick: () => report({ title: mode === "pne" ? "Пароль без срока действия" : "Давность смены паролей", params: { ...filters, view: mode === "pne" ? "pne" : "pwd_age" } }) }} />
       <p className="muted small fbar-note">{mode === "pne" ? "Флаг Password Never Expires: у административных — критическое замечание, у обычных — высокое; у сервисных допустим как согласованное исключение с ручной сменой (не реже раза в 180 дней)." :
         `Сроки смены по категориям: ${Object.entries(policy.pwd_days).map(([k, d]) => `${CAT_RU[k as AdCategory].toLowerCase()} — ${d} дн.`).join(", ")}.`}</p>
       <div className="table-scroll">{list.initial ? <SkelRows cols={7} /> : !list.items.length ? <Empty icon="check" title="Учётных записей нет" /> : (
@@ -431,12 +506,22 @@ function PasswordsView({ run, include, exclude, onOpen, report, policy }: AuditS
   );
 }
 
-function ResetsView({ st, run, include, exclude, onOpen, report, onImported }: AuditScope & { st: AdState; onOpen: (g: string) => void; report: (r: Report) => void; onImported: () => void }) {
+const PENDING_COLUMNS = auditFindingColumns.filter((f) => f.key === "finding_basis" || f.key === "decision_owner");
+
+function ResetsView({ st, run, include, exclude, excludeOus, setExcludedOus, onOpen, report, onImported }: AuditScope & { st: AdState; onOpen: (g: string) => void; report: (r: Report) => void; onImported: () => void }) {
   const [kind, setKind] = useState<"" | "reset" | "change">("reset");
   const [q, setQ] = useState(""); const [applied, setApplied] = useState("");
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const pending = useInfinite<AdFinding>(`ada-rp:${run}`, [run, include, exclude], (offset, limit) => api.adaudit.findings({ run: run || undefined, include_inactive: include, exclude_group: exclude, code: "reset", decision: "", offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
-  const evs = useInfinite<AdEvent>("ada-ev", [kind, applied, st.import?.at, run, include, exclude], (offset, limit) => api.adaudit.events({ run: run || undefined, include_inactive: include, exclude_group: exclude, kind, q: applied, offset, limit }) as unknown as Promise<Chunk<AdEvent>>);
+  const [, setSp] = useSearchParams();
+  const pendingCols = useAuditColumns("pending", PENDING_COLUMNS);
+  const [pendingQ, setPendingQ] = useState(""); const [pendingApplied, setPendingApplied] = useState("");
+  const [pendingDecision, setPendingDecision] = useState("");
+  useEffect(() => { const t = window.setTimeout(() => setPendingApplied(pendingQ), 300); return () => window.clearTimeout(t); }, [pendingQ]);
+  const pendingFilter = { ...pendingCols.values, code: "reset", q: pendingApplied, decision: pendingDecision };
+  const pending = useInfinite<AdFinding>(`ada-rp:${run}`, [run, include, exclude, excludeOus, pendingCols.key, pendingApplied, pendingDecision], (offset, limit) =>
+    api.adaudit.findings({ ...pendingFilter, run: run || undefined, include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
+  const columns = useAuditColumns("events", auditEventColumns);
+  const evs = useInfinite<AdEvent>("ada-ev", [kind, applied, st.import?.at, run, include, exclude, excludeOus, columns.key], (offset, limit) => api.adaudit.events({ ...columns.values, run: run || undefined, include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, kind, q: applied, offset, limit }) as unknown as Promise<Chunk<AdEvent>>);
   const [toast, show] = useToast(); const [busy, setBusy] = useState(false);
   const upload = async (f: File | undefined) => { if (!f) return; setBusy(true); try { const r = await api.adaudit.upload(f); show(`Загружено событий: ${r.added} из ${r.events}. ${r.note}`); onImported(); evs.reload(); } catch (e) { show((e as ApiError).message, "error"); } setBusy(false); };
   const cov = (st.viewed ?? st.latest)?.coverage;
@@ -444,12 +529,20 @@ function ResetsView({ st, run, include, exclude, onOpen, report, onImported }: A
     <>
       <div className="split ada-split">
         <div className="card">
-          <div className="card-head"><h2>Сброс без последующей смены пользователем</h2><span className={`badge ${pending.total ? "err" : "ok"}`}>{pending.initial ? "…" : num(pending.total)}</span><div className="spacer" />
-            <button className="btn mini" disabled={pending.refreshing} onClick={() => report({ title: "Сброс пароля (Reset Password)", params: { view: "resets" } })}><Icon name="file" size={15} />Отчёт</button></div>
+          <div className="card-head"><h2>Сброс без последующей смены пользователем</h2></div>
           <p className="muted small">Штатный порядок — пользователь сам меняет пароль (Change Password, событие 4723). Сброс другой учётной записью (Reset Password, 4724) требует проверки, особенно если после него пользователь пароль не сменил.</p>
+          <FilterBar search={{ value: pendingQ, onChange: setPendingQ, placeholder: "Логин или имя", label: "Поиск учётной записи" }}
+            primary={<label className="field">Решение<select value={pendingDecision} onChange={(e) => setPendingDecision(e.target.value)}>
+              <option value="">Все</option>{DEC.map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>}
+            more={pendingCols.controls} moreActive={pendingCols.chips.length} chips={pendingCols.chips}
+            onReset={() => { setPendingQ(""); setPendingDecision(""); setSp((p) => { pendingCols.clear(p); return p; }); }}
+            count={{ n: pending.initial ? null : pending.total, noun: ["запись", "записи", "записей"] }}
+            report={{ disabled: pending.refreshing || pendingCols.editing || pendingQ !== pendingApplied,
+              onClick: () => report({ title: "Сброс без последующей смены пользователем", params: { view: "findings", ...pendingFilter } }) }} />
           {pending.initial ? <SkelRows rows={2} cols={3} /> : !pending.items.length ? <p className="small">{Object.keys(cov?.logs ?? {}).length ? "Таких учётных записей нет." : "Не определяется: журналы контроллеров не загружены."}</p> : (
             <div className="table-scroll"><table className="table compact"><thead><tr><th>Учётная запись</th><th>Основание</th><th>Решение</th></tr></thead>
               <tbody>{pending.items.map((f) => <tr key={f.key} className="row-bad"><td><button type="button" className="link-btn strong-link" onClick={() => onOpen(f.guid)}>{f.login}</button><span className="sub">{f.name}</span></td><td className="small">{f.basis}</td><td><DecisionBadge d={f.decision} /></td></tr>)}</tbody></table></div>)}
+          <ListFoot list={pending} />
         </div>
         <div className="card">
           <div className="card-head"><h2>Журналы контроллеров</h2></div>
@@ -462,8 +555,10 @@ function ResetsView({ st, run, include, exclude, onOpen, report, onImported }: A
       </div>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Учётная запись или инициатор", label: "Поиск событий" }}
         primary={<Segmented label="Вид операции" value={kind} onChange={setKind} options={[["reset", "Сброс (4724)"], ["change", "Смена (4723)"], ["", "Все"]]} />}
+        more={<><ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />{columns.controls}</>} moreActive={excludeOus.length + columns.chips.length} chips={[...excludedOuChips(excludeOus, setExcludedOus), ...columns.chips]}
+        onReset={() => { setQ(""); setKind("reset"); setSp((p) => { p.delete("exclude_ou"); columns.clear(p); return p; }); }}
         count={{ n: evs.initial ? null : evs.total, noun: ["событие", "события", "событий"] }} onRefresh={() => evs.reload()} refreshing={evs.refreshing}
-        report={{ disabled: evs.refreshing, onClick: () => report({ title: "События смены и сброса пароля", params: { view: "events", event_kind: kind, q: applied } }) }} />
+        report={{ disabled: evs.refreshing || columns.editing || q !== applied, onClick: () => report({ title: "События смены и сброса пароля", params: { ...columns.values, view: "events", event_kind: kind, q: applied } }) }} />
       <div className="table-scroll">{evs.initial ? <SkelRows cols={5} /> : !evs.items.length ? <Empty icon="history" title="Событий нет">{st.import ? "Под условия отбора событий нет." : "Журналы контроллеров ещё не загружены."}</Empty> : (
         <table className="table"><thead><tr><th>Время</th><th>Операция</th><th>Учётная запись</th><th>Кто выполнил</th><th className="hide-sm">Контроллер</th><th>Результат</th></tr></thead>
           <tbody>{evs.items.map((e, i) => (
@@ -476,26 +571,43 @@ function ResetsView({ st, run, include, exclude, onOpen, report, onImported }: A
   );
 }
 
+const CATEGORY_OPTIONS = Object.entries(CAT_RU) as [string, string][];
+const GROUP_COLUMNS: AuditColumn[] = [
+  { key: "group_name", label: "Привилегированная группа" },
+  { key: "member_query", label: "Логин или имя" },
+  { key: "member_ou", label: "Подразделение (OU)" },
+  { key: "member_category", label: "Категория", options: CATEGORY_OPTIONS },
+  auditAccountState,
+  ...auditLogonColumns,
+  { key: "pwd_age_min", end: "pwd_age_max", label: "Дней с изменения пароля", type: "number" },
+  { key: "member_pne", label: "Бессрочный пароль", options: [["yes", "Да"], ["no", "Нет"]] },
+  { key: "member_protected", label: "Protected Users", options: [["yes", "Входит"], ["no", "Не входит"], ["unknown", "Нет данных"]] },
+  { key: "member_change", label: "Изменение", options: [["added", "Добавлена"], ["removed", "Исключена"], ["same", "Без изменений"]] },
+];
+
 /** Привилегированные группы: участники (с учётом вложенности и первичной группы) и изменения с предыдущей проверки — кого добавили, кого исключили. */
-function GroupsView({ run, include, exclude, onOpen, report }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void }) {
+function GroupsView({ run, include, exclude, excludeOus, setExcludedOus, onOpen, report }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void }) {
   const [d, setD] = useState<{ prev: string | null; items: AdGroupMembers[] } | null>(null); const [err, setErr] = useState("");
+  const [, setSp] = useSearchParams();
+  const columns = useAuditColumns("groups", GROUP_COLUMNS);
+  const [revision, refresh] = useState(0);
   useEffect(() => {
     let active = true;
     setD(null); setErr("");
-    api.adaudit.groups(run || undefined, include, exclude).then((value) => { if (active) setD(value); }).catch((e) => { if (active) setErr((e as ApiError).message); });
+    api.adaudit.groups(run || undefined, include, exclude, { ...columns.values, exclude_ou: excludeOus }).then((value) => { if (active) setD(value); }).catch((e) => { if (active) setErr((e as ApiError).message); });
     return () => { active = false; };
-  }, [run, include, exclude]);
-  if (err) return <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>;
-  if (!d) return <div className="card"><SkelRows rows={5} cols={5} /></div>;
-  const added = d.items.reduce((n, g) => n + g.members.filter((m) => m.added).length, 0); const removed = d.items.reduce((n, g) => n + g.removed.length, 0);
+  }, [run, include, exclude, excludeOus, columns.key, revision]);
+  const added = (d?.items ?? []).reduce((n, g) => n + g.members.filter((m) => m.added).length, 0); const removed = (d?.items ?? []).reduce((n, g) => n + g.removed.length, 0);
   return (
     <>
-      <div className="toolbar">
-        <span className="muted small">{d.prev ? <>По сравнению с проверкой от {fmtDate(d.prev)}: добавлено <b className={added ? "warn-text" : ""}>{num(added)}</b>, исключено <b>{num(removed)}</b>.</> : "Предыдущей проверки нет: изменения состава не определяются."} Членство — с учётом вложенных групп и первичной группы; дополнительные группы задаются в политике.</span>
-        <div className="spacer" />
-        <button className="btn mini primary" onClick={() => report({ title: "Привилегированные группы домена", params: { view: "groups" } })}><Icon name="file" size={15} />Сформировать отчёт</button>
-      </div>
-      {!d.items.length ? <div className="card"><Empty icon="users" title="Участников привилегированных групп нет">Либо группы не прочитаны — см. примечания проверки на вкладке «Обзор».</Empty></div> : d.items.map((g) => (
+      <FilterBar more={<><ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />{columns.controls}</>} moreActive={excludeOus.length + columns.chips.length} chips={[...excludedOuChips(excludeOus, setExcludedOus), ...columns.chips]}
+        count={{ n: d ? (d.items.reduce((n, g) => n + g.members.length + g.removed.length, 0)) : null, noun: ["запись", "записи", "записей"] }}
+        onReset={() => setSp((p) => { p.delete("exclude_ou"); columns.clear(p); return p; })} onRefresh={() => refresh((r) => r + 1)} refreshing={!d && !err}
+        report={{ disabled: !d || columns.editing, onClick: () => report({ title: "Привилегированные группы домена", params: { view: "groups", ...columns.values } }) }} />
+      {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
+      {!d && !err && <div className="card"><SkelRows rows={5} cols={5} /></div>}
+      {d && <p className="muted small fbar-note">{d.prev ? <>По сравнению с проверкой от {fmtDate(d.prev)}: добавлено <b className={added ? "warn-text" : ""}>{num(added)}</b>, исключено <b>{num(removed)}</b>.</> : "Предыдущей проверки нет: изменения состава не определяются."} Членство учитывает вложенные и первичные группы.</p>}
+      {d && (!d.items.length ? <div className="card"><Empty icon="users" title="Участников привилегированных групп нет">Либо группы не прочитаны — см. примечания проверки на вкладке «Обзор».</Empty></div> : d.items.map((g) => (
         <div className="card" key={g.group}>
           <div className="card-head"><h2>{g.group}</h2><span className="badge">{num(g.members.length)}</span>{g.members.some((m) => m.added) && <span className="badge warn">добавлено {g.members.filter((m) => m.added).length}</span>}{g.removed.length > 0 && <span className="badge">исключено {g.removed.length}</span>}</div>
           <div className="table-scroll flat"><table className="table compact">
@@ -510,7 +622,7 @@ function GroupsView({ run, include, exclude, onOpen, report }: AuditScope & { on
                 <td className="small hide-md">{m.protected === null ? "—" : m.protected ? "входит" : <span className="warn-text">не входит</span>}</td>
                 <td className="small">{ch === "added" ? <span className="badge warn">добавлена</span> : ch === "removed" ? <span className="badge">исключена</span> : <span className="muted">—</span>}</td>
               </tr>))}</tbody></table></div>
-        </div>))}
+        </div>)))}
     </>
   );
 }
@@ -518,29 +630,45 @@ function GroupsView({ run, include, exclude, onOpen, report }: AuditScope & { on
 const CHANGE_KINDS: AdChangeKind[] = ["priv_add", "priv_del", "new", "removed", "enabled", "disabled", "category", "moved"];
 const CHANGE_SHORT: Record<AdChangeKind, string> = { priv_add: "Получили привилегии", priv_del: "Лишились привилегий", new: "Новые", removed: "Удалены", enabled: "Включены снова", disabled: "Отключены", category: "Сменили категорию", moved: "Сменили OU" };
 
+const CHANGE_COLUMNS: AuditColumn[] = [
+  { key: "change_query", label: "Логин или имя" },
+  { key: "change_ou", label: "Подразделение (OU)" },
+  { key: "change_category", label: "Категория", options: CATEGORY_OPTIONS },
+  { key: "change_before", label: "Было" },
+  { key: "change_after", label: "Стало" },
+  auditAccountState,
+];
+
 /** Что изменилось с предыдущей проверки: новые и удалённые учётные записи, отключение и включение, категория, подразделение, привилегированные группы. */
-function ChangesView({ run, include, exclude, onOpen, report }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void }) {
+function ChangesView({ run, include, exclude, excludeOus, setExcludedOus, onOpen, report }: AuditScope & { onOpen: (g: string) => void; report: (r: Report) => void }) {
   const [d, setD] = useState<{ prev: string | null; counts: Partial<Record<AdChangeKind, number>>; items: AdChange[]; truncated: boolean } | null>(null); const [err, setErr] = useState("");
-  const [kind, setKind] = useKept<AdChangeKind | "">("ada.ch.kind", "");
+  const [sp, setSp] = useSearchParams();
+  const kind = sp.get("change_kind") ?? "";
+  const setKind = (value: string) => setSp((p) => { if (value) p.set("change_kind", value); else p.delete("change_kind"); return p; });
+  const columns = useAuditColumns("changes", CHANGE_COLUMNS);
+  const [revision, refresh] = useState(0);
   useEffect(() => {
     let active = true;
     setD(null); setErr("");
-    api.adaudit.changes(run || undefined, include, exclude).then((value) => { if (active) setD(value); }).catch((e) => { if (active) setErr((e as ApiError).message); });
+    api.adaudit.changes(run || undefined, include, exclude, { ...columns.values, change_kind: kind, exclude_ou: excludeOus }).then((value) => { if (active) setD(value); }).catch((e) => { if (active) setErr((e as ApiError).message); });
     return () => { active = false; };
-  }, [run, include, exclude]);
-  if (err) return <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>;
-  if (!d) return <div className="card"><SkelRows rows={5} cols={5} /></div>;
-  if (!d.prev) return <div className="card"><Empty icon="history" title="Сравнивать не с чем">Это первая проверка домена. Изменения появятся после следующей проверки.</Empty></div>;
-  const rows: AdChange[] = kind ? d.items.filter((x) => x.kind === kind) : d.items;
-  const total = CHANGE_KINDS.reduce((n, k) => n + (d.counts[k] ?? 0), 0);
+  }, [run, include, exclude, excludeOus, columns.key, kind, revision]);
+  const rows = d?.items ?? [];
+  const total = CHANGE_KINDS.reduce((n, k) => n + (d?.counts[k] ?? 0), 0);
   return (
     <>
-      <div className="toolbar">
-        <Segmented label="Вид изменения" value={kind} onChange={setKind} options={[["", `Все ${num(total)}`] as [AdChangeKind | "", string], ...CHANGE_KINDS.filter((k) => d.counts[k]).map((k) => [k, `${CHANGE_SHORT[k]} ${num(d.counts[k] ?? 0)}`] as [AdChangeKind | "", string])]} />
-        <div className="spacer" />
-        <button className="btn mini primary" onClick={() => report({ title: "Изменения учётных записей домена с прошлой проверки", params: { view: "changes", change_kind: kind } })}><Icon name="file" size={15} />Сформировать отчёт</button>
-      </div>
-      <p className="muted small fbar-note">По сравнению с проверкой от {fmtDate(d.prev)}. Учётные записи сопоставляются по objectGUID: переименование — не удаление.{d.truncated ? " Изменений много: показаны первые 2000 каждого вида, полный перечень — в отчёте." : ""}</p>
+      <FilterBar primary={<label className="field">Вид изменения<select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">Все виды</option>{CHANGE_KINDS.map((k) => <option value={k} key={k}>{CHANGE_SHORT[k]}</option>)}</select></label>}
+        more={<><ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />{columns.controls}</>} moreActive={excludeOus.length + columns.chips.length} chips={[...excludedOuChips(excludeOus, setExcludedOus), ...columns.chips]}
+        count={{ n: d ? total : null, noun: ["изменение", "изменения", "изменений"] }}
+        onReset={() => setSp((p) => { p.delete("change_kind"); p.delete("exclude_ou"); columns.clear(p); return p; })}
+        onRefresh={() => refresh((r) => r + 1)} refreshing={!d && !err}
+        report={{ disabled: !d || columns.editing, onClick: () => report({ title: "Изменения учётных записей домена с прошлой проверки", params: { view: "changes", ...columns.values, change_kind: kind } }) }} />
+      {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
+      {!d && !err && <div className="card"><SkelRows rows={5} cols={5} /></div>}
+      {d && !d.prev && <div className="card"><Empty icon="history" title="Сравнивать не с чем">Это первая проверка домена.</Empty></div>}
+      {d?.prev && <>
+      <p className="muted small fbar-note">По сравнению с проверкой от {fmtDate(d.prev)}. Учётные записи сопоставляются по objectGUID: переименование — не удаление.{d.truncated || rows.length > 1000 ? " Показано до 1000 записей. Полный перечень — в отчёте." : ""}</p>
       <div className="table-scroll">{!rows.length ? <Empty icon="check" title="Изменений нет">Состав и состояние учётных записей не изменились.</Empty> : (
         <table className="table"><thead><tr><th>Изменение</th><th>Учётная запись</th><th className="hide-sm">Категория</th><th>Было</th><th>Стало</th><th className="hide-md">Состояние сейчас</th></tr></thead>
           <tbody>{rows.slice(0, 1000).map((x, i) => (
@@ -551,6 +679,7 @@ function ChangesView({ run, include, exclude, onOpen, report }: AuditScope & { o
               <td className="small hide-md">{x.kind === "removed" ? <span className="muted">нет в каталоге</span> : x.state}</td>
             </tr>))}</tbody></table>)}</div>
       {rows.length > 1000 && <p className="muted small">Показаны первые 1000 строк из {num(rows.length)} — полный перечень в отчёте.</p>}
+      </>}
     </>
   );
 }
@@ -638,12 +767,12 @@ function RunsView({ current, include, onPick }: { current: string; include: bool
 }
 
 /** Карточка учётной записи: выводы сверху (категория, состояние, замечания с решениями), подробности — ниже: пароль, вход, привилегии, события, история по проверкам. */
-function AccountPanel({ guid, run, include, onClose, onChanged, onCatalog }: { guid: string; run: string; include: boolean; onClose: () => void; onChanged: () => void; onCatalog: (guid: string) => void }) {
+function AccountPanel({ guid, run, include, exclude, excludeOus, onClose, onChanged, onCatalog }: AuditScope & { guid: string; onClose: () => void; onChanged: () => void; onCatalog: (guid: string) => void }) {
   const [c, setC] = useState<AdAccountCard | null>(null); const [err, setErr] = useState("");
   const [deciding, setDeciding] = useState<AdFinding | null>(null);
   const [catEdit, setCatEdit] = useState(false); const [newCat, setNewCat] = useState<AdCategory | "">(""); const [note, setNote] = useState("");
   const [toast, show] = useToast();
-  const load = useCallback(() => api.adaudit.account(guid, run || undefined, include).then(setC).catch((e) => setErr((e as ApiError).message)), [guid, run, include]);
+  const load = useCallback(() => api.adaudit.account(guid, run || undefined, include, exclude, excludeOus).then(setC).catch((e) => setErr((e as ApiError).message)), [guid, run, include, exclude, excludeOus]);
   useEffect(() => { setC(null); void load(); }, [load]);
   const saveCat = async (cat: AdCategory | null) => { try { await api.adaudit.category(guid, cat, note); show(cat ? "Категория назначена: применится со следующей проверки" : "Категория снова определяется правилами"); setCatEdit(false); void load(); } catch (e) { show((e as ApiError).message, "error"); } };
   const op = c?.pwd_op;

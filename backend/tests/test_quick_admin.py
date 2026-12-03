@@ -1,10 +1,88 @@
 """Отчёты по таблицам администрирования: те же условия, что у таблиц страниц (журнал событий — уровень, компонент, текст), все представления строятся, доступ — только администратору."""
-from app.models import EventLog, utcnow
+from datetime import timedelta
+from uuid import uuid4
+
+from app.models import AuditLog, EventLog, User, utcnow
 from tests.conftest import login
 
 
 def prev(client, **p):
     return client.post("/api/v1/quick/preview", json={"kind": "quick_admin", "params": p, "source_ids": []})
+
+
+async def test_admin_journal_column_selection_matches_reports_and_csv(client, app):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    old = utcnow() - timedelta(days=3)
+    async with app.state.session_maker() as db:
+        db.add_all([
+            EventLog(at=old, level="warn", category="system", event="sample_event", duration_ms=0, source="Fixture"),
+            EventLog(at=old, level="error", category="system", event="sample_error", duration_ms=10, source="Fixture"),
+            AuditLog(at=old, actor="fixture-user", action="sample.event", target_type="example", target_id="sample-a",
+                     result="denied", details={"stage": "verification"}, duration_ms=15, ip="192.0.2.10"),
+            AuditLog(actor="fixture-user", action="sample.event", target_type="example", target_id="sample-b",
+                     result="denied", details={"stage": "verification"}, duration_ms=15, ip="192.0.2.10"),
+        ])
+        await db.commit()
+    event = {"source_q": "Fixture", "ms_min": 0, "ms_max": 0}
+    page = await client.get("/api/v1/admin/journal", params={"range": "all", "level": "warn_only", **event, "limit": 1})
+    assert page.status_code == 200 and page.json()["total"] == 1
+    bounds = {"since": (old - timedelta(hours=1)).isoformat(), "until": (old + timedelta(hours=1)).isoformat()}
+    csv = await client.get("/api/v1/admin/journal/export.csv", params={**bounds, **event})
+    assert "sample_event" in csv.text and "sample_error" not in csv.text
+    report = await prev(client, view="journal", range="all", level="warn_only", journal_columns=event)
+    assert report.status_code == 200 and [x["event"] for x in report.json()["items"]] == ["sample_event"]
+    action = {"actor_q": "fixture-user", "details_q": "verification", "result": "denied", "ms_min": 15, "ip": "192.0.2.10"}
+    page = await client.get("/api/v1/admin/audit", params={**bounds, **action})
+    assert page.status_code == 200 and [x["target_id"] for x in page.json()["items"]] == ["sample-a"]
+    report = await prev(client, view="audit", **bounds, audit_columns=action)
+    assert report.status_code == 200 and [x["target"] for x in report.json()["items"]] == ["example sample-a"]
+
+
+async def test_user_columns_match_list_and_prepared_report_with_date_bounds(client, app):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    now, src = utcnow(), str(uuid4())
+    async with app.state.session_maker() as db:
+        db.add_all([
+            User(display_name="Fixture reader", username="fixture-reader", email="reader@example.local",
+                 role="viewer", auth_source="ldap", all_sources=False, source_ids=[src], totp_enabled=True,
+                 last_login_at=now, must_change_password=True),
+            User(display_name="Fixture other", username="fixture-other", email="other@example.local",
+                 role="viewer", all_sources=False, source_ids=[], totp_enabled=True, last_login_at=now),
+            User(display_name="Fixture admin", username="fixture-admin", email="admin@example.local",
+                 role="admin", auth_source="ldap", all_sources=False, source_ids=[src], totp_enabled=True, last_login_at=now),
+        ])
+        await db.commit()
+    filters = {"email_q": "@example.local", "auth_kind": "ldap", "source_scope": src, "totp": "on", "account_state": "active",
+               "login_from": (now - timedelta(hours=1)).isoformat(), "login_to": (now + timedelta(hours=1)).isoformat()}
+    page = await client.get("/api/v1/admin/users", params={"role": "non_admin", **filters})
+    assert page.status_code == 200 and [x["username"] for x in page.json()["items"]] == ["fixture-reader"]
+    params = {"view": "users", "role": "non_admin", "user_columns": filters}
+    report = await prev(client, **params)
+    assert report.status_code == 200 and [x["login"] for x in report.json()["items"]] == ["fixture-reader"]
+    job = await client.post("/api/v1/reports", json={"kind": "quick_admin", "params": params})
+    assert job.status_code == 201, job.text
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    assert (await client.get("/api/v1/admin/users", params={"role": "non_admin", **filters})).status_code == 403
+
+
+async def test_component_report_uses_visible_snapshot_filters(client, monkeypatch):
+    from app.services import components
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    base = {"group": "Пример", "purpose": "Fixture component", "status": "update", "status_ru": "Доступно обновление",
+            "latest": "3.2", "decision": {}, "why": ""}
+
+    async def table(*args, **kwargs):
+        return {"reviewed_for": "0.0.0", "items": [
+            {**base, "title": "Fixture A", "running": True, "installed": "3.1.1"},
+            {**base, "title": "Fixture B", "running": True, "installed": "2.0.1"},
+            {**base, "title": "Fixture C", "running": False, "installed": "3.1.1"},
+        ]}
+
+    monkeypatch.setattr(components, "table", table)
+    report = await prev(client, view="components", q="component", status="update",
+                        component_columns={"group": "Пример", "running": "yes", "installed": "3.1*", "latest": "3.2"})
+    assert report.status_code == 200 and [x["title"] for x in report.json()["items"]] == ["Fixture A"]
 
 
 async def test_admin_reports_follow_page_filters_and_are_admin_only(client, app):

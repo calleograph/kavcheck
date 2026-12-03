@@ -137,6 +137,14 @@ async def test_hosts_page_filters_sort_and_pagination_in_sql(app):
         _t, prot = await ZR.hosts_page(db, "z1", None, bd=3, sd=30, ext=True, default_days=30, zone_days={}, activity="all", problem="no_av", limit=500)
         assert prot and all(any(p["key"] == "no_av" for p in h["problems"]) for h in prot)
 
+        opts = {"os": "Windows 10", "ip": "192.0.2.8", "activity": "all", "vulns_min": 0}
+        total, filtered = await ZR.hosts_page(db, "z1", [SID], bd=3, sd=30, ext=True, default_days=30, zone_days={}, limit=1, **opts)
+        assert total == 1 and [h["host_id"] for h in filtered] == [7]
+        part_filters = ZR.host_conditions(ZR.X(bd=3, sd=30, ext=True, zone_col=ZcHostZone.zone_id, zone_days={}, default_days=30), [SID], **opts)
+        parts = await ZR.parts_for_zones(db, ["z1"], {}, [SID], activity_days=30, zone_activity={},
+                                         want_ext=True, include_inactive=True, online_only=False, host_filters=tuple(part_filters))
+        assert [h["host_id"] for h in parts[0]["hosts"]] == [7]
+
 
 async def test_dashboards_are_replaced_atomically_and_kept_when_not_recomputed(app):
     await seed(app, n=30)
@@ -488,3 +496,64 @@ async def test_mail_being_prepared_is_not_requeued_as_stuck(app):
     await asyncio.sleep(0.2)
     beat.cancel()
     assert await m.recover_stuck() == 0
+
+
+async def test_triage_page_and_preview_share_column_filters(client, app, monkeypatch):
+    from app.models import ReportJob, VulnTriage
+    from app.reports.runner import Runner
+    from tests.conftest import login
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    await seed(app, n=1)
+    async with app.state.session_maker() as db:
+        db.add_all([
+            VulnTriage(source_id=SID, vuln_key="CVE-2099-1001", origin="ext", host_name="pc-demo", status="confirmed", created_by="Example Admin",
+                       reason="other", updated_at=NOW),
+            VulnTriage(source_id=SID, vuln_key="CVE-2099-1002", origin="ext", host_name="pc-demo", status="confirmed", created_by="Example Analyst",
+                       reason="other", updated_at=NOW),
+            VulnTriage(source_id=SID, vuln_key="CVE-2099-1003", origin="ksc", host_name="pc-demo", status="confirmed", created_by="Example Admin",
+                       reason="other", updated_at=NOW),
+        ])
+        await db.commit()
+    params = {"origin": "ext", "actor": "*Admin", "subject": "pc-demo", "updated_to": NOW.date().isoformat()}
+    headers = {"X-Source-Id": str(SID)}
+    listing = await client.get("/api/v1/triage", params={**params, "source_id": str(SID), "limit": 1}, headers=headers)
+    assert listing.status_code == 200 and listing.json()["total"] == 1, listing.text
+    report = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_triage", "params": params, "source_ids": [str(SID)]})
+    assert report.status_code == 200 and report.json()["total"] == 1, report.text
+    assert listing.json()["items"][0]["vuln_key"] == report.json()["items"][0]["vuln_key"] == "CVE-2099-1001"
+
+    job_response = await client.post("/api/v1/reports", headers=headers, json={"kind": "quick_triage", "params": params, "source_ids": [str(SID)]})
+    assert job_response.status_code == 201, job_response.text
+    job_id = uuid.UUID(job_response.json()["id"])
+    st = app.state
+    runner = Runner(st.session_maker, st.settings, st.settings_svc, st.journal)
+
+    def unexpected_client(_source):
+        pytest.fail("Журнал решений читается из подготовленных данных")
+
+    monkeypatch.setattr(runner.sources, "client", unexpected_client)
+    async with st.session_maker() as db:
+        await runner.run_job(await db.get(ReportJob, job_id))
+    export = await client.get(f"/api/v1/reports/{job_id}/download/csv")
+    assert export.status_code == 200 and "CVE-2099-1001" in export.text and "CVE-2099-1002" not in export.text
+
+
+async def test_mail_outbox_report_includes_the_same_filtered_letters(client, app):
+    from app.models import MailOutbox
+    from tests.conftest import login
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        db.add_all([
+            MailOutbox(period_key="2026-W44", zone_name="Example North", cc_addrs=["ops@example.local"], status="accepted", attempts=1, created_at=NOW),
+            MailOutbox(period_key="2026-W44", zone_name="Example South", to_addrs=["ops@example.local"], status="accepted", attempts=2, created_at=NOW),
+            MailOutbox(period_key="2026-W45", zone_name="Example East", to_addrs=["ops@example.local"], status="accepted", attempts=1, created_at=NOW),
+        ])
+        await db.commit()
+    filters = {"recipient": "ops@example.local", "attempts_max": 1, "created_to": NOW.date().isoformat(), "period_text": "W44"}
+    page = await client.get("/api/v1/admin/mail/outbox", params={**filters, "status": "accepted", "limit": 1})
+    assert page.status_code == 200 and page.json()["total"] == 1, page.text
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_admin", "params": {"view": "mail_outbox", "status": "accepted", "outbox_columns": filters}})
+    assert report.status_code == 200 and report.json()["total"] == 1, report.text
+    assert report.json()["items"][0]["name"] == page.json()["items"][0]["zone_name"] == "Example North"

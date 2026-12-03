@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import calendar
 import uuid
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, false, func, or_, select, tuple_
 
 from ..models import Detection as D, DetectionScan as Scan, KscSource
+from ..search import any_of, column_like
 from . import POLL_INTERVAL
 from .classify import CATEGORIES
 
@@ -76,7 +77,8 @@ def validate_scope(source_ids, host_id, top_only):
         raise ValueError("Для срабатываний одного ПК укажите ровно один источник")
 
 
-async def _selection(db, source_ids, start, end, *, category, group, snapshot, host_id=None, top_only=False):
+async def _selection(db, source_ids, start, end, *, category, group, snapshot, host_id=None, top_only=False, device_q="", count_min=None, count_max=None,
+                     row_device="", detection_q="", action_q="", event_from=None, event_to=None):
     start, end = validate_period(start, end)
     if category and category not in CATEGORIES:
         raise ValueError("Неизвестная группа срабатываний")
@@ -91,11 +93,29 @@ async def _selection(db, source_ids, start, end, *, category, group, snapshot, h
         conditions.append(D.category == category)
     if group:
         conditions.append(D.group_name == group)
+    limits = []
+    if (device := column_like(func.max(D.device), device_q)) is not None:
+        limits.append(device)
+    if count_min is not None:
+        limits.append(func.count() >= count_min)
+    if count_max is not None:
+        limits.append(func.count() <= count_max)
+    if limits:
+        members = select(D.source_id, D.host_id).where(*conditions).group_by(D.source_id, D.host_id).having(*limits)
+        conditions.append(tuple_(D.source_id, D.host_id).in_(members))
     if host_id is not None:
         conditions.append(D.host_id == host_id)
     if top_only:
         leaders = _rank_query(conditions, selected).limit(10).subquery()
         conditions.append(tuple_(D.source_id, D.host_id).in_(select(leaders.c.source_id, leaders.c.host_id)))
+    for predicate in (column_like(D.device, row_device), any_of(detection_q, D.data["threat"].as_string(), D.data["type_name"].as_string()),
+                      column_like(D.data["action"].as_string(), action_q)):
+        if predicate is not None:
+            conditions.append(predicate)
+    if event_from:
+        conditions.append(D.found_at >= datetime.combine(date.fromisoformat(event_from), time.min, ZoneInfo("Europe/Moscow")))
+    if event_to and (last := date.fromisoformat(event_to)) < date.max:
+        conditions.append(D.found_at < datetime.combine(last + timedelta(days=1), time.min, ZoneInfo("Europe/Moscow")))
     return ids, selected, base, conditions
 
 
@@ -113,8 +133,8 @@ def _rank_row(row, selected):
     return {**row, "source_id": str(row["source_id"]), "source_name": selected[row["source_id"]].source_name}
 
 
-async def summary(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
-    ids, selected, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+async def summary(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, **columns):
+    ids, selected, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **columns)
     missing = set(ids) - selected.keys()
     names = dict((await db.execute(select(KscSource.id, KscSource.name).where(KscSource.id.in_(missing)))).all()) if missing else {}
     coverage, token = [], {}
@@ -138,8 +158,8 @@ async def summary(db, source_ids, start, end, *, category="", group="", snapshot
             "top": top, "categories": [{"key": k, "label": label, "count": counts.get(k, 0)} for k, label in CATEGORIES.items()]}
 
 
-async def ranking(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
-    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+async def ranking(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, **columns):
+    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **columns)
     rows = await db.stream(_rank_query(where, selected).execution_options(yield_per=500))
     try:
         async for row in rows.mappings():
@@ -166,8 +186,8 @@ async def detail_page(db, source_ids, start, end, *, offset=0, limit=50, total=N
     return {"items": [_detail_row(row, selected) for row in rows], "total": total, "offset": offset, "limit": limit}
 
 
-async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, hosts=None):
-    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, hosts=None, **columns):
+    _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **columns)
     if hosts is not None:
         where.append(tuple_(D.source_id, D.host_id).in_([(uuid.UUID(str(s)), h) for s, h in hosts]))
     rows = await db.stream_scalars(_detail_query(where).execution_options(yield_per=500))
@@ -178,8 +198,8 @@ async def details(db, source_ids, start, end, *, category="", group="", snapshot
         await rows.close()
 
 
-async def object_counts(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False):
-    _, _, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only)
+async def object_counts(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, **columns):
+    _, _, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **columns)
     threat, name = D.data["threat"].as_string(), D.data["type_name"].as_string()
     subtotals = select(threat.label("threat"), name.label("type_name")).where(*where).subquery()
     c = subtotals.c
@@ -192,13 +212,13 @@ async def object_counts(db, source_ids, start, end, *, category="", group="", sn
         await rows.close()
 
 
-async def evidence(db, source_ids, start, end, *, hosts, personal_groups=(), category="", group="", snapshot=None):
+async def evidence(db, source_ids, start, end, *, hosts, personal_groups=(), category="", group="", snapshot=None, **columns):
     """Признаки комментария по всему ПК и одна подтверждающая строка без персональных полей."""
     import re
 
     if not hosts:
         return []
-    _, _, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot)
+    _, _, base, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, **columns)
     host_keys = [(uuid.UUID(str(s)), h) for s, h in hosts]
     device = [D.source_id, D.host_id]
     only_hosts = tuple_(*device).in_(host_keys)

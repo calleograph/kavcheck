@@ -8,13 +8,16 @@ from . import queries as q
 from . import versions
 from .driver import KscError, SourceClient
 from .grouping import Rule
+from .hosts import connected_bounds
 
 _SORT = {"name": "p.wstrDisplayName", "version": "p.wstrDisplayVersion", "publisher": "p.wstrPublisher", "first_seen": "p.tmFirstAppear"}
 PLATFORM = {1: "Windows", 2: "Linux"}
 MAX_PRODUCTS_PER_RULE = 20_000
 
 
-def products_where(*, qtext: str = "", publisher: str = "", version: str = "", platform: str = "", installed_only: bool = True) -> tuple[str, dict]:
+def products_where(*, qtext: str = "", publisher: str = "", version: str = "", platform: str = "", installed_only: bool = True,
+                   first_from: str | None = None, first_to: str | None = None, installs_min: int | None = None, installs_max: int | None = None,
+                   computers_min: int | None = None, computers_max: int | None = None, active_days: int | None = None) -> tuple[str, dict]:
     where, params = [], {}
     for text, sql, name, mode in ((qtext, "p.wstrDisplayName", "q", "contains"), (publisher, "p.wstrPublisher", "pub", "contains"), (version, "p.wstrDisplayVersion", "ver", "prefix")):
         like = mssql_like(text, mode)
@@ -26,6 +29,21 @@ def products_where(*, qtext: str = "", publisher: str = "", version: str = "", p
         params["pm"] = 1 if platform == "windows" else 2
     if installed_only:
         where.append("EXISTS (SELECT 1 FROM dbo.hst_inventory_hstprds i WHERE i.nProduct = p.nId AND i.bDeleted = 0)")
+    first, stop = connected_bounds(first_from, first_to)
+    if first is not None:
+        where.append("p.tmFirstAppear >= %(first_from)s")
+        params["first_from"] = first.replace(tzinfo=None)
+    if stop is not None:
+        where.append("p.tmFirstAppear < %(first_to)s")
+        params["first_to"] = stop.replace(tzinfo=None)
+    for name, template, low, high in (("installs", q.REGISTRY_INSTALLS, installs_min, installs_max),
+                                       ("computers", q.REGISTRY_COMPUTERS, computers_min, computers_max)):
+        if low is not None or high is not None:
+            sql = template.format(active=q._INSTALL_ACTIVE_JOIN if active_days else "")
+            where.append(f"{sql} BETWEEN %({name}_min)s AND %({name}_max)s")
+            params.update({f"{name}_min": 0 if low is None else low, f"{name}_max": 2**31 - 1 if high is None else high})
+            if active_days:
+                params["days"] = active_days
     return " AND ".join(where) or "1 = 1", params
 
 
@@ -62,8 +80,8 @@ async def registry_count(client: SourceClient, **filters) -> int:
 
 
 async def registry_page(client: SourceClient, *, offset: int, limit: int, sort: str = "name", desc: bool = False, active_days: int | None = None, **filters) -> dict:
-    rows = await registry_rows(client, offset=offset, limit=limit, sort=sort, desc=desc, **filters)
-    total = await registry_count(client, **filters)
+    rows = await registry_rows(client, offset=offset, limit=limit, sort=sort, desc=desc, active_days=active_days, **filters)
+    total = await registry_count(client, active_days=active_days, **filters)
     counts = await install_counts(client, [int(r["product_id"]) for r in rows], active_days) if rows else {}
     return {"items": [product_row(r, counts) for r in rows], "total": total, "offset": offset, "limit": limit}
 

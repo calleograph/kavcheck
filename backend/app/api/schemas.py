@@ -2,19 +2,61 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, ValidationInfo, field_validator, model_validator
 
+from ..ad.filters import SearchColumns
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns as AuditFindingColumns, GroupColumns, MAX_EXCLUDED_OUS, OuPath
 from ..adaudit.group_scope import GroupKey, MAX_EXCLUDED_GROUPS
+from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
+from ..employee_protection.filters import DiagnosticColumns
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
+from ..infra.filters import FindingColumns, IpColumns, ObjectColumns
 from ..inventory.geography import GeoFilters, RulePreview
+from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
+from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
+from ..services.logq import OutboxColumns
 from ..roles import ROLE_PATTERN
+from ..services.components import ComponentColumns
+from ..services.logq import AuditColumns as AdminAuditColumns, JournalColumns
+from ..services.userq import UserColumns
+from ..vdb.search import CatalogFilters as VdbCatalogFilters
+from ..vdb.plan import PlanFilters as VdbPlanFilters
 
+from ..eol.catalog import MappingFilters as EolMappingFilters, MatchFilters as EolMatchFilters, ProductFilters as EolProductFilters
+from ..services.catalog_filters import CatalogFilters, PublisherFilters
 from ..search import clean
 
 MaskText = Annotated[str | None, Field(max_length=200), AfterValidator(lambda v: v if v is None else clean(v))]     # текст поиска со звёздочкой: число звёздочек проверяется при приёме запроса
+
+
+def calendar_date(value: str) -> str:
+    return date.fromisoformat(value).isoformat()
+
+
+CalendarDate = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(calendar_date)]
+OnlineState = Literal["", "online", "offline", "unknown"]
+
+
+def _validate_time_range(start: str, end: str, *, require_zone: bool = False) -> None:
+    def bound(value: str) -> datetime | None:
+        if not value:
+            return None
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            if require_zone:
+                raise ValueError("Укажите часовой пояс времени события")
+            return stamp.replace(tzinfo=timezone.utc)
+        try:
+            return stamp.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise ValueError("Граница периода выходит за диапазон дат UTC") from exc
+
+    lower, upper = bound(start), bound(end)
+    if lower is not None and upper is not None and lower >= upper:
+        raise ValueError("Начало периода должно быть раньше окончания")
 
 
 class Params(BaseModel):
@@ -28,6 +70,7 @@ class Params(BaseModel):
     sort: str = Field(default="", max_length=60)                 # ключ столбца основной таблицы, по которому сортировать (пусто — порядок отчёта)
     desc: bool = False
     group: str = Field(default="", max_length=60)                # ключ столбца: строки группируются по значению, добавляется сводка «число по группам»
+    group_by: str | None = Field(default=None, max_length=60)
 
     @model_validator(mode="before")
     @classmethod
@@ -131,6 +174,14 @@ class ReportParams(Params):
     publisher_contains: MaskText = None
     version_prefix: str | None = Field(default=None, max_length=100)
     registry_q: MaskText = None
+    registry_view: bool = False
+    installed_only: bool = True
+    first_from: CalendarDate | None = None
+    first_to: CalendarDate | None = None
+    installs_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    installs_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    computers_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    computers_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("product_sources")
     @classmethod
@@ -236,7 +287,38 @@ class QuickScope(Params):
     zone: str = Field(default="", max_length=40)          # зона ответственности («none» — без ответственного); пусто — все компьютеры
 
 
-class QuickVulns(QuickScope):
+class VulnDescriptionColumns(BaseModel):
+    vuln_search: str = Field(default="", max_length=200)
+    software: str = Field(default="", max_length=200)
+    fix: Literal["", "available", "unavailable"] = ""
+    hosts_min: int | None = Field(default=None, ge=0)
+    hosts_max: int | None = Field(default=None, ge=0)
+    detections_min: int | None = Field(default=None, ge=0)
+    detections_max: int | None = Field(default=None, ge=0)
+
+
+class VulnHostColumns(BaseModel):
+    host_os: str = Field(default="", max_length=200)
+    host_connected_from: str = Field(default="", max_length=45)
+    host_connected_to: str = Field(default="", max_length=45)
+    host_total_min: int | None = Field(default=None, ge=0)
+    host_total_max: int | None = Field(default=None, ge=0)
+    host_patch_min: int | None = Field(default=None, ge=0)
+    host_patch_max: int | None = Field(default=None, ge=0)
+
+
+class VulnProductColumns(BaseModel):
+    product_hosts_min: int | None = Field(default=None, ge=0)
+    product_hosts_max: int | None = Field(default=None, ge=0)
+    product_vulns_min: int | None = Field(default=None, ge=0)
+    product_vulns_max: int | None = Field(default=None, ge=0)
+    product_total_min: int | None = Field(default=None, ge=0)
+    product_total_max: int | None = Field(default=None, ge=0)
+    product_patch_min: int | None = Field(default=None, ge=0)
+    product_patch_max: int | None = Field(default=None, ge=0)
+
+
+class QuickVulns(QuickScope, VulnDescriptionColumns, VulnHostColumns, VulnProductColumns):
     """Уязвимости, подтверждённые KSC: выбранные уязвимости (идентификаторы KSC или CVE), уязвимые программы и/или компьютеры."""
     descr_ids: list[int] = Field(default_factory=list, max_length=5000)
     cves: list[str] = Field(default_factory=list, max_length=200)
@@ -247,10 +329,17 @@ class QuickVulns(QuickScope):
     source_refs: list[list[str]] = Field(default_factory=list, max_length=5000)
     severity: Literal["", "critical", "high", "warning"] = ""
     patchable: bool = False
+    describe_selection: bool = False
+    describe_hosts: bool = False
+    describe_products: bool = False
+    cve_like: str = Field(default="", max_length=100)
 
     @model_validator(mode="after")
     def _normalise(self):
         # без выбора — отчёт по условиям страницы (все действующие обнаружения с учётом опасности, поиска, группы, зоны); объём ограничен пределом отчёта
+        if sum((self.describe_selection, self.describe_hosts, self.describe_products)) > 1:
+            raise ValueError("Укажите один вид выборки уязвимостей")
+        _validate_time_range(self.host_connected_from, self.host_connected_to)
         for ref in self.source_refs:
             if len(ref) != 3 or ref[1] not in ("descr_ids", "vp_ids", "host_ids", "product_names"):
                 raise ValueError("Некорректная ссылка на запись источника")
@@ -276,22 +365,56 @@ class QuickHosts(QuickScope):
     host_refs: list[QuickHostRef] = Field(default_factory=list, max_length=500)
     host_ids: list[int] = Field(default_factory=list, max_length=500)
     os_contains: MaskText = None
+    ip: str = Field(default="", max_length=200)
+    connected_from: CalendarDate | None = None
+    connected_to: CalendarDate | None = None
+    online_state: OnlineState = ""
     inactive_only: bool = False
     sections: list[Literal["software", "vulns", "protection", "eol", "events", "hardware"]] = Field(default_factory=list)     # пусто: по выбранным — все разделы, по условиям страницы — только защита
     bases_days: int = Field(default=3, ge=1, le=90)
     scan_days: int = Field(default=30, ge=1, le=365)
 
 
-class QuickProtection(QuickScope):
-    problem: str = Field(default="", pattern=r"^(|ok|no_av|rtp_off|infected|bases_old|license|scan_old|reboot|hw_cpu|hw_ram)$")
+class ProtectionColumns(BaseModel):
+    online_state: Literal["", "online", "offline", "unknown"] = ""
+    rtp_text: str = Field(default="", max_length=200)
+    product_text: str = Field(default="", max_length=200)
+    bases_from: str = Field(default="", max_length=45)
+    bases_to: str = Field(default="", max_length=45)
+    scan_from: str = Field(default="", max_length=45)
+    scan_to: str = Field(default="", max_length=45)
+    connected_from: str = Field(default="", max_length=45)
+    connected_to: str = Field(default="", max_length=45)
+
+
+class QuickProtection(QuickScope, ProtectionColumns):
+    problem: str = Field(default="", pattern=r"^(|ok|hw|no_av|rtp_off|infected|bases_old|license|scan_old|reboot|hw_cpu|hw_ram)$")
+    hw_level: Literal["", "critical", "warning"] = ""
     product: str = Field(default="", max_length=64)
     build: str = Field(default="", max_length=64)
     bases_days: int = Field(default=3, ge=1, le=90)
     scan_days: int = Field(default=30, ge=1, le=365)
     host_ids: list[int] = Field(default_factory=list, max_length=500)
 
+    @model_validator(mode="after")
+    def _time_ranges(self):
+        for start, end in ((self.bases_from, self.bases_to), (self.scan_from, self.scan_to),
+                           (self.connected_from, self.connected_to)):
+            _validate_time_range(start, end)
+        return self
 
-class QuickEvents(Params):
+
+class SecurityEventColumns(BaseModel):
+    event_from: str = Field(default="", max_length=45)
+    event_to: str = Field(default="", max_length=45)
+    computer: str = Field(default="", max_length=200)
+    event_type: Literal["", "detected", "suspicious", "notcured", "deleted", "cured", "quarantined", "attack"] = ""
+    threat_text: str = Field(default="", max_length=200)
+    object_text: str = Field(default="", max_length=200)
+    user_text: str = Field(default="", max_length=200)
+
+
+class QuickEvents(Params, SecurityEventColumns):
     days: Literal[1, 7, 30] = 7
     group: Literal["", "detections", "notcured", "resolved", "attacks"] = ""
     types: list[str] = Field(default_factory=list, max_length=10)
@@ -299,6 +422,11 @@ class QuickEvents(Params):
     q: MaskText = ""
     host_id: int | None = None
     event_ids: list[int] = Field(default_factory=list, max_length=5000)
+
+    @model_validator(mode="after")
+    def _time_range(self):
+        _validate_time_range(self.event_from, self.event_to, require_zone=True)
+        return self
 
 
 class QuickExtVulns(QuickScope):
@@ -308,23 +436,43 @@ class QuickExtVulns(QuickScope):
     statuses: list[Literal["confirmed", "potential", "clarify", "fixed", "insufficient"]] = Field(default_factory=lambda: ["confirmed", "potential", "clarify", "insufficient"])
     min_severity: Literal["", "critical", "high", "medium", "low"] = ""
     exploited_only: bool = False
+    search_filters: VdbCatalogFilters | None = None
+    plan_filters: VdbPlanFilters | None = None
 
     @model_validator(mode="after")
     def _need_selection(self):
-        if not (self.vuln_keys or self.product_keys):
+        if not (self.vuln_keys or self.product_keys or self.search_filters is not None or self.plan_filters is not None):
             raise ValueError("Выберите уязвимости или программы")
+        if self.plan_filters is not None and (self.search_filters is not None or self.vuln_keys or self.product_keys):
+            raise ValueError("Для отчёта плана используйте условия плана")
         self.vuln_keys = [v.strip().upper() for v in self.vuln_keys if v.strip()]
         if not self.statuses:
             raise ValueError("Выберите хотя бы один статус сопоставления")
         return self
 
 
-class QuickEol(Params):
+class EolFindingColumns(BaseModel):
+    title_text: str = Field(default="", max_length=200)
+    product_text: str = Field(default="", max_length=200)
+    eol_from: str = Field(default="", pattern=r"^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+    eol_to: str = Field(default="", pattern=r"^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+    hosts_min: int | None = Field(default=None, ge=0)
+    hosts_max: int | None = Field(default=None, ge=0)
+
+
+class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, EolMatchFilters):
     """EOL в инфраструктуре: какие состояния поддержки, типы и производитель; список устройств включается отдельной таблицей (полный, без сокращений)."""
+    catalog_view: Literal["", "products", "mappings", "unmatched", "ambiguous"] = ""
+    category: str = Field("", max_length=40)
+    vendor: str = Field("", max_length=80)
+    state: Literal["", "supported", "eol", "installed"] = ""
+    catalog_sort: Literal["name", "category", "releases", "supported", "installed"] = "name"
+    catalog_desc: bool = False
     statuses: list[Literal["eol", "extended", "upcoming", "undetermined"]] = Field(default_factory=lambda: ["eol", "extended", "upcoming"], min_length=1)
     finding: dict | None = None                           # одна находка: {source_id, kind, subject, version} — отчёт по устройствам из боковой панели
     kinds: list[Literal["app", "os"]] = Field(default_factory=lambda: ["app", "os"], min_length=1)
     severity: Literal["", "critical", "high", "warning"] = ""
+    product: str = Field(default="", max_length=120)
     publisher: MaskText = None
     q: MaskText = None
     host_q: MaskText = None
@@ -338,6 +486,50 @@ class QuickEol(Params):
         if self.host_q and not self.finding:
             raise ValueError("Поиск по устройствам доступен для отчёта по находке EOL")
         return self
+
+
+class TriageColumns(BaseModel):
+    q: str = Field(default="", max_length=200)
+    vuln: str = Field(default="", max_length=200)
+    subject: str = Field(default="", max_length=200)
+    basis: str = Field(default="", max_length=200)
+    actor: str = Field(default="", max_length=200)
+    status: Literal["", "review", "confirmed", "false_positive", "obsolete", "risk_accepted", "recheck", "expiring"] = ""
+    scope: Literal["", "host", "product", "zone"] = ""
+    origin: Literal["", "ksc", "ext"] = ""
+    updated_from: CalendarDate | None = None
+    updated_to: CalendarDate | None = None
+    review_from: CalendarDate | None = None
+    review_to: CalendarDate | None = None
+
+
+class QuickTriage(Params, TriageColumns):
+    pass
+
+
+class ZoneHostFilters(BaseModel):
+    q: str = Field(default="", max_length=200)
+    ip: str = Field(default="", max_length=200)
+    os: str = Field(default="", max_length=200)
+    source_id: str = Field(default="", max_length=40)
+    connected_from: CalendarDate | None = None
+    connected_to: CalendarDate | None = None
+    vulns_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    vulns_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    state: Literal["", "critical", "vulns", "protection", "potential", "ok"] = ""
+    severity: Literal["", "critical", "high", "warning", "none"] = ""
+    problem: Literal["", "no_av", "rtp_off", "infected", "license", "bases_old", "scan_old", "reboot", "hw_cpu", "hw_ram"] = ""
+    online: Literal["", "yes", "no", "unknown"] = ""
+    activity: Literal["all", "active", "inactive"] = "active"
+    triage: Literal["attention", "all", "review", "confirmed", "false_positive", "obsolete", "risk_accepted"] = "attention"
+    cve: str = Field(default="", max_length=100)
+    product: str = Field(default="", max_length=200)
+    ext: bool = True
+
+    @field_validator("source_id")
+    @classmethod
+    def empty_source(cls, value):
+        return str(uuid.UUID(value)) if value else ""
 
 
 class QuickZone(Params):
@@ -354,9 +546,12 @@ class QuickZone(Params):
     scan_days: int = Field(default=30, ge=1, le=365)
     refresh_data: bool = False                                             # обновить данные зоны из KSC перед формированием (иначе — подготовленные, с датой среза в отчёте)
     hosts: list[str] = Field(default_factory=list, max_length=500)          # выбранные компьютеры «источник:идентификатор» — отчёт только по ним
+    host_filters: ZoneHostFilters | None = None
 
     @model_validator(mode="after")
     def _ids(self):
+        if self.host_filters is not None and len(self.zone_ids) != 1:
+            raise ValueError("Фильтры компьютеров применяются в отчёте одной зоны")
         for z in self.zone_ids:
             if z != "none":
                 try:
@@ -372,23 +567,53 @@ class QuickDevices(Params):
     zone: str = Field(default="", max_length=40)
     os: str = Field(default="", max_length=120)
     user: str = Field(default="", max_length=120)
+    ksc_group: str = Field(default="", max_length=200)
+    ip: str = Field(default="", max_length=200)
+    connected_from: CalendarDate | None = None
+    connected_to: CalendarDate | None = None
+    week_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    week_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    critical_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    critical_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
     eol: Literal["", "any", "eol", "none"] = ""
     include_inactive: bool = False
     show_service: bool = False
     source_id: str = Field(default="", max_length=40)
     view: Literal["devices", "users"] = "devices"                       # users — вкладка «Пользователи KSC»
+    host_q: str = Field(default="", max_length=200)
+    person_q: str = Field(default="", max_length=200)
+    hosts_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    hosts_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    session_from: CalendarDate | None = None
+    session_to: CalendarDate | None = None
+    in_session: bool | None = None
     all_os: bool = False
     pd: bool = True                                                     # сотрудник по BI в отчёте; для роли «Просмотр» сервер выставляет False
 
 
-class QuickBi(Params):
+class QuickCatalog(Params, CatalogFilters, PublisherFilters):
+    view: Literal["products", "publishers"] = "products"
+    q: str = Field("", max_length=200)
+    publisher: str = Field("", max_length=160)
+    platform: Literal["", "windows", "linux"] = ""
+    roots: bool = False
+    components: bool = False
+    all_hosts: bool = False
+    catalog_sort: Literal["hosts", "name", "publisher", "versions", "first_seen"] = "hosts"
+    catalog_desc: bool = True
+
+
+class QuickBi(Params, BiPeopleColumns, BiDeviceColumns, BiMatchColumns):
     """BI: вид отчёта и фильтры страницы (поиск, источник BI, отбор, ОС, личные, сотрудник, устройство)."""
-    view: str = Field(default="owners", pattern=r"^(owners|history|unknown|discrepancies|problems)$")
+    view: str = Field(default="owners", pattern=r"^(owners|people|matches|history|unknown|discrepancies|problems)$")
     q: str = Field(default="", max_length=200)
     source_id: str = Field(default="", max_length=40)
     filter: str = Field(default="", pattern=r"^(|unknown_owner|multi|no_ksc|candidates|issues|linked)$")
     os: str = Field(default="", pattern=r"^(|windows|linux|mac|unknown)$")
     personal: str = Field(default="", pattern=r"^(|yes|no)$")
+    dept: str = Field(default="", max_length=200)
+    state: Literal["", "current", "past"] = ""
+    level: Literal["", "exact", "auto", "ambiguous", "unmatched", "stale", "confirmed", "rejected", "needs_manual"] = ""
     person_id: int | None = None
     device_id: int | None = None
 
@@ -400,11 +625,15 @@ class QuickHier(Params):
     dept: str = Field(default="", max_length=300)
     branch: str = Field(default="", pattern=r"^[0-9a-f]{0,10}$")
     direct: bool = False                                          # с руководителем (branch): только непосредственные подчинённые
+    direct_only: bool = False                                     # в непосредственной команде руководителя нет самого руководителя
+    person_name: str = Field(default="", max_length=200)
+    person_title: str = Field(default="", max_length=200)
+    person_manager: str = Field(default="", max_length=200)
     include_reviewed: bool = False                                # в отчёте «Подразделения и подчинённость» показать и проверенные исключения
     base: str = Field(default="", max_length=40)                  # выгрузка для сравнения (по умолчанию — предыдущая)
 
 
-class QuickAdAudit(Params):
+class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns):
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
     view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
     run: str = Field(default="", max_length=40)
@@ -414,6 +643,7 @@ class QuickAdAudit(Params):
     severity: str = Field(default="", pattern=r"^(|critical|high|medium|low|high_or_critical)$")
     ou: str = Field(default="", max_length=200)
     exclude_group: list[GroupKey] = Field(default_factory=list, max_length=MAX_EXCLUDED_GROUPS)
+    exclude_ou: list[OuPath] = Field(default_factory=list, max_length=MAX_EXCLUDED_OUS)
     state: str = Field(default="", pattern=r"^(|enabled|disabled)$")
     include_inactive: bool = False
     account_view: str = Field(default="", pattern=r"^(|enabled|disabled|locked|must_change|expired|new|pne|privileged|inactive|never|with_findings|reset|no_logs_op)$")
@@ -428,8 +658,12 @@ class QuickAdAudit(Params):
 
 class QuickInv(Params):
     """Инвентаризация: вид отчёта и отбор страницы (те же параметры, что у списка оборудования); scope_ids проставляет сервер (область учёта пользователя)."""
-    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|duplicates|count|count_diff|infra_registry|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
+    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
     q: str = Field(default="", max_length=300)
+    inv_no_q: str = Field(default="", max_length=120)
+    asset_name_q: str = Field(default="", max_length=200)
+    serial_q: str = Field(default="", max_length=120)
+    loc_detail_q: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)
     type_id: int | None = None
     model_id: int | None = None
@@ -447,6 +681,8 @@ class QuickInv(Params):
     ksc: str = Field(default="", pattern=r"^(|linked|unlinked|lost|auto)$")
     ksc_source_id: uuid.UUID | None = None
     warranty: str = Field(default="", pattern=r"^(|soon|expired|none|valid)$")
+    warranty_from: date | None = None
+    warranty_to: date | None = None
     transit: bool = False
     no_owner: bool = False
     owner_missing: bool = False
@@ -461,8 +697,18 @@ class QuickInv(Params):
     date_to: str = Field(default="", max_length=10)
     doc_kind: str = Field(default="", max_length=100)
     doc_open_only: bool = False
+    doc_no: str = Field(default="", max_length=120)
+    doc_party: str = Field(default="", max_length=200)
+    doc_items_min: int | None = Field(default=None, ge=0)
+    doc_items_max: int | None = Field(default=None, ge=0)
     license_state: Literal["", "soon", "expired", "issues", "inactive"] = ""
+    license_columns: LicenseColumns | None = None
     count_id: int | None = None
+    count_columns: CountColumns | None = None
+    people_columns: PeopleColumns | None = None
+    infra_findings_columns: FindingColumns | None = None
+    infra_objects_columns: ObjectColumns | None = None
+    infra_ips_columns: IpColumns | None = None
     netscan_job: str = Field(default="", max_length=40)                  # infra_netscan: задание обнаружения (пусто — последнее готовое)
     code: str = Field(default="", max_length=200)
     status: str = Field(default="", max_length=80)
@@ -474,9 +720,9 @@ class QuickInv(Params):
     owner_source_ids: list[str] | None = None
 
 
-class QuickAd(Params):
+class QuickAd(Params, SearchColumns):
     """Active Directory: вид отчёта, маска поиска пользователей, группа (идентификатор из карточки), срок для «истекающих» (сутки), вложенные участники группы."""
-    view: str = Field(default="users", pattern=r"^(users|disabled|locked|expiring|memberships|group_members|mismatch)$")
+    view: str = Field(default="users", pattern=r"^(users|groups|disabled|locked|expiring|memberships|group_members|mismatch)$")
     q: str = Field(default="", max_length=200)
     group: str = Field(default="", max_length=300)
     days: int = Field(default=30, ge=1, le=365)
@@ -485,17 +731,24 @@ class QuickAd(Params):
 
 class QuickAdmin(Params):
     """Таблицы администрирования: вид и фильтры страницы (журнал событий — текст, уровень, компонент, период; журнал действий — текст, действие, период; компоненты — статус; импорт BI — источник)."""
-    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|access_rules|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox)$")
+    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|access_rules|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox|pt_checks)$")
     q: str = Field(default="", max_length=200)
     role: Literal["", "admin", "non_admin"] = ""
-    level: str = Field(default="", pattern=r"^(|debug|info|warn|error)$")
+    level: str = Field(default="", pattern=r"^(|debug|info|warn|error|warn_only)$")
     category: str = Field(default="", max_length=24)
-    range: str = Field(default="", pattern=r"^(|1h|24h|7d|30d)$")
+    range: str = Field(default="", pattern=r"^(|1h|24h|7d|30d|all)$")
     action: str = Field(default="", max_length=80)
     status: str = Field(default="", max_length=24)
     source_id: str = Field(default="", max_length=40)
     since: str = Field(default="", max_length=40)                       # произвольный период журнала событий (ISO 8601)
     until: str = Field(default="", max_length=40)
+    journal_columns: JournalColumns | None = None
+    audit_columns: AdminAuditColumns | None = None
+    user_columns: UserColumns | None = None
+    component_columns: ComponentColumns | None = None
+
+    outbox_columns: OutboxColumns | None = None
+    check_columns: CheckColumns | None = None
 
 
 class QuickHunt(Params):
@@ -532,6 +785,9 @@ class QuickPentest(Params):
     hide_not_confirmed: bool = False
     category: str = Field(default="", max_length=80)
     engine: str = Field(default="", max_length=60)
+    job_columns: PtJobColumns | None = None
+    finding_columns: PtFindingColumns | None = None
+    host_columns: PtHostColumns | None = None
     levels: list[str] = Field(default_factory=lambda: ["critical"], max_length=5)         # уровни критичности отчёта; по умолчанию только критические
 
     @field_validator("levels")
@@ -545,6 +801,12 @@ class QuickSessions(Params):
     """Кто вошёл в систему сейчас: условия вкладки «Сейчас в системе» (пользователь, компьютер, только в сети, служебные учётные записи, источники)."""
     q: str = Field(default="", max_length=400)
     host: str = Field(default="", max_length=400)
+    ip: str = Field(default="", max_length=200)
+    os: str = Field(default="", max_length=200)
+    ksc_group: str = Field(default="", max_length=200)
+    online_state: OnlineState = ""
+    connected_from: CalendarDate | None = None
+    connected_to: CalendarDate | None = None
     online_only: bool = True
     show_service: bool = False
 
@@ -557,13 +819,24 @@ class QuickOverview(Params):
     source_id: str = Field(default="", max_length=40)
 
 
-class QuickEmployeeProtection(EmployeeProtectionFilters, Params):
+class QuickEmployeeProtection(EmployeeProtectionFilters, DiagnosticColumns, Params):
     view: Literal["employees", "devices", "workplaces", "diagnostics"] = "employees"
     source_id: str = Field(default="", pattern=r"^(|[0-9a-fA-F-]{36})$")
     pairs: list[Annotated[str, Field(pattern=r"^[^|]{1,120}\|[^|]{1,120}$")]] = Field(default_factory=list, max_length=100)
 
 
-class QuickDetections(Params):
+class DetectionColumns(BaseModel):
+    device_q: str = Field(default="", max_length=200)
+    count_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    count_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    row_device: str = Field(default="", max_length=200)
+    detection_q: str = Field(default="", max_length=200)
+    action_q: str = Field(default="", max_length=200)
+    event_from: CalendarDate | None = None
+    event_to: CalendarDate | None = None
+
+
+class QuickDetections(Params, DetectionColumns):
     start: str = Field(max_length=45)
     end: str = Field(max_length=45)
     category: Literal["", "links", "tools", "malware", "ads", "other"] = ""
@@ -582,7 +855,7 @@ class QuickDetections(Params):
         return self
 
 
-QUICK_PARAMS = {"quick_detections": QuickDetections, "quick_employee_protection": QuickEmployeeProtection, "quick_sessions": QuickSessions, "quick_admin": QuickAdmin, "quick_pentest": QuickPentest, "quick_hunt": QuickHunt, "quick_bi": QuickBi, "quick_hier": QuickHier, "quick_ad": QuickAd, "quick_adaudit": QuickAdAudit, "quick_inv": QuickInv, "quick_overview": QuickOverview, "quick_zone": QuickZone, "quick_vulns": QuickVulns, "quick_hosts": QuickHosts, "quick_protection": QuickProtection, "quick_events": QuickEvents, "quick_extvulns": QuickExtVulns, "quick_eol": QuickEol, "quick_devices": QuickDevices}
+QUICK_PARAMS = {"quick_catalog": QuickCatalog, "quick_triage": QuickTriage, "quick_detections": QuickDetections, "quick_employee_protection": QuickEmployeeProtection, "quick_sessions": QuickSessions, "quick_admin": QuickAdmin, "quick_pentest": QuickPentest, "quick_hunt": QuickHunt, "quick_bi": QuickBi, "quick_hier": QuickHier, "quick_ad": QuickAd, "quick_adaudit": QuickAdAudit, "quick_inv": QuickInv, "quick_overview": QuickOverview, "quick_zone": QuickZone, "quick_vulns": QuickVulns, "quick_hosts": QuickHosts, "quick_protection": QuickProtection, "quick_events": QuickEvents, "quick_extvulns": QuickExtVulns, "quick_eol": QuickEol, "quick_devices": QuickDevices}
 
 
 def report_source_limit(ids, info: ValidationInfo):
@@ -593,7 +866,7 @@ def report_source_limit(ids, info: ValidationInfo):
 
 
 class ReportIn(BaseModel):
-    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
+    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_triage|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections|quick_catalog)$")
     title: str = Field(default="", max_length=300)
     params: dict
     source_ids: Annotated[list[uuid.UUID], AfterValidator(report_source_limit)] = Field(default_factory=list, max_length=1000)
@@ -625,7 +898,7 @@ class OverrideIn(BaseModel):
 
 class TemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections)$")
+    kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_triage|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections|quick_catalog)$")
     params: dict
     shared: bool = True
 

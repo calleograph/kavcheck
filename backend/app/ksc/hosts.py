@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
-from ..netsearch import parse as parse_query
+from ..netsearch import addresses, parse as parse_query
 from ..search import mssql_like
 from . import queries as q
 
@@ -80,19 +80,49 @@ def search_where(text: str, params: dict, *, users: bool = False) -> str | None:
     return "(" + " OR ".join(f"({c})" for c in conds) + ")" if conds else None
 
 
+def connected_bounds(start: str | None, end: str | None) -> tuple[datetime | None, datetime | None]:
+    first = datetime.combine(date.fromisoformat(start), time.min, timezone.utc) if start else None
+    last = date.fromisoformat(end) if end else None
+    stop = datetime.combine(last + timedelta(days=1), time.min, timezone.utc) if last and last < date.max else None
+    return first, stop
+
+
 def hosts_where(*, qtext: str = "", group_contains: str = "", os_contains: str = "", active_days: int | None = None, inactive_only: bool = False,
-                exclude_slaves: bool = True, search_users: bool = False) -> tuple[str, dict]:
+                exclude_slaves: bool = True, search_users: bool = False, ip: str = "", connected_from: str | None = None,
+                connected_to: str | None = None, online_state: str = "", os_labels: list[int] | None = None) -> tuple[str, dict]:
     where, params = [], {}
     if exclude_slaves:
         where.append("h.bIsSlaveServer = 0")
     sw = search_where(qtext, params, users=search_users)
     if sw:
         where.append(sw)
-    for text, sql, name in ((group_contains, "g.wstrName LIKE %(g)s", "g"), (os_contains, "h.wstrOSName LIKE %(os)s", "os")):
-        like = mssql_like(text)
-        if like:
-            where.append(sql)
-            params[name] = like
+    if group_like := mssql_like(group_contains):
+        where.append("g.wstrName LIKE %(g)s")
+        params["g"] = group_like
+    if os_like := mssql_like(os_contains):
+        os_test = "h.wstrOSName LIKE %(os)s"
+        if os_labels:
+            os_test = f"({os_test} OR (LOWER(LTRIM(RTRIM(h.wstrOSName))) = 'linux' AND h.nId IN ({q.ids_list(os_labels)})))"
+        where.append(os_test)
+        params["os"] = os_like
+    ip_terms = []
+    for i, t in enumerate(addresses(ip)):
+        ip_terms.append(f"h.nIp BETWEEN %(address_lo{i})s AND %(address_hi{i})s")
+        params[f"address_lo{i}"], params[f"address_hi{i}"] = t.lo, t.hi
+    if ip_terms:
+        where.append("(" + " OR ".join(ip_terms) + ")")
+    first, stop = connected_bounds(connected_from, connected_to)
+    if first is not None:
+        where.append("h.tmLastNagentConnected >= %(connected_from)s")
+        params["connected_from"] = first.replace(tzinfo=None)
+    if stop is not None:
+        where.append("h.tmLastNagentConnected < %(connected_stop)s")
+        params["connected_stop"] = stop.replace(tzinfo=None)
+    if online_state == "unknown":
+        where.append("h.nStatus IS NULL")
+    elif online_state in {"online", "offline"}:
+        where.append("(h.nStatus & 1) = %(online_bit)s")
+        params["online_bit"] = int(online_state == "online")
     if active_days is not None and not inactive_only:
         where.append("h.tmLastNagentConnected >= DATEADD(day, -(%(days)s), GETUTCDATE())")
         params["days"] = int(active_days)

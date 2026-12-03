@@ -348,6 +348,15 @@ async def test_geography_from_collection_to_rule_preview_and_scoped_apply(client
     response = await client.get(GEO)
     assert response.status_code == 200, response.text
     assert response.json()["total"] == 4
+    bounds = {"observed_from": now.date().isoformat(), "observed_to": now.date().isoformat()}
+    page = await client.get(GEO, params={**bounds, "location": room, "observation_source": str(sid), "limit": 1})
+    assert page.status_code == 200, page.text
+    assert page.json()["total"] == 1 and page.json()["items"][0]["id"] == aid
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+        "view": "geography", "location": room, "geography": {**bounds, "observation_source": str(sid)},
+    }})
+    assert report.status_code == 200, report.text
+    assert [row["inv_no"] for row in report.json()["items"]] == ["ТС-001"]
     map_site = next(g for g in response.json()["groups"] if g["site_id"] == site)
     assert (map_site["n"], map_site["fresh_n"]) == (2, 1)
     assert (map_site["lat"], map_site["lon"]) == (15.4, -44.5)

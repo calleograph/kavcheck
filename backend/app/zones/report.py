@@ -95,7 +95,8 @@ def build_zone_doc(parts: list[dict], zones: list[dict], *, params: dict, org: d
     multi_zone = len(sel) + (1 if unassigned else 0) > 1
     zname = {z["id"]: z["name"] for z in zones} if zone_names is None else dict(zone_names)    # для рассылки — только свои зоны: чужие названия получателю не раскрываются
     other = lambda z: zname.get(z, "другая зона")  # noqa: E731
-    probs = sorted((h for h in hosts_all if matches(h, cats, incl)), key=D.rank_key)
+    filtered_hosts = bool(params.get("host_filters"))
+    probs = sorted((h for h in hosts_all if filtered_hosts or matches(h, cats, incl)), key=D.rank_key)
     title_zone = "Без ответственного" if unassigned and not sel else zones[0]["name"] if len(zones) == 1 and not unassigned else f"{len(zones) + (1 if unassigned else 0)} зон"
     # ---- таблицы
     rows = []
@@ -191,7 +192,7 @@ def build_zone_doc(parts: list[dict], zones: list[dict], *, params: dict, org: d
     XC = [col("name", "Компьютер", "host"), col("ip", "IP-адрес", "mono"), col("severity_ru", "Опасность", "sev"), col("vuln", "Уязвимость", "mono"), col("product", "Программа"), col("installed_version", "Версия", "mono"),
           col("origin_ru", "Откуда сведения"), col("triage_status", "Решение"), col("triage_reason", "Основание"), col("triage_comment", "Комментарий"), col("triage_by", "Кто принял"), col("triage_at", "Когда (UTC)", "date"),
           col("triage_until", "Пересмотр до", "date"), col("triage_scope", "Область действия")]
-    tables = [{"id": "problem_hosts", "title": "Проблемные компьютеры", "columns": cols_hosts, "rows": rows,
+    tables = [{"id": "problem_hosts", "title": "Компьютеры по фильтрам" if filtered_hosts else "Проблемные компьютеры", "columns": cols_hosts, "rows": rows,
                "note": "Одна строка — один компьютер; сначала самые серьёзные проблемы. Критичность «потенциально» — по внешним базам, не подтверждена KSC."},
               {"id": "top_vulns", "title": "Самые распространённые уязвимости", "columns": [col("severity_ru", "Опасность", "sev"), col("vuln", "Уязвимость", "mono"), col("cve", "CVE", "mono"), col("product", "Программа"),
                                                                                      col("hosts", "Компьютеров", "num"), col("fix", "Исправление")], "rows": top_rows[:TOP_N], "note": f"Первые {TOP_N} из {len(top_rows)} по опасности и числу компьютеров."},
@@ -268,6 +269,16 @@ def _conditions(params: dict, zones: list[dict], unassigned: bool, cats: set[str
            {"label": "Включены категории", "text": ", ".join(CATEGORIES[c] for c in CATEGORIES if c in cats)},
            {"label": "Давность связи", "text": "все устройства, включая давно не подключавшиеся" if params.get("include_inactive") else f"только устройства, связывавшиеся с KSC за последние {params.get('_days') or 30} сут"},
            {"label": "Состояние «в сети»", "text": "только устройства, которые KSC видит в сети сейчас" if params.get("online_only") else "не используется как фильтр"}]
+    if filters := params.get("host_filters"):
+        out[3]["text"] = {"all": "все устройства", "active": f"активные за {params.get('_days') or 30} сут",
+                          "inactive": f"без связи дольше {params.get('_days') or 30} сут"}[filters["activity"]]
+        if filters.get("online"):
+            out[4]["text"] = {"yes": "в сети", "no": "не в сети", "unknown": "нет данных"}[filters["online"]]
+        for label, key in (("Компьютер", "q"), ("IP-адрес", "ip"), ("ОС", "os"), ("Подключение с (UTC)", "connected_from"),
+                           ("Подключение по (UTC)", "connected_to"), ("Уязвимость", "cve"), ("Программа", "product"),
+                           ("Уязвимостей от", "vulns_min"), ("Уязвимостей до", "vulns_max")):
+            if filters.get(key) not in ("", None):
+                out.append({"label": label, "text": str(filters[key])})
     if params.get("severity"):
         out.append({"label": "Критичность уязвимостей", "text": {"critical": "только критические", "high": "высокие и критические"}.get(params["severity"], params["severity"])})
     out.append({"label": "Пороги защиты", "text": f"базы старше {params.get('bases_days') or 3} сут; полная проверка старше {params.get('scan_days') or 30} сут"})

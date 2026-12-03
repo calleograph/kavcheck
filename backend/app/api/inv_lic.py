@@ -4,17 +4,18 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import get_db
 from ..inventory import core as C
 from ..inventory import model as M
 from ..inventory import service as S
-from ..inventory.query import license_assignments, license_state, license_where
+from ..inventory.query import LicenseColumns, license_assignments, license_state, license_where
 from ..models import InvAsset, InvFile, InvLicAssign, InvLicense, InvPerson, InvRef, KscSource
 from ..search import mssql_like
 from .inv import Ix, audit, inv_ctx
@@ -38,16 +39,22 @@ async def _ctx(db: AsyncSession, lics: list[InvLicense]) -> tuple[dict, dict, di
     return refs, people, assigned
 
 
+class LicensePage(LicenseColumns):
+    q: str = Field(default="", max_length=200)
+    state: Literal["", "soon", "expired", "issues", "inactive"] = ""
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=2000)
+
+
 @router.get("/licenses")
-async def licenses(request: Request, q: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|soon|expired|issues|inactive)$"), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    w = license_where(q, state, date.today(), ix.cfg.license_days)
-    rows = (await db.execute(select(InvLicense).where(*w).order_by(InvLicense.name, InvLicense.id).limit(2000))).scalars().all()
+async def licenses(request: Request, filters: Annotated[LicensePage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    w = license_where(filters.q, filters.state, date.today(), ix.cfg.license_days, filters)
+    total = await db.scalar(select(func.count()).select_from(InvLicense).where(*w))
+    rows = (await db.execute(select(InvLicense).where(*w).order_by(InvLicense.name, InvLicense.id).offset(filters.offset).limit(filters.limit))).scalars().all()
     refs, people, assigned = await _ctx(db, list(rows))
     items = [lic_out(lc, refs, people, assigned.get(lc.id, 0), ix.cfg) for lc in rows]
-    if state == "issues":
-        items = [i for i in items if i["issues"]]
     st = await S.get_state(request.app.state.session_maker)
-    return {"items": items, "total": len(items), "usage_at": st.get("lic_at"), "usage_requested": bool(st.get("lic_requested"))}
+    return {"items": items, "total": total, "usage_at": st.get("lic_at"), "usage_requested": bool(st.get("lic_requested"))}
 
 
 class LicBody(BaseModel):

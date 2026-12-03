@@ -190,7 +190,20 @@ def scope(base: list[dict], *, now: datetime, activity_days: int, include_inacti
     return out, {"hidden": hidden, "offline": offline, "online_data": online_data, "online_only": bool(online_only and online_data)}
 
 
-def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str = "", q: str = "", group: str = "", host_ids: list[int] | None = None, hw_level: str = "") -> list[dict]:
+COLUMN_LABELS = {
+    "online_state": "Онлайн", "product_text": "Защитный продукт", "rtp_text": "Постоянная защита",
+    "bases_from": "Дата баз с", "bases_to": "Дата баз до (исключая)",
+    "scan_from": "Полная проверка с", "scan_to": "Полная проверка до (исключая)",
+    "connected_from": "Подключение к KSC с", "connected_to": "Подключение к KSC до (исключая)",
+}
+ONLINE_LABEL = {"online": "В сети", "offline": "Не в сети", "unknown": "Нет данных"}
+
+
+def _column_date(value: str | None) -> datetime | None:
+    return _utc(datetime.fromisoformat(value)) if value else None
+
+
+def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str = "", q: str = "", group: str = "", host_ids: list[int] | None = None, hw_level: str = "", columns: dict | None = None) -> list[dict]:
     """Отбор компьютеров по категории проблемы, версии продукта, тексту, группе и выбранным строкам (одинаково для страницы и отчёта)."""
     items = hosts
     if host_ids:
@@ -213,6 +226,22 @@ def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str 
         items = [h for h in items if f(h["name"], h["fqdn"], h["ip"])]
     if (g := matcher(group)):
         items = [h for h in items if g(h["group"])]
+    if not columns:
+        return items
+    if state := columns.get("online_state"):
+        online = {"online": True, "offline": False, "unknown": None}[state]
+        items = [h for h in items if h.get("online") is online]
+    if match := any_field(columns.get("product_text")):
+        items = [h for h in items if match((h["av"] or {}).get("product") or "нет", (h["av"] or {}).get("build"), h["agent_build"])]
+    if match := any_field(columns.get("rtp_text")):
+        items = [h for h in items if h["av"] and match(h["rtp_label"], h["av"].get("state_label"), "не работает" if "rtp_off" in h["problems"] else None)]
+    for key, stamp in (("bases", lambda h: (h["av"] or {}).get("bases")), ("scan", lambda h: h.get("last_full_scan") if h["av"] else None), ("connected", lambda h: h.get("last_connected"))):
+        start = _column_date(columns.get(f"{key}_from"))
+        end = _column_date(columns.get(f"{key}_to"))
+        if start is not None and end is not None and start >= end:
+            raise ValueError(f"{COLUMN_LABELS[f'{key}_from']}: начало периода должно быть раньше окончания")
+        if start is not None or end is not None:
+            items = [h for h in items if (at := stamp(h)) is not None and (start is None or start <= at) and (end is None or at < end)]
     return items
 
 

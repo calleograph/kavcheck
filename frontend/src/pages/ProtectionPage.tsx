@@ -3,13 +3,13 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type ProblemKey, type ProtHost, type ProtSummary } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Fetched, OnlineBadge } from "../components/Common";
-import { FilterBar } from "../components/FilterBar";
+import { FilterBar, FilterRange } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { Icon } from "../components/Icons";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { Empty, HiddenNote, PageHead, Segmented, SkelRows, SortTh, Spectrum } from "../components/ui";
-import { fmt, fmtDate, num, plural } from "../util";
+import { fmt, fmtDate, localDateBound, num, plural } from "../util";
 import { ZoneSelect } from "../components/ZoneBits";
 import { OwnerSub } from "../components/OwnerBlock";
 import { UserSub } from "../components/HostPeople";
@@ -18,6 +18,13 @@ export const PROBLEM_TONE: Record<ProblemKey, "err" | "warn"> = { no_av: "err", 
 export const PROBLEM_SHORT: Record<ProblemKey, string> = { no_av: "нет антивируса", rtp_off: "защита не работает", infected: "невылеченные объекты", bases_old: "старые базы", license: "лицензия истекла", scan_old: "нет полной проверки", reboot: "нужна перезагрузка", hw_cpu: "мало ядер CPU", hw_ram: "мало ОЗУ" };
 export const shortProduct = (s: string) => s.replace(/^Kaspersky\s+/, "").replace(" for ", " для ");
 const daysAgo = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : null);
+const PROTECTION_DATES = { bases: "Дата баз", scan: "Полная проверка", connected: "Подключение к KSC" };
+const ONLINE = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" } as Record<string, string>;
+const PROTECTION_COLUMNS: Record<string, string> = { online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
+for (const [key, name] of Object.entries(PROTECTION_DATES)) {
+  PROTECTION_COLUMNS[`${key}_from`] = `${name} с`;
+  PROTECTION_COLUMNS[`${key}_to`] = `${name} по`;
+}
 
 /** Проблемы защиты компьютера: красные — защиты фактически нет, жёлтые — требуют внимания. */
 export function ProblemBadges({ problems }: { problems: ProblemKey[] }) {
@@ -34,17 +41,29 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   const onlineOnly = sp.get("online") !== "0";   // по умолчанию — только устройства, которые KSC сейчас видит в сети
   const [basesDays, setBasesDays] = useKept("prot.bases", "3"); const [scanDays, setScanDays] = useKept("prot.scan", "30");
   const [q, setQ] = useKept("prot.q", ""); const [group, setGroup] = useKept("prot.group", ""); const [applied, setApplied] = useState({ q, group });
+  const [values, setValues] = useKept<Record<string, string>>("prot.columns", {});
+  const [columns, setColumns] = useState(values);
+  const filters: Record<string, string | undefined> = { ...columns };
+  for (const key of Object.keys(PROTECTION_DATES)) {
+    filters[`${key}_from`] = localDateBound(columns[`${key}_from`]);
+    filters[`${key}_to`] = localDateBound(columns[`${key}_to`], true);
+  }
   const [all, setAll] = useKept("prot.all", false); const [sort, setSort] = useKept("prot.sort", "risk"); const [desc, setDesc] = useKept("prot.desc", true);
   const [zone, setZone] = useKept("prot.zone", sp.get("zone") ?? "");
   const force = useRef(false);
-  useEffect(() => { const t = window.setTimeout(() => setApplied({ q, group }), 350); return () => window.clearTimeout(t); }, [q, group]);
-  const list = useInfinite<ProtHost>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, all, onlineOnly, sort, desc, zone], (offset, limit) => {
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setApplied({ q, group }); setColumns(values); }, 350);
+    return () => window.clearTimeout(timer);
+  }, [q, group, values]);
+  const scopedOnline = onlineOnly && !["offline", "unknown"].includes(columns.online_state);
+  const list = useInfinite<ProtHost>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, filters, all, scopedOnline, sort, desc, zone], (offset, limit) => {
     const refresh = (force.current && offset === 0) || undefined; force.current = false;
-    return api.protection({ problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: onlineOnly, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtHost>>;
+    return api.protection({ ...filters, problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: scopedOnline, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtHost>>;
   });
   const data = list.extra as { summary?: ProtSummary | null; unsupported?: string[] } | null;
   const busy = list.loading;
   const sel = useRowSel<number>(); const ex = useExpanded<number>(); const [report, setReport] = useState<"all" | "sel" | null>(null);
+  useEffect(() => { sel.clear(); setReport(null); }, [ctx.current?.id, problem, hwLevel, product, build, basesDays, scanDays, applied, columns, all, scopedOnline, zone]);
   const canReport = ctx.me.user.role !== "viewer";
   // результат щелчка — список компьютеров ниже сводки: прокручиваем к нему, чтобы изменение было видно сразу
   const reveal = () => window.requestAnimationFrame(() => document.getElementById("prot-hosts")?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -62,20 +81,26 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   const pct = (n: number) => (s?.hosts ? Math.round((n / s.hosts) * 100) : 0);
   const pTitle = s?.problems.find((p) => p.key === problem)?.title ?? (problem === "ok" ? "Без проблем" : problem === "hw" ? "Недостаток аппаратных ресурсов" : problem);
   const vTitle = product ? `${shortProduct(s?.versions.find((v) => v.code === product)?.product ?? product)}${build ? ` ${build}` : ""}` : "";
-  const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone);
+  const setColumn = (id: string, value: string) => setValues((prev) => ({ ...prev, [id]: value }));
+  const setOnlineOnly = (value: boolean) => {
+    if (value) setColumn("online_state", "");
+    setParams({ online: value ? "" : "0" });
+  };
+  const selectedColumns = Object.entries(PROTECTION_COLUMNS).filter(([id]) => values[id]);
+  const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone || Object.values(columns).some(Boolean));
   if (data?.unsupported) return <section><PageHead title="Состояние защиты" /><div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет объектов состояния защиты ({data.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
   return (
     <section>
       <PageHead title="Состояние защиты" lede="Где защиты Kaspersky нет или она не работает, насколько свежи базы и какие версии продуктов развёрнуты.">
         <label className="check inline-check" title={s && !s.online_data ? "KSC не передаёт сведения о присутствии устройств в сети" : "Только устройства, которые KSC сейчас видит в сети"}>
-          <input type="checkbox" className="switch" checked={onlineOnly && s?.online_data !== false} disabled={s?.online_data === false} onChange={(e) => setParams({ online: e.target.checked ? "" : "0" })} />Только онлайн</label>
+          <input type="checkbox" className="switch" checked={scopedOnline && s?.online_data !== false} disabled={s?.online_data === false} onChange={(e) => setOnlineOnly(e.target.checked)} />Только онлайн</label>
         {s && <Fetched at={s.fetched_at} />}
         <button className="btn" onClick={() => { force.current = true; list.reload(); }} aria-busy={busy && !!data}><Icon name="refresh" /><span>Обновить</span></button>
       </PageHead>
       {list.error && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       {s && <p className="scope-line">{s.online_only
         ? <><span className="dot ok" aria-hidden />Устройства в сети сейчас: <b>{num(s.hosts)}</b>. Ещё {num(s.offline_hosts)} {plural(s.offline_hosts, "активное устройство", "активных устройства", "активных устройств")} не в сети — их сведения о защите могут быть устаревшими. <button type="button" className="link-btn" onClick={() => setParams({ online: "0" })}>Показать все</button></>
-        : s.online_data ? <><span className="dot off" aria-hidden />Все устройства, подключавшиеся к KSC за {s.activity_days} сут: <b>{num(s.hosts)}</b>; у тех, что не в сети, сведения — на время последнего подключения. <button type="button" className="link-btn" onClick={() => setParams({ online: "" })}>Только онлайн</button></>
+        : s.online_data ? <><span className="dot off" aria-hidden />Все устройства, подключавшиеся к KSC за {s.activity_days} сут: <b>{num(s.hosts)}</b>; у тех, что не в сети, сведения — на время последнего подключения. <button type="button" className="link-btn" onClick={() => setOnlineOnly(true)}>Только онлайн</button></>
           : <>KSC не передаёт сведения о присутствии устройств в сети: показаны устройства, подключавшиеся к KSC за {s.activity_days} сут.</>}</p>}
       <div className="meters">
         <div className="meter"><span className="l">Защищены</span><span className={`v ${s && pct(s.protected) < 90 ? "warn-text" : ""}`}>{s ? `${pct(s.protected)}%` : "…"}</span><span className="t">{s ? `${num(s.protected)} из ${num(s.hosts)}${s.online_only ? " в сети" : ""}: антивирус работает, базы свежее ${s.bases_days} сут` : ""}</span></div>
@@ -141,14 +166,30 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
             options={[["", "Все"], ["ok", "Без проблем"], ...(problem && problem !== "ok" ? [["problem", pTitle] as [string, string]] : [])]} />
           <ZoneSelect value={zone} onChange={setZone} />
         </>}
-        more={<label className="field">Группа администрирования<input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Например, *Серверы*" /></label>}
-        moreActive={group ? 1 : 0}
-        chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(problem && problem !== "ok" ? [{ id: "prob", label: `Проблема: ${pTitle}`, onRemove: () => setParams({ problem: "" }) }] : []),
+        more={<>
+          <label className="field">Группа администрирования<input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Например, *Серверы*" /></label>
+          <label className="field">Онлайн<select value={values.online_state ?? ""} onChange={(e) => setColumn("online_state", e.target.value)}>
+            <option value="">По области раздела</option>{Object.entries(ONLINE).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+          <label className="field">Проблемы<select value={problem} onChange={(e) => setParams({ problem: e.target.value, hw_level: "" })}>
+            <option value="">Все</option><option value="ok">Без проблем</option><option value="hw">Недостаток аппаратных ресурсов</option>
+            {Object.entries(PROBLEM_SHORT).map(([id, name]) => <option key={id} value={id}>{s?.problems.find((p) => p.key === id)?.title ?? name}</option>)}
+          </select></label>
+          {["product_text", "rtp_text"].map((id) => <label key={id} className="field">{PROTECTION_COLUMNS[id]}
+            <input maxLength={200} value={values[id] ?? ""} onChange={(e) => setColumn(id, e.target.value)} />
+          </label>)}
+          {Object.entries(PROTECTION_DATES).map(([id, label]) => <FilterRange key={id} label={label} type="date" from={values[`${id}_from`] ?? ""} to={values[`${id}_to`] ?? ""}
+            onFrom={(v) => setColumn(`${id}_from`, v)} onTo={(v) => setColumn(`${id}_to`, v)} />)}
+        </>}
+        moreActive={Number(!!group) + Number(!!problem) + selectedColumns.length}
+        chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(problem && problem !== "ok" ? [{ id: "prob", label: `Проблема: ${pTitle}`, onRemove: () => setParams({ problem: "", hw_level: "" }) }] : []),
           ...(problem === "ok" ? [{ id: "ok", label: "Без проблем", onRemove: () => setParams({ problem: "" }) }] : []), ...(product ? [{ id: "ver", label: `Версия: ${vTitle}`, onRemove: () => setParams({ product: "", build: "" }) }] : []),
-          ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : [])]}
-        onReset={() => { setQ(""); setGroup(""); setZone(""); setParams({ problem: "", product: "", build: "" }); }}
+          ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : []),
+          ...selectedColumns.map(([id, label]) => ({ id, label: `${label}: ${id === "online_state" ? ONLINE[values[id]] : values[id]}`, onRemove: () => setColumn(id, "") }))]}
+        onReset={() => { setQ(""); setGroup(""); setZone(""); setValues({}); setParams({ problem: "", product: "", build: "", hw_level: "" }); }}
         count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || !list.total, title: sel.count ? "Отчёт по отмеченным компьютерам — кнопка в панели выбора внизу" : "Отчёт по всем компьютерам списка с текущими фильтрами" } : null} />
+        report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || list.refreshing || !!list.error || values !== columns || q !== applied.q || group !== applied.group || !list.total,
+          title: sel.count ? "Отчёт по отмеченным компьютерам — кнопка в панели выбора внизу" : "Отчёт по всем компьютерам списка с текущими фильтрами" } : null} />
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
@@ -195,8 +236,8 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
       {report && <QuickReportPanel kind="quick_protection" title={report === "sel" ? `Состояние защиты: выбранные компьютеры (${sel.count})` : `Состояние защиты: ${problem && problem !== "ok" ? pTitle : "все компьютеры списка"}`}
         lede={report === "all" ? "Условия берутся из текущих фильтров страницы" : undefined} options={{ scope: true, zoneFilter: true }} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
-        params={{ problem, product, build, bases_days: Number(basesDays), scan_days: Number(scanDays), q: applied.q || null, group_contains: applied.group || null, include_inactive: all, zone: zone || undefined,
-          online_only: onlineOnly && s?.online_data !== false, host_ids: report === "sel" ? sel.ids : [] }} />}
+        params={{ ...filters, problem, hw_level: hwLevel, product, build, bases_days: Number(basesDays), scan_days: Number(scanDays), q: applied.q || null, group_contains: applied.group || null,
+          include_inactive: all, zone: zone || undefined, online_only: scopedOnline && s?.online_data !== false, host_ids: report === "sel" ? sel.ids : [] }} />}
       <p className="muted small mt-sm">Сведения — из последних отчётов Агентов администрирования в KSC; время — UTC, показано в вашем часовом поясе. «Нет антивируса» означает, что KSC не получал от Агента сведений о защитном продукте Kaspersky.</p>
     </section>
   );

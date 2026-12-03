@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, timedelta
+from typing import Annotated
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,11 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import get_db
 from ..db import xact_lock
 from ..infra import connectors as K
+from ..infra.filters import FINDINGS_ORDER, FindingColumns, IpColumns, ObjectColumns, findings_where, ip_rows, objects_where
 from ..infra import netscan as NS
 from ..infra import sync as S
 from ..inventory import core as C
 from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvLocation, PtJob, utcnow
-from ..search import column_like
 from .inv import Ix, audit, get_asset, inv_ctx
 
 router = APIRouter(prefix="/inv", tags=["infra"])
@@ -225,28 +226,21 @@ async def reconcile_now(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(ge
 
 
 # ------------------------------------------------------------------------------------------------ объекты источников
+class ObjectPage(ObjectColumns):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
 @router.get("/infra/objects")
-async def objects(source: int | None = None, kind: str = Query("", max_length=80), match: str = Query("", max_length=60), present: bool | None = None, q: str = Query("", max_length=200),
-                  asset: int | None = None, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    w = []
-    if source:
-        w.append(InfraObject.source_id == source)
-    if kind:
-        w.append(InfraObject.kind.in_(kind.split(",")))
-    if match:
-        w.append(InfraObject.match.in_(match.split(",")))
-    if present is not None:
-        w.append(InfraObject.present.is_(present))
-    if asset:
-        w.append(InfraObject.asset_id == asset)
-    for word in q.split()[:5]:
-        if (c := column_like(InfraObject.search, word)) is not None:
-            w.append(c)
+async def objects(filters: Annotated[ObjectPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    w = objects_where(filters, ix.acc)
+    offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(InfraObject).where(*w))).scalar_one()
-    rows = list((await db.execute(select(InfraObject).where(*w).order_by(InfraObject.present.desc(), InfraObject.name).offset(offset).limit(limit))).scalars())
+    rows = list((await db.execute(select(InfraObject).where(*w).order_by(InfraObject.present.desc(), InfraObject.name, InfraObject.id).offset(offset).limit(limit))).scalars())
     srcs = {s.id: s for s in (await db.execute(select(InfraSource))).scalars()}
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({o.asset_id for o in rows} - {None})))).scalars()} if rows else {}
-    return {"items": [obj_out(o, srcs.get(o.source_id), assets.get(o.asset_id)) for o in rows], "total": total, "offset": offset, "limit": limit, "kinds": K.OBJ_RU}
+    return {"items": [obj_out(o, srcs.get(o.source_id), assets.get(o.asset_id)) for o in rows], "total": total, "offset": offset, "limit": limit, "kinds": K.OBJ_RU,
+            "sources": [{"id": s.id, "name": s.name} for s in sorted(srcs.values(), key=lambda s: s.name)]}
 
 
 @router.get("/infra/objects/{oid}")
@@ -301,27 +295,18 @@ async def set_match(oid: int, body: MatchBody, ix: Ix = Depends(inv_ctx), db: As
 
 
 # ------------------------------------------------------------------------------------------------ расхождения
+class FindingPage(FindingColumns):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=200, ge=1, le=2000)
+
+
 @router.get("/infra/findings")
-async def findings(status: str = Query("", max_length=80), code: str = Query("", max_length=200), q: str = Query("", max_length=200), asset: int | None = None,
-                   offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=2000), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+async def findings(filters: Annotated[FindingPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """status: open (требует внимания, проверки, исправляется) | конкретные через запятую | пусто — все."""
-    w = []
-    if status == "open":
-        w.append(InfraFinding.status.in_(("attention", "review", "fixing")))
-    elif status:
-        w.append(InfraFinding.status.in_(status.split(",")))
-    if code:
-        w.append(InfraFinding.code.in_(code.split(",")))
-    if asset:
-        w.append(InfraFinding.asset_id == asset)
-    if q.strip():
-        w.append(or_(*[c for c in (column_like(InfraFinding.found, q.strip()), column_like(InfraFinding.title, q.strip())) if c is not None],
-                     InfraFinding.asset_id.in_(select(InvAsset.id).where(column_like(InvAsset.search, q.strip())))))
-    if (af := ix.acc.asset_filter()) is not None:
-        w.append(or_(InfraFinding.asset_id.is_(None), InfraFinding.asset_id.in_(select(InvAsset.id).where(af))))
+    w = findings_where(filters, ix.acc)
+    offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(InfraFinding).where(*w))).scalar_one()
-    rows = list((await db.execute(select(InfraFinding).where(*w).order_by(InfraFinding.status, InfraFinding.last_seen.desc()).offset(offset).limit(limit))).scalars())
-    rows.sort(key=lambda f: (f.status not in ("attention",), -S.SEV_RANK.get(f.severity, 0)))
+    rows = list((await db.execute(select(InfraFinding).where(*w).order_by(*FINDINGS_ORDER).offset(offset).limit(limit))).scalars())
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({f.asset_id for f in rows} - {None})))).scalars()} if rows else {}
     return {"items": [find_out(f, assets) for f in rows], "total": total, "codes": {k: v[0] for k, v in S.CODES.items()}, "statuses": S.STATUS_RU}
 
@@ -353,30 +338,17 @@ async def decide(body: DecideBody, ix: Ix = Depends(inv_ctx), db: AsyncSession =
 
 
 # ------------------------------------------------------------------------------------------------ IP-адреса, стойки, карточка
+class IpPage(IpColumns):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=5000)
+
+
 @router.get("/infra/ips")
-async def ips(q: str = Query("", max_length=100), dup: bool = False, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    """Реестр IP-адресов по данным всех источников: кто владеет адресом, в каких источниках, повторы; подсети и VLAN — из реестра инфраструктуры."""
-    rows = list((await db.execute(select(InfraObject).where(InfraObject.present.is_(True), InfraObject.kind.in_(("server", "vm", "network", "monitor", "ip", "resource"))))).scalars())
-    srcs = {s.id: s.name for s in (await db.execute(select(InfraSource))).scalars()}
-    assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({o.asset_id for o in rows} - {None})))).scalars()}
-    by: dict[str, dict] = {}
-    for o in rows:
-        for ip in o.ips or []:
-            r = by.setdefault(ip, {"ip": ip, "objects": [], "assets": {}, "sources": set()})
-            if o.kind != "ip":
-                r["objects"].append(f"{o.name} ({srcs.get(o.source_id, '')})")
-            r["sources"].add(srcs.get(o.source_id, ""))
-            if o.asset_id in assets:
-                a = assets[o.asset_id]
-                r["assets"][a.id] = {"id": a.id, "inv_no": a.inv_no, "name": a.name or a.hostname}
-    out = []
-    for r in by.values():
-        item = {"ip": r["ip"], "objects": sorted(set(r["objects"]))[:10], "assets": list(r["assets"].values()), "sources": sorted(r["sources"]), "dup": len(r["assets"]) > 1}
-        if (not q or q in r["ip"] or any(q.casefold() in x.casefold() for x in r["objects"])) and (not dup or item["dup"]):
-            out.append(item)
-    out.sort(key=lambda x: tuple(int(p) if p.isdigit() else 0 for p in x["ip"].split(".")) if "." in x["ip"] else (999,))
+async def ips(filters: Annotated[IpPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    """Реестр IP-адресов по данным всех источников: учёт, объекты, источники и повторы."""
+    out = await ip_rows(db, filters, ix.acc)
     nets = list((await db.execute(select(InfraObject).where(InfraObject.present.is_(True), InfraObject.kind.in_(("prefix", "vlan"))).order_by(InfraObject.kind, InfraObject.name))).scalars())
-    return {"items": out[:5000], "total": len(out), "prefixes": [obj_out(o, None) for o in nets if o.kind == "prefix"], "vlans": [obj_out(o, None) for o in nets if o.kind == "vlan"]}
+    return {"items": out[filters.offset:filters.offset + filters.limit], "total": len(out), "prefixes": [obj_out(o, None) for o in nets if o.kind == "prefix"], "vlans": [obj_out(o, None) for o in nets if o.kind == "vlan"]}
 
 
 @router.get("/infra/racks")

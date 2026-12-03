@@ -1,16 +1,18 @@
 /** Серверная и сетевая инфраструктура: обзор (показатели открывают списки), объекты источников и сопоставление с учётом, расхождения с решениями,
  *  состояние синхронизации, IP-адреса, стойки. Внешние системы только читаются. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import type { ApiError } from "../../api";
 import { Modal } from "../../components/Dialogs";
 import { FilterBar, ReportButton } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
+import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { CheckAll, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
 import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { AssetSearch, LocationPicker, PersonPicker, useInv } from "./InvBits";
+import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
 import { useInvReport } from "./InvReport";
 import { Netscan } from "./InvNetscan";
 import { inv, type InfraFinding, type InfraObject, type InfraOverview, type Rack } from "./invApi";
@@ -20,6 +22,33 @@ const SOURCES_URL = "/admin?tab=sources&kind=infra";
 const SEV: Record<string, string> = { high: "err", medium: "warn", low: "" };
 const ST_TONE: Record<string, string> = { attention: "err", review: "warn", fixing: "accent", confirmed: "", fixed: "ok", exception: "" };
 const MATCH_RU: Record<string, string> = { confirmed: "подтверждено", auto: "автоматически", ambiguous: "неоднозначно", none: "нет в учёте", rejected: "не связывать" };
+const SEVERITY: Record<string, string> = { high: "Высокая", medium: "Средняя", low: "Низкая" };
+const FINDING_COLUMNS = [
+  ["title_q", "Расхождение", 200], ["source_q", "Источник", 200], ["asset_q", "Объект учёта", 200],
+  ["values_q", "Обнаружено или ожидалось", 200], ["action_q", "Рекомендация", 200], ["decision_q", "Ответственный или комментарий", 200],
+  ["first_from", "Обнаружено впервые (UTC)", "date", "first_to"], ["due_from", "Срок решения", "date", "due_to"],
+] as const;
+const OBJECT_COLUMNS = [
+  ["object_name", "Имя объекта или FQDN", 200], ["address", "IP-адрес", 100], ["asset_q", "Учётная карточка или основание связи", 200],
+  ["cpu_min", "CPU", "number", "cpu_max"], ["ram_min", "ОЗУ, МБ", "number", "ram_max"],
+] as const;
+const IP_COLUMNS = [["ip_q", "IP-адрес", 100], ["account_q", "Учётная карточка", 200], ["object_q", "Объект", 200], ["source_q", "Источник", 200]] as const;
+type OpenReport = ReturnType<typeof useInvReport>["open"];
+type IpRow = Awaited<ReturnType<typeof inv.infraIps>>["items"][number];
+
+function useInfraFilterParam() {
+  const [sp, setSp] = useSearchParams();
+  const set = (key: string, value: string) => setSp((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
+  const reset = () => setSp({ tab: sp.get("tab") ?? "overview" }, { replace: true });
+  return { sp, set, reset };
+}
+
+function useAppliedFilters<T extends object>(filters: T) {
+  const key = JSON.stringify(filters);
+  const [applied, setApplied] = useState(key);
+  useEffect(() => { const timer = window.setTimeout(() => setApplied(key), 250); return () => window.clearTimeout(timer); }, [key]);
+  return { params: useMemo(() => JSON.parse(applied) as T, [applied]), pending: applied !== key };
+}
 
 export default function InvInfra() {
   const { isAdmin } = useInv();
@@ -37,8 +66,8 @@ export default function InvInfra() {
         { id: "ips", label: "IP-адреса" }, { id: "racks", label: "Стойки" }, { id: "netscan", label: "Сетевое обнаружение" }]} />
       {tab === "overview" && <Overview go={go} show={show} report={() => rep.open(["infra_sync"], {})} />}
       {tab === "findings" && <Findings show={show} rep={rep.open} />}
-      {tab === "objects" && <Objects show={show} />}
-      {tab === "ips" && <Ips />}
+      {tab === "objects" && <Objects show={show} rep={rep.open} />}
+      {tab === "ips" && <Ips rep={rep.open} />}
       {tab === "racks" && <Racks />}
       {tab === "netscan" && <Netscan show={show} report={(params) => rep.open(["infra_netscan"], params)} />}
       {rep.node}{toast}
@@ -93,32 +122,49 @@ function Overview({ go, show, report }: { go: (t: Tab, x?: Record<string, string
   );
 }
 
-function Findings({ show, rep }: { show: (t: string, tone?: "ok" | "error") => void; rep: (v: string[], p: Record<string, unknown>, l?: string) => void }) {
+function Findings({ show, rep }: { show: (t: string, tone?: "ok" | "error") => void; rep: OpenReport }) {
   const { can } = useInv();
-  const [sp] = useSearchParams();
-  const [status, setStatus] = useState("open"); const [code, setCode] = useState(sp.get("code") ?? ""); const [q, setQ] = useState("");
-  const [d, setD] = useState<{ items: InfraFinding[]; total: number; codes: Record<string, string>; statuses: Record<string, string> } | null>(null);
+  const { sp, set, reset } = useInfraFilterParam();
+  const q = sp.get("q") ?? "", status = sp.get("status") ?? "open", code = sp.get("code") ?? "";
+  const columns = columnFilterValues(sp, FINDING_COLUMNS, "severity");
+  const filters = { q, status, code, ...columns };
+  const { params, pending } = useAppliedFilters(filters);
+  const list = useInfinite<InfraFinding>("infra-findings", [params], (offset, limit) => inv.infraFindings({ ...params, offset, limit }));
+  const codes = list.extra?.codes as Record<string, string> | undefined;
+  const statuses = list.extra?.statuses as Record<string, string> | undefined;
+  const chips = [...columnFilterChips(FINDING_COLUMNS, columns, set), ...(columns.severity
+    ? [{ id: "severity", label: SEVERITY[columns.severity], onRemove: () => set("severity", "") }] : [])];
   const sel = useRowSel<number>(); const [decide, setDecide] = useState<string | null>(null);
-  const load = useCallback(() => inv.infraFindings({ status, code, q, limit: 1000 }).then(setD).catch((e) => show((e as ApiError).message, "error")), [status, code, q, show]);
-  useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [load]);
+  useEffect(() => { sel.clear(); }, [JSON.stringify(filters)]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="stack">
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Объект, адрес, описание", label: "Поиск расхождений" }}
-        primary={<><Segmented label="Статус" value={status} onChange={setStatus} options={[["open", "Открытые"], ["exception", "Исключения"], ["fixed", "Устранённые"], ["", "Все"]]} />
-          <label className="field inline"><span className="sr-only">Вид</span><select value={code} onChange={(e) => setCode(e.target.value)}><option value="">Все виды</option>{Object.entries(d?.codes ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label></>}
-        count={{ n: d ? d.total : null, noun: ["расхождение", "расхождения", "расхождений"] }} onRefresh={() => void inv.infraReconcile().then(load)} report={{ onClick: () => rep(["infra_findings"], { code, status: status || "all" }, "Расхождения"), title: "Отчёт по расхождениям" }} />
-      {!d ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !d.items.length ? <div className="card"><Empty icon="check" title="Расхождений нет">Сверка выполняется после каждой синхронизации источников.</Empty></div> :
-        <div className="table-scroll"><table className="table"><thead><tr>{can("edit") && <CheckAll all={sel.allOf(d.items.map((x) => x.id))} some={sel.someOf(d.items.map((x) => x.id))} onToggle={() => sel.toggleMany(d.items.map((x) => x.id))} />}
+      <FilterBar search={{ value: q, onChange: (v) => set("q", v), placeholder: "Объект, адрес, описание", label: "Поиск расхождений" }}
+        primary={<><label className="field inline"><span className="sr-only">Статус</span><select value={status} onChange={(e) => set("status", e.target.value)}>
+          <option value="open">Открытые</option><option value="all">Все статусы</option>
+          {Object.entries(statuses ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select></label>
+          <label className="field inline"><span className="sr-only">Вид</span><select value={code} onChange={(e) => set("code", e.target.value)}><option value="">Все виды</option>{Object.entries(codes ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label></>}
+        more={<div className="inv-more wide"><ColumnFilters columns={FINDING_COLUMNS} values={columns} onChange={set} />
+          <label className="field">Важность<select value={columns.severity ?? ""} onChange={(e) => set("severity", e.target.value)}>
+            <option value="">Любая</option>{Object.entries(SEVERITY).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+          </select></label>
+        </div>} moreActive={chips.length} chips={chips} onReset={reset}
+        count={{ n: list.initial ? null : list.total, noun: ["расхождение", "расхождения", "расхождений"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        extra={can("edit") && <button className="btn mini" onClick={() => void inv.infraReconcile().then(list.reload).catch((e: ApiError) => show(e.message, "error"))}>Сверить</button>}
+        report={{ onClick: () => rep(["infra_findings"], { infra_findings_columns: params }, "Расхождения"), disabled: pending || list.refreshing, title: "Отчёт по расхождениям" }} />
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !list.items.length ? <div className="card"><Empty icon="check" title="Расхождений нет">Сверка выполняется после каждой синхронизации источников.</Empty></div> :
+        <div className="table-scroll"><table className="table"><thead><tr>{can("edit") && <CheckAll all={sel.allOf(list.items.map((x) => x.id))} some={sel.someOf(list.items.map((x) => x.id))} onToggle={() => sel.toggleMany(list.items.map((x) => x.id))} />}
           <th>Расхождение</th><th>Объект</th><th className="hide-sm">Обнаружено · ожидалось</th><th className="hide-md">Рекомендация</th><th>Статус</th></tr></thead>
-          <tbody>{d.items.map((f) => <tr key={f.id} className={sel.has(f.id) ? "sel" : ""}>
+          <tbody><VirtualRows list={list} colSpan={can("edit") ? 6 : 5} estimate={54} row={(f) => <tr key={f.id} className={sel.has(f.id) ? "sel" : ""}>
             {can("edit") && <td className="check"><input type="checkbox" aria-label={`Выбрать: ${f.title}`} checked={sel.has(f.id)} onChange={() => sel.toggle(f.id)} /></td>}
             <td><span className={`badge ${SEV[f.severity]}`}>{{ high: "высокая", medium: "средняя", low: "низкая" }[f.severity]}</span> {f.title}<span className="sub">{f.source}{f.source && " · "}с {fmtDate(f.first_seen)}</span></td>
             <td>{f.asset ? <Link to={`/inventory/assets/${f.asset_id}?tab=infra`} className="mono">{f.asset.inv_no}</Link> : <span className="muted small">нет в учёте</span>}{f.asset && <span className="sub">{f.asset.name}</span>}</td>
             <td className="hide-sm small">{f.found}{f.expected && <span className="sub">ожидалось: {f.expected}</span>}</td><td className="hide-md small">{f.action}</td>
-            <td><span className={`badge ${ST_TONE[f.status]}`}>{f.status_ru}</span>{(f.owner || f.due) && <span className="sub">{[f.owner, f.due && `до ${fmtDate(f.due)}`].filter(Boolean).join(", ")}</span>}{f.comment && <span className="sub">{f.comment}</span>}</td></tr>)}</tbody></table></div>}
+            <td><span className={`badge ${ST_TONE[f.status]}`}>{f.status_ru}</span>{(f.owner || f.due) && <span className="sub">{[f.owner, f.due && `до ${fmtDate(f.due)}`].filter(Boolean).join(", ")}</span>}{f.comment && <span className="sub">{f.comment}</span>}</td></tr>} /></tbody></table></div>}
+      <ListFoot list={list} />
       {sel.count > 0 && <div className="row wrap inv-decide"><span><b>{sel.count}</b> выбрано</span>
         {([["confirmed", "Проверено"], ["fixing", "Исправляется"], ["fixed", "Устранено"], ["exception", "Исключение"]] as [string, string][]).map(([k, v]) => <button key={k} className={`btn mini ${k === "fixing" ? "primary" : ""}`} onClick={() => setDecide(k)}>{v}</button>)}</div>}
-      {decide && <DecideDialog ids={sel.ids} status={decide} onClose={() => setDecide(null)} onDone={() => { setDecide(null); sel.clear(); void load(); show("Решение сохранено"); }} />}
+      {decide && <DecideDialog ids={sel.ids} status={decide} onClose={() => setDecide(null)} onDone={() => { setDecide(null); sel.clear(); list.reload(); show("Решение сохранено"); }} />}
     </div>
   );
 }
@@ -139,29 +185,45 @@ function DecideDialog({ ids, status, onClose, onDone }: { ids: number[]; status:
   );
 }
 
-function Objects({ show }: { show: (t: string, tone?: "ok" | "error") => void }) {
+function Objects({ show, rep }: { show: (t: string, tone?: "ok" | "error") => void; rep: OpenReport }) {
   const { isAdmin } = useInv();
-  const [sp] = useSearchParams();
-  const [kind, setKind] = useState(sp.get("kind") ?? ""); const [match, setMatch] = useState(""); const [q, setQ] = useState(sp.get("q") ?? ""); const [present, setPresent] = useState<"" | "1" | "0">("1");
-  const [d, setD] = useState<{ items: InfraObject[]; total: number; kinds: Record<string, string> } | null>(null);
+  const { sp, set, reset } = useInfraFilterParam();
+  const kind = sp.get("kind") ?? "", match = sp.get("match") ?? "", q = sp.get("q") ?? "";
+  const present = (sp.get("present") ?? "1") as "all" | "1" | "0";
+  const columns = columnFilterValues(sp, OBJECT_COLUMNS, "source", "power_off", "unavailable");
+  const filters = { kind, match, q, ...columns, ...(present === "all" ? {} : { present: present === "1" }) };
+  const { params, pending } = useAppliedFilters(filters);
+  const list = useInfinite<InfraObject>("infra-objects", [params], (offset, limit) => inv.infraObjects({ ...params, offset, limit }));
+  const kinds = list.extra?.kinds as Record<string, string> | undefined;
+  const sources = list.extra?.sources as { id: number; name: string }[] | undefined;
   const [open, setOpen] = useState<InfraObject | null>(null);
-  const load = useCallback(() => inv.infraObjects({ kind, match, q, present: present === "" ? undefined : present === "1", limit: 1000 }).then(setD).catch((e) => show((e as ApiError).message, "error")), [kind, match, q, present, show]);
-  useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [load]);
+  const objectOptions = [["power_off", "Выключены"], ["unavailable", "Недоступны"]] as const;
+  const chips = [...columnFilterChips(OBJECT_COLUMNS, columns, set),
+    ...(columns.source ? [{ id: "source", label: sources?.find((x) => String(x.id) === columns.source)?.name ?? "Источник", onRemove: () => set("source", "") }] : []),
+    ...objectOptions.flatMap(([key, label]) => columns[key] ? [{ id: key, label, onRemove: () => set(key, "") }] : [])];
   return (
     <div className="stack">
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя, IP, MAC, UUID, серийный номер", label: "Поиск объектов" }}
-        primary={<><label className="field inline"><span className="sr-only">Вид</span><select value={kind} onChange={(e) => setKind(e.target.value)}><option value="">Все виды</option>{Object.entries(d?.kinds ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-          <label className="field inline"><span className="sr-only">Сопоставление</span><select value={match} onChange={(e) => setMatch(e.target.value)}><option value="">Любое сопоставление</option>{Object.entries(MATCH_RU).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-          <Segmented label="Наличие" value={present} onChange={setPresent} options={[["1", "Есть в источнике"], ["0", "Исчезли"], ["", "Все"]]} /></>}
-        count={{ n: d ? d.total : null, noun: ["объект", "объекта", "объектов"] }} onRefresh={() => void load()} />
-      {!d ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !d.items.length ? <div className="card"><Empty icon="database" title="Объектов нет">Проверьте фильтры и состояние синхронизации источников. {isAdmin && <Link to={SOURCES_URL}>Управление источниками</Link>}</Empty></div> :
+      <FilterBar search={{ value: q, onChange: (v) => set("q", v), placeholder: "Имя, IP, MAC, UUID, серийный номер", label: "Поиск объектов" }}
+        primary={<><label className="field inline"><span className="sr-only">Вид</span><select value={kind} onChange={(e) => set("kind", e.target.value)}><option value="">Все виды</option>{Object.entries(kinds ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="field inline"><span className="sr-only">Сопоставление</span><select value={match} onChange={(e) => set("match", e.target.value)}><option value="">Любое сопоставление</option>{Object.entries(MATCH_RU).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <Segmented label="Наличие" value={present} onChange={(v) => set("present", v)} options={[["1", "Есть в источнике"], ["0", "Исчезли"], ["all", "Все"]]} /></>}
+        more={<div className="inv-more wide"><label className="field">Источник<select value={columns.source ?? ""} onChange={(e) => set("source", e.target.value)}>
+          <option value="">Все источники</option>{sources?.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+        </select></label><ColumnFilters columns={OBJECT_COLUMNS} values={columns} onChange={set} />
+          {objectOptions.map(([key, label]) => <label className="chip-check" key={key}>
+            <input type="checkbox" checked={!!columns[key]} onChange={(e) => set(key, e.target.checked ? "1" : "")} />{label}</label>)}
+        </div>} moreActive={chips.length} chips={chips} onReset={reset}
+        count={{ n: list.initial ? null : list.total, noun: ["объект", "объекта", "объектов"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        report={{ onClick: () => rep(["infra_objects"], { infra_objects_columns: params }, "Объекты источников"), disabled: pending || list.refreshing }} />
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !list.items.length ? <div className="card"><Empty icon="database" title="Объектов нет">Проверьте фильтры и состояние синхронизации источников. {isAdmin && <Link to={SOURCES_URL}>Управление источниками</Link>}</Empty></div> :
         <div className="table-scroll"><table className="table compact"><thead><tr><th>Объект</th><th>Вид</th><th className="hide-sm">Источник</th><th className="hide-sm">Адреса</th><th className="hide-md">Ресурсы</th><th>Учёт</th></tr></thead>
-          <tbody>{d.items.map((o) => <tr key={o.id} className={o.present ? "clickable" : "clickable muted"} onClick={() => setOpen(o)}>
+          <tbody><VirtualRows list={list} colSpan={6} estimate={48} row={(o) => <tr key={o.id} className={o.present ? "clickable" : "clickable muted"} onClick={() => setOpen(o)}>
             <td><button type="button" className="link-btn" onClick={() => setOpen(o)}>{o.name || o.ext_id}</button>{!o.present && <span className="badge">нет в источнике</span>}<span className="sub mono">{o.fqdn}</span></td>
             <td className="small">{o.kind_ru}</td><td className="hide-sm small">{o.source}</td><td className="hide-sm mono small">{o.ips.slice(0, 3).join(", ")}</td>
-            <td className="hide-md small">{[o.attrs.cpu && `${o.attrs.cpu} CPU`, o.attrs.ram_mb && `${Math.round(Number(o.attrs.ram_mb) / 1024)} ГБ`, o.attrs.power === "off" && "выключена", o.attrs.available === false && "недоступен"].filter(Boolean).join(" · ")}</td>
-            <td>{o.asset ? <Link to={`/inventory/assets/${o.asset.id}?tab=infra`} className="mono" onClick={(e) => e.stopPropagation()}>{o.asset.inv_no}</Link> : null}<span className={`sub ${o.match === "ambiguous" || o.match === "none" ? "warn-text" : ""}`}>{MATCH_RU[o.match]}{o.match_basis && ` · ${o.match_basis}`}</span></td></tr>)}</tbody></table></div>}
-      {open && <ObjectPanel id={open.id} onClose={() => setOpen(null)} onChanged={() => void load()} show={show} />}
+            <td className="hide-md small">{[o.attrs.cpu && `${o.attrs.cpu} CPU`, o.attrs.ram_mb && `${num(Number(o.attrs.ram_mb))} МБ`, o.attrs.power === "off" && "выключена", o.attrs.available === false && "недоступен"].filter(Boolean).join(" · ")}</td>
+            <td>{o.asset ? <Link to={`/inventory/assets/${o.asset.id}?tab=infra`} className="mono" onClick={(e) => e.stopPropagation()}>{o.asset.inv_no}</Link> : null}<span className={`sub ${o.match === "ambiguous" || o.match === "none" ? "warn-text" : ""}`}>{MATCH_RU[o.match]}{o.match_basis && ` · ${o.match_basis}`}</span></td></tr>} /></tbody></table></div>}
+      <ListFoot list={list} />
+      {open && <ObjectPanel id={open.id} onClose={() => setOpen(null)} onChanged={list.reload} show={show} />}
     </div>
   );
 }
@@ -192,22 +254,35 @@ function ObjectPanel({ id, onClose, onChanged, show }: { id: number; onClose: ()
   );
 }
 
-function Ips() {
-  const [q, setQ] = useState(""); const [dup, setDup] = useState(false);
-  const [d, setD] = useState<Awaited<ReturnType<typeof inv.infraIps>> | null>(null);
-  useEffect(() => { const t = window.setTimeout(() => void inv.infraIps({ q, dup: dup || undefined }).then(setD), 250); return () => window.clearTimeout(t); }, [q, dup]);
+function Ips({ rep }: { rep: OpenReport }) {
+  const { sp, set, reset } = useInfraFilterParam();
+  const q = sp.get("q") ?? "", dup = sp.get("dup") === "1";
+  const columns = columnFilterValues(sp, IP_COLUMNS, "registered");
+  const filters = { q, dup, ...columns };
+  const { params, pending } = useAppliedFilters(filters);
+  const list = useInfinite<IpRow>("infra-ips", [params], (offset, limit) => inv.infraIps({ ...params, offset, limit }), 250);
+  const prefixes = list.extra?.prefixes as InfraObject[] | undefined, vlans = list.extra?.vlans as InfraObject[] | undefined;
+  const chips = [...columnFilterChips(IP_COLUMNS, columns, set), ...(columns.registered
+    ? [{ id: "registered", label: columns.registered === "yes" ? "Есть в учёте" : "Без учётной карточки", onRemove: () => set("registered", "") }] : [])];
   return (
     <div className="stack">
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Адрес или имя", label: "Поиск адреса", mask: false }} primary={<label className="chip-check"><input type="checkbox" checked={dup} onChange={(e) => setDup(e.target.checked)} />только повторы</label>}
-        count={{ n: d ? d.total : null, noun: ["адрес", "адреса", "адресов"] }} />
-      {!d ? <div className="card"><SkelRows rows={4} cols={4} /></div> : <div className="split">
+      <FilterBar search={{ value: q, onChange: (v) => set("q", v), placeholder: "Адрес или имя", label: "Поиск адреса" }}
+        primary={<label className="chip-check"><input type="checkbox" checked={dup} onChange={(e) => set("dup", e.target.checked ? "1" : "")} />только повторы</label>}
+        more={<div className="inv-more wide"><ColumnFilters columns={IP_COLUMNS} values={columns} onChange={set} />
+          <label className="field">Учёт<select value={columns.registered ?? ""} onChange={(e) => set("registered", e.target.value)}>
+            <option value="">Все адреса</option><option value="yes">Есть учётная карточка</option><option value="no">Без учётной карточки</option>
+          </select></label></div>} moreActive={chips.length} chips={chips} onReset={reset}
+        count={{ n: list.initial ? null : list.total, noun: ["адрес", "адреса", "адресов"] }} onRefresh={list.reload} refreshing={list.refreshing}
+        report={{ onClick: () => rep(["infra_ips"], { infra_ips_columns: params }, "IP-адреса"), disabled: pending || list.refreshing }} />
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={4} /></div> : <div className="split">
         <div className="table-scroll"><table className="table compact"><thead><tr><th>IP-адрес</th><th>Учёт</th><th className="hide-sm">Объекты</th><th className="hide-md">Источники</th></tr></thead>
-          <tbody>{d.items.map((i) => <tr key={i.ip} className={i.dup ? "row-bad" : ""}><td className="mono">{i.ip}{i.dup && <span className="badge err">повтор</span>}</td>
-            <td>{i.assets.map((a) => <Link key={a.id} to={`/inventory/assets/${a.id}?tab=infra`} className="block mono small">{a.inv_no} {a.name}</Link>)}</td><td className="hide-sm small">{i.objects.join(", ")}</td><td className="hide-md small">{i.sources.join(", ")}</td></tr>)}
-            {!d.items.length && <tr><td colSpan={4}><Empty icon="search" title="Адресов нет" /></td></tr>}</tbody></table></div>
-        <div className="stack"><div className="card flush"><div className="card-head"><h2>Подсети</h2></div>{d.prefixes.length ? <ul className="inv-list pad">{d.prefixes.map((p) => <li key={p.id}><span className="mono">{p.name}</span><span className="muted small">{[p.attrs.vlan && `VLAN ${String(p.attrs.vlan)}`, p.attrs.site].filter(Boolean).join(" · ")}</span></li>)}</ul> : <p className="muted small pad">Подсети приходят из реестра инфраструктуры.</p>}</div>
-          <div className="card flush"><div className="card-head"><h2>VLAN</h2></div>{d.vlans.length ? <ul className="inv-list pad">{d.vlans.map((v) => <li key={v.id}><span>{v.name}</span><span className="muted small">{String(v.attrs.site ?? "")}</span></li>)}</ul> : <p className="muted small pad">Нет данных.</p>}</div></div>
+          <tbody><VirtualRows list={list} colSpan={4} estimate={38} row={(i) => <tr key={i.ip} className={i.dup ? "row-bad" : ""}><td className="mono">{i.ip}{i.dup && <span className="badge err">повтор</span>}</td>
+            <td>{i.assets.map((a) => <Link key={a.id} to={`/inventory/assets/${a.id}?tab=infra`} className="block mono small">{a.inv_no} {a.name}</Link>)}</td><td className="hide-sm small">{i.objects.join(", ")}</td><td className="hide-md small">{i.sources.join(", ")}</td></tr>} />
+            {!list.items.length && <tr><td colSpan={4}><Empty icon="search" title="Адресов нет" /></td></tr>}</tbody></table></div>
+        <div className="stack"><div className="card flush"><div className="card-head"><h2>Подсети</h2></div>{prefixes?.length ? <ul className="inv-list pad">{prefixes.map((p) => <li key={p.id}><span className="mono">{p.name}</span><span className="muted small">{[p.attrs.vlan && `VLAN ${String(p.attrs.vlan)}`, p.attrs.site].filter(Boolean).join(" · ")}</span></li>)}</ul> : <p className="muted small pad">Подсети приходят из реестра инфраструктуры.</p>}</div>
+          <div className="card flush"><div className="card-head"><h2>VLAN</h2></div>{vlans?.length ? <ul className="inv-list pad">{vlans.map((v) => <li key={v.id}><span>{v.name}</span><span className="muted small">{String(v.attrs.site ?? "")}</span></li>)}</ul> : <p className="muted small pad">Нет данных.</p>}</div></div>
       </div>}
+      <ListFoot list={list} />
     </div>
   );
 }

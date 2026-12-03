@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type BiBulkOp, type BiBulkPlan, type BiMatchItem } from "../../api";
 import type { Ctx } from "../../App";
 import { Modal } from "../../components/Dialogs";
+import { useColumnFilters, type ColumnFilter } from "../../components/ColumnFilters";
 import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, keep, useInfinite, useKept } from "../../components/Infinite";
@@ -29,15 +30,31 @@ const NAME_CLS: Record<string, string> = { exact: "ok", exact_dup: "warn", short
 const NAME_SHORT: Record<string, string> = { exact: "точное имя", exact_dup: "точное имя, есть конкуренты", short: "короткое имя ↔ FQDN", moved: "переход между KSC" };
 type Bulk = { action: "confirm" | "reject" | "reset"; scope: "exact" | "ids"; ids?: number[] };
 
+const MATCH_COLUMNS: ColumnFilter[] = [
+  { key: "bi_device", label: "Устройство BI" },
+  { key: "bi_device_os", label: "ОС устройства" },
+  { key: "bi_name", label: "Источник BI" },
+  { key: "ksc_host", label: "Компьютер KSC" },
+  { key: "ksc_name", label: "Источник KSC" },
+  { key: "match_connected_from", end: "match_connected_to", label: "Подключение к KSC", type: "date" },
+  { key: "match_basis", label: "Основание или расхождение" },
+  { key: "match_name", label: "Совпадение имени", options: [["exact", "Точное"], ["short", "По короткому имени"]] },
+  { key: "decision_text", label: "Кто принял решение или комментарий" },
+  { key: "decision_kind", label: "Кем принято решение", options: [["auto", "Автоматически"], ["manual", "Вручную"]] },
+  { key: "decision_from", end: "decision_to", label: "Дата решения", type: "date" },
+];
+
 /** «Сопоставление BI и KSC»: точные совпадения имён подтверждаются массово (предварительная сводка, выполнение на сервере), спорные — вручную; решения — в журнале действий. */
 export default function Matches({ ctx }: { ctx: Ctx }) {
   const [q, setQ] = useKept("bm.q", ""); const [applied, setApplied] = useState(q); const [level, setLevel] = useKept("bm.level", "needs_manual");
   const [tick, setTick] = useState(0); const [busy, setBusy] = useState<number | null>(null); const [toast, show] = useToast(); const [report, setReport] = useState(false);
   const [bulk, setBulk] = useState<Bulk | null>(null);
+  const [, setSp] = useSearchParams();
+  const columns = useColumnFilters("bi_matches", MATCH_COLUMNS);
   const sel = useRowSel<number>();
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  useEffect(() => { sel.clear(); }, [applied, level]); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = useInfinite<BiMatchItem>("bi:matches", [applied, level, tick], (offset, limit) => api.bi.matches({ q: applied, level, offset, limit }), 50);
+  useEffect(() => { sel.clear(); }, [applied, level, columns.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = useInfinite<BiMatchItem>("bi:matches", [applied, level, tick, columns.key], (offset, limit) => api.bi.matches({ ...columns.values, q: applied, level, offset, limit }), 50);
   const counts = (list.extra as { counts?: Record<string, number> } | null)?.counts ?? {};
   const admin = ctx.me.user.is_admin;
   const act = async (m: BiMatchItem, decision: "confirm" | "reject" | "reset") => {
@@ -50,9 +67,11 @@ export default function Matches({ ctx }: { ctx: Ctx }) {
     <p className="muted small fbar-note">Записи с одним именем в разных источниках KSC не объединяются: актуальной считается запись, активная за период активности (по последнему подключению Агента); давно не подключавшиеся не мешают. «Точное совпадение» — полное имя совпадает (регистр и пробелы не учитываются), актуальная запись одна, признаки не противоречат: такие пары подтверждаются одним действием. Близкие даты подключения, даты в будущем и отсутствие сведений — ручное решение; прежние соответствия сохраняются, решения пишутся в журнал действий.</p>
     <FilterBar search={{ value: q, onChange: setQ, placeholder: "Имя устройства BI или компьютера KSC", label: "Поиск сопоставлений" }}
       primary={<Segmented label="Отбор" value={level} onChange={setLevel} options={FILTERS.map(([k, l]) => [k, `${l} ${num(counts[k] ?? 0)}`] as [string, string])} />}
-      chips={q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []} onReset={() => { setQ(""); setLevel("needs_manual"); }}
-      count={{ n: list.initial ? null : list.total, noun: ["сопоставление", "сопоставления", "сопоставлений"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-      report={{ onClick: () => setReport(true), title: "Отчёт «Расхождения BI и KSC»" }}
+      more={level === "unmatched" ? undefined : columns.controls} moreActive={level === "unmatched" ? 0 : columns.chips.length}
+      chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(level === "unmatched" ? [] : columns.chips)]}
+      onReset={() => { setQ(""); setLevel("needs_manual"); setSp((p) => { columns.clear(p); return p; }); }}
+      count={{ n: list.initial ? null : level === "unmatched" ? counts.unmatched ?? 0 : list.total, noun: level === "unmatched" ? ["устройство", "устройства", "устройств"] : ["сопоставление", "сопоставления", "сопоставлений"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
+      report={{ disabled: list.refreshing || columns.editing || q !== applied, onClick: () => setReport(true), title: "Отчёт по текущему отбору сопоставлений" }}
       extra={admin && (counts.exact ?? 0) > 0 ? <button type="button" className="btn mini primary" onClick={() => setBulk({ action: "confirm", scope: "exact" })}>
         <Icon name="checkCircle" size={15} />Подтвердить все актуальные точные совпадения · {num(counts.exact ?? 0)}</button> : undefined} />
     {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -95,7 +114,7 @@ export default function Matches({ ctx }: { ctx: Ctx }) {
     </Dock>}
     {bulk && <BulkDialog bulk={bulk} onClose={() => setBulk(null)} onDone={(op) => { setBulk(null); sel.clear(); setTick((x) => x + 1);
       show(op.status === "done" ? `${ACT_DONE[op.action]}: ${num(op.changed)}${op.total > op.changed ? ` (пропущено уже в этом состоянии: ${num(op.total - op.changed)})` : ""}` : `Операция не завершена: ${op.error}`, op.status === "done" ? "ok" : "error"); }} />}
-    {report && <QuickReportPanel kind="quick_bi" title="Отчёт: расхождения BI и KSC" options={{ scope: false, bi: true }} params={{ view: "discrepancies", q: applied || undefined }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+    {report && <QuickReportPanel kind="quick_bi" title="Отчёт: сопоставления BI и KSC" options={{ scope: false, bi: true }} params={{ ...(level === "unmatched" ? {} : columns.values), view: "matches", level, q: applied || undefined }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     {toast}
   </>);
 }

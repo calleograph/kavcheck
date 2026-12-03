@@ -70,7 +70,7 @@ async def test_pages_snapshots_rights_and_late_result(app, client, monkeypatch):
         assert facts[str(b.id), 7]["codex"] and facts[str(b.id), 7]["has_ads"]
         aggregates = [r async for r in R.object_counts(db, ids, START, END, snapshot=result["snapshot"])]
         assert len(aggregates) == 3 and sum(r["count"] for r in aggregates) == 4
-        rows[0].update(result_id=42, result_event="GNRL_EV_OBJECT_CURED", device="renamed-pc", group_name="office")
+        rows[0].update(action="Cured", result_id=42, result_event="GNRL_EV_OBJECT_CURED", device="renamed-pc", group_name="office")
         rows.append(event(5, 7, START))
         await S.collect(db, a, Ksc(rows), END + timedelta(hours=1), lease)
         newer = await R.summary(db, ids, START, END)
@@ -106,6 +106,16 @@ async def test_pages_snapshots_rights_and_late_result(app, client, monkeypatch):
     await login(client, "admin", "Admin-Passw0rd-123")
     res = await client.get("/api/v1/events/detections", params={"start": START.isoformat(), "end": END.isoformat()}, headers={"X-Source-Id": "all"})
     assert res.status_code == 200 and res.json()["total"] == 5
+    period = {"start": START.isoformat(), "end": END.isoformat()}
+    summary = await client.get("/api/v1/events/detections", params={**period, "device_q": "fixture-pc", "count_min": 2}, headers={"X-Source-Id": "all"})
+    assert summary.status_code == 200 and summary.json()["total"] == 3 and summary.json()["devices"] == 1, summary.text
+    data = summary.json()
+    filters = {**period, "snapshot": data["snapshot"], "top_only": True, "count_min": 2, "detection_q": "*Trojan*", "action_q": "cured"}
+    detail = await client.post("/api/v1/events/detections/details", json={**filters, "limit": 1}, headers={"X-Source-Id": "all"})
+    assert detail.status_code == 200 and 0 < detail.json()["total"] < data["total"], detail.text
+    preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_detections", "params": filters}, headers={"X-Source-Id": "all"})
+    assert preview.status_code == 200 and preview.json()["total"] == detail.json()["total"], preview.text
+
 
 
 @pytest.mark.asyncio

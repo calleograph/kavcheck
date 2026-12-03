@@ -18,7 +18,7 @@ from ..ksc import vulns as V
 from ..ksc.driver import KscError
 from ..models import KscSource
 from ..services.sources import deduplicate_sources
-from ..search import any_field, matcher
+from .schemas import VulnDescriptionColumns, VulnHostColumns, VulnProductColumns
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
 SEV_PARAM = {"critical": 4, "high": 2, "warning": 1}
@@ -70,6 +70,17 @@ def oldest(parts):
     return datetime.fromtimestamp(min((at for _src, _rows, at in parts), default=datetime.now(timezone.utc).timestamp()), timezone.utc)
 
 
+async def vulnerability_hosts_cached(request: Request, src: KscSource, filters: dict, exclude_slaves: bool, *, refresh=False):
+    client = request.app.state.sources.client(src)
+
+    async def make() -> list[dict]:
+        rows, groups = await asyncio.gather(V.hosts_aggregate(client, **filters), groups_cached(request, src))
+        return V.host_aggregate_rows(rows, groups, datetime.now(timezone.utc), exclude_slaves)
+
+    key = (str(src.id), "vuln_hosts", *filters.values(), exclude_slaves)
+    return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+
+
 @router.get("/hosts")
 async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200), group: str = Query("", max_length=200), product: str = Query("", max_length=200),
                 product_id: int | None = Query(None, ge=1), product_name: str | None = Query(None, max_length=300), cve: str = Query("", max_length=100),
@@ -77,7 +88,8 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                 severity: str = Query("", pattern=r"^(|critical|high|warning)$"), patchable: bool = False,
                 sort: str = Query("risk", pattern=r"^(risk|total|critical|high|name|last_connected|patchable)$"), desc: bool = True, all_hosts: bool = False, zone: str = Query("", max_length=40),
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
-                su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
+                columns: VulnHostColumns = Depends()):
     """Компьютеры с действующими уязвимостями: по умолчанию сначала самые проблемные (критические, затем высокие, затем всего)."""
     multi = is_all(request)
     sources, _ = deduplicate_sources(sources)
@@ -91,27 +103,10 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
     filters = {"cve": cve, "product": product, "product_id": product_id, "product_name": product_name, "descr_id": descr_id}
 
     async def read(src):
-        client = request.app.state.sources.client(src)
-
-        async def make() -> list[dict]:
-            rows, groups = await asyncio.gather(V.hosts_aggregate(client, **filters), groups_cached(request, src))
-            now = datetime.now(timezone.utc)
-            out = []
-            for r in rows:
-                if rcfg.exclude_slave_servers and r.get("is_slave"):
-                    continue
-                h = H.host_row(r, groups, now)
-                out.append({**{k: h[k] for k in ("host_id", "name", "fqdn", "ip", "os", "os_version", "group", "last_connected", "days_since_connection", "activity")},
-                            **{k: int(r.get(k) or 0) for k in ("critical", "high", "warning", "total", "patchable", "products")}, "last_detected": r.get("last_detected"),
-                            "_search": (h["name"], h["fqdn"], h["ip"])})
-            return out
-
-        key = (str(src.id), "vuln_hosts", *filters.values(), rcfg.exclude_slave_servers)
-        return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+        return await vulnerability_hosts_cached(request, src, filters, rcfg.exclude_slave_servers, refresh=refresh)
 
     parts, failures = await read_scope(sources, read, multi=multi)
     items, hidden = [], 0
-    needle, gneedle = any_field(q_), matcher(group)
     if zone:
         from .zones import zone_host_ids
 
@@ -126,14 +121,10 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
             items.append(scoped_row(i, src, multi))
 
     scoped_items = items
-    if needle:
-        items = [i for i in items if needle(*i["_search"])]
-    if gneedle:
-        items = [i for i in items if gneedle(i["group"])]
-    if severity:
-        items = [i for i in items if i[severity] > 0]
-    if patchable:
-        items = [i for i in items if i["patchable"] > 0]
+    try:
+        items = V.select_hosts(items, q=q_, group=group, severity=severity, patchable=patchable, columns=columns.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     summary_items = items if multi else scoped_items
     summary = {"hosts": len(summary_items), "hidden_hosts": hidden, "total": sum(i["total"] for i in summary_items), "critical_hosts": sum(1 for i in summary_items if i["critical"]),
                "high_hosts": sum(1 for i in summary_items if i["high"]), "warning_hosts": sum(1 for i in summary_items if i["warning"]),
@@ -144,7 +135,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
             "patchable": lambda i: i["patchable"], "name": lambda i: i["name"].lower(),
             "last_connected": lambda i: i["last_connected"] or datetime.min.replace(tzinfo=timezone.utc)}[sort]
     items.sort(key=keyf, reverse=desc if sort != "name" else not desc)
-    page = [{k: v for k, v in i.items() if k != "_search"} for i in items[offset:offset + limit]]
+    page = items[offset:offset + limit]
     from .zones import zone_labels  # noqa: PLC0415
 
     for src, _rows, _at in parts:
@@ -156,11 +147,20 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
             "summary": summary if parts else None, "source_errors": failures}
 
 
+async def descriptions_cached(request: Request, src: KscSource, days: int | None, exclude_slaves: bool, *, refresh=False):
+    client = request.app.state.sources.client(src)
+    key = (str(src.id), "vuln_list", days, exclude_slaves)
+    return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds,
+                                             lambda: V.descr_list(client, active_days=days, exclude_slaves=exclude_slaves),
+                                             refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+
+
 @router.get("/list")
 async def vulnerabilities(request: Request, q_: str = Query("", alias="q", max_length=200), severity: str = Query("", pattern=r"^(|critical|high|warning)$"), patchable: bool = False,
                           sort: str = Query("risk", pattern=r"^(risk|hosts|total|name|detected)$"), desc: bool = True, all_hosts: bool = False,
                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
-                          su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                          su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
+                          columns: VulnDescriptionColumns = Depends()):
     """Уязвимости, найденные KSC: по одной строке на уязвимость (KLA) с CVE, затронутыми программами и числом компьютеров — для выбора и отчётов."""
     multi = is_all(request)
     sources, _ = deduplicate_sources(sources)
@@ -172,21 +172,11 @@ async def vulnerabilities(request: Request, q_: str = Query("", alias="q", max_l
     days = None if all_hosts else general.activity_days
 
     async def read(src):
-        client = request.app.state.sources.client(src)
-        key = (str(src.id), "vuln_list", days, rcfg.exclude_slave_servers)
-        return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds,
-                                                 lambda: V.descr_list(client, active_days=days, exclude_slaves=rcfg.exclude_slave_servers),
-                                                 refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+        return await descriptions_cached(request, src, days, rcfg.exclude_slave_servers, refresh=refresh)
 
     parts, failures = await read_scope(sources, read, multi=multi)
     items = [scoped_row(r, src, multi) for src, rows, _at in parts for r in rows]
-    needle = any_field(q_)
-    if needle:
-        items = [i for i in items if needle(i["kla_id"], *i["cve"], *i["products"])]
-    if severity:
-        items = [i for i in items if i["severity"] == severity]
-    if patchable:
-        items = [i for i in items if i["patchable"] > 0]
+    items = V.select_descriptions(items, {**columns.model_dump(), "vuln_search": q_ or columns.vuln_search, "severity": severity, "patchable": patchable})
     rank = {"critical": 3, "high": 2, "warning": 1}
     keyf = {"risk": lambda i: (rank[i["severity"]], i["hosts"], i["total"]), "hosts": lambda i: i["hosts"], "total": lambda i: i["total"], "name": lambda i: i["kla_id"],
             "detected": lambda i: i["last_detected"] or datetime.min.replace(tzinfo=timezone.utc)}[sort]
@@ -197,11 +187,20 @@ async def vulnerabilities(request: Request, q_: str = Query("", alias="q", max_l
     return {"items": items[offset:offset + limit], "total": len(items), "offset": offset, "limit": limit, "summary": summary if parts else None, "source_errors": failures}
 
 
+async def vulnerability_products_cached(request: Request, src: KscSource, days: int | None, exclude_slaves: bool, cve: str, *, refresh=False):
+    client = request.app.state.sources.client(src)
+    key = (str(src.id), "vuln_products", cve, days, exclude_slaves)
+    return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds,
+                                             lambda: V.products_aggregate(client, active_days=days, exclude_slaves=exclude_slaves, cve=cve),
+                                             refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+
+
 @router.get("/products")
 async def products(request: Request, q_: str = Query("", alias="q", max_length=200), cve: str = Query("", max_length=100),
                    severity: str = Query("", pattern=r"^(|critical|high|warning)$"), sort: str = Query("risk", pattern=r"^(risk|hosts|total|name)$"), desc: bool = True,
                    all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
-                   su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+                   su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
+                   columns: VulnProductColumns = Depends()):
     """Уязвимые программы: сколько компьютеров затронуто, сколько уязвимостей по уровням опасности."""
     multi = is_all(request)
     sources, _ = deduplicate_sources(sources)
@@ -213,20 +212,11 @@ async def products(request: Request, q_: str = Query("", alias="q", max_length=2
     days = None if all_hosts else general.activity_days
 
     async def read(src):
-        client = request.app.state.sources.client(src)
-        key = (str(src.id), "vuln_products", cve, days, rcfg.exclude_slave_servers)
-        return await request.app.state.cache.get(key, request.app.state.settings.cache_ttl_seconds,
-                                                 lambda: V.products_aggregate(client, active_days=days, exclude_slaves=rcfg.exclude_slave_servers, cve=cve),
-                                                 refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+        return await vulnerability_products_cached(request, src, days, rcfg.exclude_slave_servers, cve, refresh=refresh)
 
     parts, failures = await read_scope(sources, read, multi=multi)
-    items = [scoped_row({"product_id": int(r["vp_id"] or 0) or None, "name": r.get("name") or "(не определена)",
-                         **{k: int(r.get(k) or 0) for k in ("hosts", "vulns", "critical", "high", "warning", "total", "patchable")},
-                         "last_detected": r.get("last_detected")}, src, multi) for src, rows, _at in parts for r in rows]
-    if (f := matcher(q_)):
-        items = [i for i in items if f(i["name"])]
-    if severity:
-        items = [i for i in items if i[severity] > 0]
+    items = [scoped_row(r, src, multi) for src, rows, _at in parts for r in V.product_aggregate_rows(rows)]
+    items = V.select_products(items, {**columns.model_dump(), "product_like": q_, "severity": severity})
     keyf = {"risk": lambda i: (i["critical"] > 0, i["high"] > 0, i["hosts"], i["total"]), "hosts": lambda i: i["hosts"], "total": lambda i: i["total"],
             "name": lambda i: i["name"].lower()}[sort]
     items.sort(key=keyf, reverse=desc if sort != "name" else not desc)
