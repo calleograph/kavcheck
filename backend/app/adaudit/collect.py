@@ -61,6 +61,17 @@ def _domain_base(base_dn: str) -> str:
     return "".join(f"{attr}={value}{sep}" for attr, value, sep in parts[start:])
 
 
+
+def discover_dcs(cfg: LdapConfig) -> tuple[list[str], bool]:
+    base = _domain_base(cfg.base_dn)
+    if not base:
+        return [], True
+    flt = "(&(objectCategory=computer)(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864)))"
+    rows, partial = C.run_search(cfg, base, flt, ["dNSHostName"], max_n=200)
+    names = {F.first(F.values(row), "dNSHostName").strip().casefold() for row in rows}
+    return sorted(names - {""}), partial or "" in names
+
+
 def _members(cfg: LdapConfig, dn: str) -> tuple[set[str], bool]:
     ents, truncated = C.run_search(cfg, cfg.base_dn, f"(&(objectClass=user)(memberOf:{CHAIN}:={escape_filter(dn)}))",
                                   ["distinguishedName"], max_n=MAX_USERS, page=1000, time_limit=120)

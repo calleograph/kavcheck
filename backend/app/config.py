@@ -5,7 +5,7 @@ from functools import lru_cache
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import Field, IPvAnyNetwork, field_validator
+from pydantic import Field, IPvAnyNetwork, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -44,6 +44,8 @@ class Settings(BaseSettings):
 
     # --- секреты приложения: ключ шифрования паролей источников и LDAP (base64 от 32 байт), в Git не хранится
     app_master_key: str = ""
+    logon_ingest_token: SecretStr = SecretStr("")
+    logon_ingest_source: str = ""
 
     # --- ограничения работы с SQL Server
     ksc_max_rows: int = Field(default=100000, ge=1000, le=5_000_000)   # предел строк одного отчёта

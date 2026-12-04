@@ -18,8 +18,9 @@ from ..adaudit import checks as K
 from ..adaudit import diff as DF
 from ..adaudit import group_scope as G
 from ..adaudit import krbtgt as KR
+from ..adaudit import logons as LO
 from ..adaudit import query as Q
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns
 from ..adaudit.service import KIND_RU
 from ..ksc.driver import KscError
 from ..models import AdAuditAccount as A
@@ -32,7 +33,7 @@ TITLE = {"accounts": "Учётные записи домена", "active": "Ак
          "resets": "Сброс пароля (Reset Password)", "events": "События смены и сброса пароля", "unused": "Неиспользуемые учётные записи и давние пароли", "privileged": "Административные и сервисные учётные записи",
          "findings": "Замечания аудита домена", "audit": "Результаты проверки домена", "summary": "Аудит домена: сводка для руководства",
          "groups": "Привилегированные группы домена", "changes": "Изменения учётных записей домена с прошлой проверки",
-         "krbtgt": "Пароль KRBTGT"}
+         "krbtgt": "Пароль KRBTGT", "logons": "История входов"}
 DEC_RU = {"open": "открыто", "in_progress": "в работе", "fixed": "отмечено устранённым", "exception": "согласованное исключение"}
 ACC_COLS = [col("login", "Логин"), col("name", "Отображаемое имя"), col("ou", "Подразделение (OU)"), col("category_ru", "Категория"), col("state", "Состояние"), col("description", "Описание"), col("created", "Создана (UTC)", "date"),
             col("pwd_last_set", "Пароль изменён (UTC)", "date"), col("pwd_age", "Дней с смены пароля", "num"), col("pne", "Бессрочный пароль"), col("last_logon", "Последний вход (UTC)", "date"),
@@ -82,6 +83,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 run = None
         else:
             run = (await db.execute(select(AdAuditRun).where(AdAuditRun.status == "ok").order_by(AdAuditRun.started_at.desc()).limit(1))).scalar_one_or_none()
+        if view == "logons" and (not p.get("run") or run is not None and run.status == "ok"):
+            return await _logons(db, run, p, ctx)
         if run is None or run.status != "ok":
             raise KscError("no_data", "Проверок домена ещё не было: запустите проверку в разделе «Аудит домена».")
         pol = run.policy or {}
@@ -231,6 +234,44 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
     return {"title": TITLE[view], "subtitle": run.domain, "conditions": cond + ([{"label": "Отбор", "text": p["q"]}] if p.get("q") else []) + ([{"label": "Категория", "text": K.CATEGORY_RU.get(cat, cat)}] if cat else [])
             + ([{"label": "Подразделение (OU)", "text": p["ou"]}] if p.get("ou") else []),
             "severity": None, "notes": notes, "metrics": metrics, "tables": tables}
+
+
+async def _logons(db, run, p, ctx):
+    filters = LogonColumns.model_validate(p)
+    if filters.history_from and filters.history_to and filters.history_from >= filters.history_to:
+        raise KscError("params", "Конец периода должен быть позже начала")
+    stmt = LO.statement(db, run, ctx.source_ids or (), filters=filters, include_inactive=p.get("include_inactive", False),
+                        exclude_group=p.get("exclude_group") or (), exclude_ou=p.get("exclude_ou") or ())
+    # Предпросмотр берёт одну страницу. Полный отчёт либо содержит весь отбор, либо просит уточнить условия.
+    limit = min(1000, ctx.max_rows) if ctx.light else ctx.max_rows + 1
+    rows, total = await LO.page(db, stmt, limit=limit, count=ctx.light)
+    if not ctx.light:
+        total = len(rows)
+        if total > ctx.max_rows:
+            raise KscError("params", f"Записей больше {ctx.max_rows}. Уточните отбор.")
+    for row in rows:
+        row.update(kind_ru=LO.KIND_RU[row["kind"]], precision_ru=LO.PRECISION_RU[row["precision"]])
+    columns = [col("at", "Время (UTC)", "date"), col("since", "Возможное начало после (UTC)", "date"), col("login", "Логин"),
+               col("name", "Имя"), col("domain", "Домен"), col("computer", "Компьютер"), col("kind_ru", "Вид"),
+               col("source", "Источник"), col("precision_ru", "Точность"), col("logon_type", "Тип входа Windows", "num"), col("ip", "IP входа")]
+    labels = {"q": "Поиск", "history_from": "Начало периода", "history_to": "Конец периода (исключён)", "history_login": "Логин",
+              "history_name": "Имя", "history_domain": "Домен", "history_computer": "Компьютер", "history_source": "Источник",
+              "history_ip": "IP входа", "history_logon_type": "Тип входа Windows"}
+    values = filters.model_dump()
+    conditions = [{"label": label, "text": str(value)} for key, label in labels.items()
+                  if (value := values.get(key)) is not None and value != ""]
+    for label, value in (("Вид", LO.KIND_RU.get(filters.history_kind)), ("Точность", LO.PRECISION_RU.get(filters.history_precision)),
+                         ("Исключая OU", ", ".join(p.get("exclude_ou") or ()))):
+        if value:
+            conditions.append({"label": label, "text": value})
+    notes = ["Источник Windows показывает события из загруженных журналов; старые импорты сохраняли первое и последнее событие суток.",
+             "Время в KSC — момент первого наблюдения сеанса. Атрибуты AD не содержат имя компьютера и не образуют полный журнал входов.",
+             "Учётные данные из AD сопоставляются по идентификатору или доменному адресу. Незнакомые записи остаются в журнале.",
+             "Отчёт содержит персональные данные."]
+    table = {"id": "rows", "title": TITLE["logons"], "columns": columns, "rows": rows}
+    return {"title": TITLE["logons"], "subtitle": run.domain if run else "", "conditions": conditions,
+            "notes": notes, "severity": None, "metrics": [metric("rows", "Записей", total)], "tables": [table],
+            **({"selection_total": total} if ctx.light else {})}
 
 
 def _krbtgt_report(result: dict, table_id: str) -> tuple[dict, dict]:

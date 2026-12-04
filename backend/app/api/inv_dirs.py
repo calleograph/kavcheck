@@ -52,11 +52,13 @@ async def import_logons(request: Request, source_id: UUID, from_at: AwareDatetim
         if len(payload) + len(chunk) > logon_import.MAX_BYTES:
             raise HTTPException(status_code=413, detail="XML журнала больше 8 МБ. Разделите выгрузку на смежные интервалы")
         payload.extend(chunk)
+    exact: list[dict] = []
     try:
-        records, events = await asyncio.to_thread(logon_import.parse, payload, start, end)
+        records, events = await asyncio.to_thread(logon_import.parse, payload, start, end, exact=exact)
     except logon_import.InvalidLogons as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result = {"events": events, **await logon_import.store(db, source_id, start, end, records)}
+    await logon_import.store_exact(db, source_id, exact, utcnow())
     audit(db, ix, "logons.import", str(source_id), result)
     await db.commit()
     return result

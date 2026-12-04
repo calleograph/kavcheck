@@ -68,6 +68,33 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         except KscError as exc:
             raise HTTPException(status_code=409, detail=exc.message) from None
         return _answer(doc, doc.get("data_at") or doc.get("generated_at"))
+    if body.kind == "quick_adaudit":
+        from uuid import UUID
+        from ..adaudit.logons import AD_KINDS
+        from .adaudit import logon_sources
+        from .reports import validate_params
+
+        if not su.is_security:
+            raise HTTPException(status_code=403, detail="Аудит домена доступен специалисту по ИБ и администратору")
+        params = validate_params(body.kind, body.params)
+        logons = params.get("view") == "logons"
+        sources = []
+        if logons and params.get("history_kind") not in AD_KINDS:
+            try:
+                sources = await logon_sources(request, su, db, [UUID(x) for x in body.source_ids])
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+        ctx = quick.Ctx(source_name="Аудит домена", activity_days=0, sm=request.app.state.session_maker,
+                        source_ids=[s.id for s in sources], light=logons)
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)
+        except KscError as exc:
+            raise HTTPException(status_code=409 if exc.code == "no_data" else 422, detail=exc.message) from None
+        total = doc.pop("selection_total", None)
+        out = _answer(doc, ctx.now)
+        if total is not None:
+            out["total"] = out["doc"]["tables"][0]["n"] = total
+        return out
     if body.kind == "quick_detections":
         from uuid import UUID
         from ..auth.deps import source_scope
@@ -342,19 +369,6 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
         except KscError as exc:
             raise HTTPException(status_code=409 if exc.code == "no_data" else 422 if exc.code == "params" else 503, detail=exc.message) from None
-        return _answer(doc, ctx.now)
-    if body.kind == "quick_adaudit":                   # аудит домена: специалист по ИБ и администратор, сохранённые проверки
-        if not su.is_security:
-            raise HTTPException(status_code=403, detail="Аудит домена доступен специалисту по ИБ и администратору")
-        try:
-            params = QUICK_PARAMS[body.kind].model_validate(body.params).model_dump()
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
-        ctx = quick.Ctx(source_name="Аудит домена", activity_days=0, sm=request.app.state.session_maker)
-        try:
-            doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
-        except KscError as exc:
-            raise HTTPException(status_code=409 if exc.code == "no_data" else 422, detail=exc.message) from None
         return _answer(doc, ctx.now)
     if body.kind == "quick_inv":                       # инвентаризация: права раздела и область учёта пользователя (scope_ids — только с сервера)
         params = await inv_params(request, db, su, body.params)

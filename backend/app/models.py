@@ -1675,6 +1675,35 @@ class HierSnapshot(Base):
 
 
 # ------------------------------------------------------------------------------------------------ аудит домена Active Directory
+class AdLogonPollState(Base):
+    """Покрытие последнего опроса и подтверждённые границы чтения контроллеров."""
+    __tablename__ = "ad_logon_poll_state"
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ldap_connections.id", ondelete="CASCADE"), primary_key=True)
+    domain: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    last_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    last_success_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    coverage: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+
+
+class AdLogonObservation(Base):
+    """Даты из атрибутов AD, замеченные при опросе. Компьютер пользователя неизвестен."""
+    __tablename__ = "ad_logon_observations"
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ldap_connections.id", ondelete="CASCADE"), primary_key=True)
+    guid: Mapped[str] = mapped_column(String(40), primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, primary_key=True)
+    source: Mapped[str] = mapped_column(String(3), primary_key=True)  # dc (lastLogon) | llt (lastLogonTimestamp)
+    dc: Mapped[str] = mapped_column(String(253), primary_key=True, default="")
+    domain: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    sid: Mapped[str] = mapped_column(String(190), nullable=False, default="")
+    login: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    name: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    ou: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    __table_args__ = (
+        Index("ix_ad_logon_observations_at", "at"),
+        Index("ix_ad_logon_observations_connection_at", "connection_id", "at"),
+    )
+
+
 class AdAuditRun(Base):
     """Проверка домена (снимок): когда, кем или по расписанию, вид (ежемесячная / квартальная / внеплановая), итоги и охват данных. Строки учётных записей и замечаний — в своих таблицах."""
     __tablename__ = "ad_audit_runs"
@@ -1980,6 +2009,27 @@ class InvLogonHistory(Base):
     from_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     to_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     observations: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+
+
+class InvLogonEvent(Base):
+    """Точное событие входа Windows 4624, в исходном журнале компьютера."""
+    __tablename__ = "inv_logon_events"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ksc_sources.id", ondelete="CASCADE"), nullable=False)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    computer: Mapped[str] = mapped_column(String(253), nullable=False)
+    sid: Mapped[str] = mapped_column(String(256), nullable=False)
+    domain: Mapped[str] = mapped_column(String(256), nullable=False)
+    login: Mapped[str] = mapped_column(String(256), nullable=False)
+    ip: Mapped[str] = mapped_column(String(45), nullable=False)
+    logon_type: Mapped[int] = mapped_column(Integer, nullable=False)
+    record_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    __table_args__ = (
+        Index("ix_inv_logon_events_source_at", "source_id", "at"),
+        Index("ix_inv_logon_events_at", "at"),
+        Index("ix_inv_logon_events_source_received", "source_id", "received_at"),
+    )
 
 
 class InvOwnerCandidate(Base):

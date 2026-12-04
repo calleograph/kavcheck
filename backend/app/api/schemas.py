@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from ..ad.filters import SearchColumns
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns as AuditFindingColumns, GroupColumns, MAX_EXCLUDED_OUS, OuPath
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns as AuditFindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath
 from ..adaudit.group_scope import GroupKey, MAX_EXCLUDED_GROUPS
 from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..employee_protection.filters import DiagnosticColumns
@@ -633,9 +633,9 @@ class QuickHier(Params):
     base: str = Field(default="", max_length=40)                  # выгрузка для сравнения (по умолчанию — предыдущая)
 
 
-class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns):
+class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns, LogonColumns):
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
-    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
+    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
     run: str = Field(default="", max_length=40)
     q: str = Field(default="", max_length=200)
     category: str = Field(default="", pattern=r"^(|user|admin|service|temp|contractor|undefined)$")

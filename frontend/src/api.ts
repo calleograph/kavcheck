@@ -248,6 +248,16 @@ export interface AdAccountCard extends AdAccount { run: { id: string; started_at
 /** Подразделение (OU) проверки: учётных записей, активных, замечаний, требующих внимания, из них критических и высоких, учётных записей с ними. */
 export interface AdOu { ou: string; accounts: number; enabled: number; open: number; high: number; with_findings: number }
 export interface AdEvent { at: string; kind: "change" | "reset"; kind_ru: string; event_id: number; success: boolean; target: string; target_guid: string; target_name: string; by: string; dc: string }
+export interface AdLogon {
+  id: string; at: string; since: string | null; login: string; name: string; guid: string; domain: string; computer: string;
+  kind: "windows" | "ksc" | "ad_dc" | "ad_llt"; source: string; logon_type: number | null; ip: string;
+  precision: "event" | "compacted" | "interval" | "observed" | "attribute" | "replicated";
+}
+export interface AdLogonCoverage {
+  ksc_sources: { id: string; name: string }[];
+  ad: { domain: string; last_attempt_at: string | null; last_success_at: string | null; dcs: string[]; ok: string[] }[];
+  windows: { exact: boolean; compacted: boolean; sources: { id: string; name: string; first_event_at: string | null; last_event_at: string | null; last_received_at: string | null }[] };
+}
 export interface VdbMapping { id: string; vendor_key: string; product_key: string; catalog_key: string; action: "map" | "exclude"; note: string | null; created_by: string | null; created_at: string }
 export type VdbCategory = "os" | "system" | "application" | "unclassified";
 export interface VdbCounts { total: number; new: number; new_exploited: number; new_critical: number; new_serious: number; by_status?: Record<string, number>; by_category?: Record<VdbCategory, number>; products?: number; plan_ready?: boolean }
@@ -428,7 +438,7 @@ let csrf = "";
 let sourceId: string | null = null;
 let allSources = false;
 /** Разделы, которые умеют работать со всеми источниками сразу (заголовок X-Source-Id: all); остальные получают выбранный источник. */
-const ALL_OK = /^\/(eol|devices|quick\/preview|reports|overview|licenses|bi\/ksc-users)(\/|\?|$)/;
+const ALL_OK = /^\/(eol|devices|quick\/preview|reports|overview|licenses|bi\/ksc-users|adaudit\/logons)(\/|\?|$)/;
 let onUnauthorized: (() => void) | null = null;
 export const setCsrf = (t: string) => { csrf = t; };
 export const csrfToken = () => csrf;
@@ -717,6 +727,17 @@ export const api = {
     card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
   },
   adaudit: {
+    logons: (p: Record<string, QueryValue>) => req<{ items: AdLogon[]; total: number; offset: number; limit: number; coverage: AdLogonCoverage }>("GET", `/adaudit/logons${qs(p)}`),
+    uploadLogons: async (source_id: string, file: File) => {
+      const r = await fetch(`/api/v1/adaudit/logons/import${qs({ source_id })}`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/xml" }, body: file, credentials: "same-origin" })
+        .catch(() => { throw new ApiError(0, "Нет связи с сервером KAV Checker. Проверьте сеть и повторите.", "network"); });
+      if (!r.ok) {
+        let msg = `Ошибка ${r.status}`;
+        try { const { detail } = await r.json(); if (typeof detail === "string") msg = detail; } catch { /* текст по умолчанию */ }
+        throw new ApiError(r.status, msg);
+      }
+      return r.json() as Promise<{ events: number; added: number }>;
+    },
     state: (run?: string, include_inactive = false, exclude_group?: readonly string[], exclude_ou?: readonly string[]) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive, exclude_group, exclude_ou })}`),
     krbtgt: () => req<{ krbtgt: AdKrbtgt | null; run_at: string | null; run_id: string | null; domain?: string }>("GET", "/adaudit/krbtgt"),
     groupOptions: (run?: string, q?: string, key?: readonly string[], limit = 100) => req<AdGroupOptions>("GET", `/adaudit/group-options${qs({ run, q, key, limit })}`),

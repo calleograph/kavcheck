@@ -2027,6 +2027,13 @@ tr.row-bad > td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
 .ada-dcs { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .ada-dcs li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .ada-upload { position: relative; overflow: hidden; display: inline-flex; flex-direction: row; align-items: center; width: auto; align-self: flex-start; } .ada-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.ada-logon-coverage { padding: 8px 12px; margin-bottom: 10px; }
+.ada-logon-coverage summary { cursor: pointer; overflow-wrap: anywhere; }
+.ada-logon-coverage p { margin: 8px 0; }
+.ada-logon-coverage fieldset { border: 0; padding: 0; margin: 0; align-items: end; min-width: 0; }
+.ada-logon-coverage fieldset .field { min-width: 0; margin: 0; }
+.ada-logon-coverage fieldset .field .btn { max-width: 240px; overflow-wrap: anywhere; white-space: normal; }
+.ada-logon-table { min-width: 790px; }
 .ada-card { display: flex; flex-direction: column; gap: 12px; }
 .ada-cf { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ada-cf > li { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }

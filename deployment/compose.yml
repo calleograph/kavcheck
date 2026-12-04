@@ -95,6 +95,8 @@ services:
     environment:
       <<: *app-env
       MALLOC_ARENA_MAX: "2"
+      LOGON_INGEST_TOKEN: ${LOGON_INGEST_TOKEN:-}
+      LOGON_INGEST_SOURCE: ${LOGON_INGEST_SOURCE:-}
     mem_limit: ${BACKEND_MEM_LIMIT:-1g}
     init: true
     volumes:

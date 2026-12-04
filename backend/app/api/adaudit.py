@@ -18,10 +18,11 @@ from ..adaudit import diff as DF
 from ..adaudit import events as EV
 from ..adaudit import group_scope as G
 from ..adaudit import krbtgt as KR
+from ..adaudit import logons as LO
 from ..adaudit import query as Q
 from ..adaudit import service as AS
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, MAX_EXCLUDED_OUS, OuPath
-from ..auth.deps import SessionUser, get_db, require_admin, require_security
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath
+from ..auth.deps import SessionUser, get_db, require_admin, require_security, source_scope
 from ..models import AdAuditAccount as A
 from ..models import AdAuditDecision as D
 from ..models import AdAuditFinding as Fd
@@ -380,6 +381,33 @@ async def events(run: str | None = None, include_inactive: bool = False, kind: s
                        "success": e.success, "target": f"{e.target_domain}\\{e.target}" if e.target_domain else e.target, "target_guid": names.get(e.target_sid, ("", ""))[0],
                        "target_name": names.get(e.target_sid, ("", ""))[1], "by": f"{e.by_domain}\\{e.by}" if e.by_domain else e.by, "dc": e.dc} for e in rows],
             "total": total, "offset": offset, "limit": limit}
+
+
+async def logon_sources(request, su, db, ids=()):
+    if ids:
+        from .reports import _sources
+
+        return await _sources(db, su, list(ids), None)
+    try:
+        return await source_scope(request, su, db)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return []
+
+
+@router.get("/logons")
+async def logons(request: Request, run: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                 include_inactive: bool = False, exclude_group: GroupFilters = None, exclude_ou: OUFilters = None,
+                 cols: LogonColumns = Depends(), su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+    snapshot = await _run(db, run)
+    sources = await logon_sources(request, su, db)
+    if cols.history_from and cols.history_to and cols.history_from >= cols.history_to:
+        raise HTTPException(status_code=422, detail="Конец периода должен быть позже начала")
+    stmt = LO.statement(db, snapshot, [s.id for s in sources], filters=cols,
+                        include_inactive=include_inactive, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
+    items, total = await LO.page(db, stmt, offset=offset, limit=limit)
+    return {"items": items, "total": total, "offset": offset, "limit": limit, "coverage": await LO.coverage(db, sources)}
 
 
 @router.get("/imports")

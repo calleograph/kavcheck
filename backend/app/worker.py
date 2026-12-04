@@ -32,6 +32,7 @@ from .services.components import Checker
 from .bi.service import BiService
 from .hier.service import HierService
 from .adaudit.service import AdAuditService
+from .adaudit.logon_poll import loop as ad_logon_loop
 from .inventory.geo_service import loop as geo_loop
 from .inventory.geo_updater import loop as geoip_loop
 from .inventory.autofill import loop as inventory_autofill_loop
@@ -109,6 +110,7 @@ async def main() -> None:
                 "catalog_building": len(catalog._tasks), "vdb_running": len(vdb._running), "zonecache_job": zcache.current, "eol_job": eol.current, "devices_job": devices.current, "bi_job": bi.current, "resources": RES.snapshot(), "waiting": JOBS.waiting_list()}  # noqa: SLF001
 
     tasks = [asyncio.create_task(runner.loop(), name="reports"), asyncio.create_task(catalog.loop(), name="catalog"), asyncio.create_task(vdb.loop(), name="vdb"), asyncio.create_task(mailer.loop(), name="mail"), asyncio.create_task(zcache.loop(), name="zonecache"), asyncio.create_task(eol.loop(), name="eol"), asyncio.create_task(devices.loop(), name="devices"), asyncio.create_task(licenses.loop(), name="licenses"), asyncio.create_task(snapshots.loop(), name="ov-snapshots"), asyncio.create_task(retention.loop(), name="log-retention"), asyncio.create_task(comp_check.loop(), name="components"), asyncio.create_task(bi.loop(), name="bi"), asyncio.create_task(hier.loop(), name="hier"), asyncio.create_task(adaudit.loop(), name="adaudit"), asyncio.create_task(inventory.loop(), name="inventory"), asyncio.create_task(geo_loop(sm, sources, settings, svc, journal), name="inventory-geo"), asyncio.create_task(geoip_loop(sm, svc, settings, journal), name="geoip"),
+             asyncio.create_task(ad_logon_loop(adaudit), name="ad-logon"),
              asyncio.create_task(detections_loop(sm, sources, journal), name="detections"),
              asyncio.create_task(kes_patch_loop(sm, sources, journal), name="kes_patch"),
              asyncio.create_task(employee_protection_loop(sm, svc, journal), name="employee-protection"),

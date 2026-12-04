@@ -53,7 +53,8 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
     if su.is_zone:                                         # ответственный за зону — только свои отчёты по своим зонам
         return j.created_by_id == su.user_id and j.kind == "quick_zone" and set((j.params or {}).get("zone_ids") or []) <= su.zone_ids
     if j.kind == "quick_adaudit":                         # аудит домена: специалист по ИБ и администратор
-        return su.is_security
+        return su.is_security and ((j.params or {}).get("view") != "logons"
+                                   or all(su.can_use_source(uuid.UUID(i)) for i in job_sources(j)))
     if j.kind == "quick_employee_protection":
         return employee and (su.is_admin or j.created_by_id == su.user_id)
     if j.kind == "quick_inv":                             # инвентаризация: отчёт строится по области учёта автора — виден автору и администратору
@@ -251,6 +252,11 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         params["snapshot"] = {str(s.id): revisions[s.id].revision if s.id in revisions else 0 for s in sources}
+    elif body.kind == "quick_adaudit" and params.get("view") == "logons":
+        from ..adaudit.logons import AD_KINDS
+        from .adaudit import logon_sources
+
+        sources = [] if params.get("history_kind") in AD_KINDS else await logon_sources(request, su, db, body.source_ids)
     elif body.kind in quick.NO_KSC:
         sources = []
     elif body.kind == "software_hosts":

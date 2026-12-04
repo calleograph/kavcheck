@@ -45,6 +45,21 @@ class EventColumns(BaseModel):
     event_success: bool | None = None
 
 
+class LogonColumns(BaseModel):
+    q: Text = ""
+    history_from: Instant | None = None
+    history_to: Instant | None = None
+    history_login: Text = ""
+    history_name: Text = ""
+    history_computer: Text = ""
+    history_domain: Text = ""
+    history_source: Text = ""
+    history_kind: Literal["", "windows", "ksc", "ad_dc", "ad_llt"] = ""
+    history_precision: Literal["", "event", "compacted", "interval", "observed", "attribute", "replicated"] = ""
+    history_ip: Text = ""
+    history_logon_type: Annotated[int, Field(ge=0, le=255)] | None = None
+
+
 class GroupColumns(BaseModel):
     group_name: Text = ""
     member_query: Text = ""

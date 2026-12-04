@@ -1,6 +1,7 @@
 """История успешных входов из XML журнала безопасности Windows."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from ipaddress import ip_address
 from uuid import UUID
 from xml.etree.ElementTree import ParseError
@@ -8,13 +9,16 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import xact_lock
-from ..models import InvLogonHistory, ZcHost, ZcSource
+from ..models import InvLogonEvent, InvLogonHistory, ZcHost, ZcSource, utcnow
 
 MAX_BYTES = 8 * 1024 * 1024
 RETAIN = timedelta(days=45)
+EVENT_RETENTION = timedelta(days=90)
 NS = {"w": "http://schemas.microsoft.com/win/2004/08/events/event"}
 EVENT = f"{{{NS['w']}}}Event"
 INTERACTIVE = {"2", "10", "11", "12"}
@@ -35,7 +39,7 @@ def host_name(value: str) -> str:
     return ""
 
 
-def parse(payload: bytes, start: datetime, end: datetime) -> tuple[dict[str, list[dict]], int]:
+def parse(payload: bytes, start: datetime, end: datetime, *, exact: list[dict] | None = None, strict_records: bool = False) -> tuple[dict[str, list[dict]], int]:
     try:
         root = fromstring(payload, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
@@ -65,20 +69,59 @@ def parse(payload: bytes, start: datetime, end: datetime) -> tuple[dict[str, lis
         if at.tzinfo is None or not start <= at < end or not name:
             raise InvalidLogons("Проверьте имя компьютера и границы выгрузки: начало включено, конец исключён")
         data = {n.get("Name"): (n.text or "").strip().casefold() for n in event.findall("w:EventData/w:Data", NS)}
-        if not (data.get("LogonType") or "").isdecimal():
-            raise InvalidLogons("У события 4624 отсутствует тип входа")
+        kind = data.get("LogonType", "")
+        if not 0 < len(kind) <= 3 or not kind.isascii() or not kind.isdecimal():
+            raise InvalidLogons("У события 4624 отсутствует корректный тип входа")
         observations = records[name]
-        if data["LogonType"] in INTERACTIVE:
+        if kind in INTERACTIVE or exact is not None:
             evidence = {k: data.get(field, "") for k, field in
                         (("sid", "TargetUserSid"), ("domain", "TargetDomainName"), ("login", "TargetUserName"))}
             if any(len(value) > 256 for value in evidence.values()):
                 raise InvalidLogons("Некорректные данные учётной записи в событии 4624")
             evidence["sid"] = evidence["sid"].upper()
-            observations.append({"at": at.astimezone(timezone.utc).isoformat(), **evidence})
-            events += 1
+            at = at.astimezone(timezone.utc)
+            if kind in INTERACTIVE:
+                observations.append({"at": at.isoformat(), **evidence})
+                events += 1
+            if exact is None:
+                continue
+            record = system.findtext("w:EventRecordID", default="", namespaces=NS).strip()
+            record_id = int(record) if 0 < len(record) <= 19 and record.isascii() and record.isdecimal() else 0
+            if not 0 < record_id <= 2**63 - 1:
+                if strict_records:
+                    raise InvalidLogons("Для события 4624 нужен исходный EventRecordID")
+                continue
+            try:
+                ip = str(ip_address(data.get("IpAddress", "").split("%", 1)[0]))
+            except ValueError:
+                ip = ""
+            exact.append({"at": at, **evidence, "computer": name, "record_id": record_id, "logon_type": int(kind), "ip": ip})
     if not records:
         raise InvalidLogons("В выгрузке нет событий успешного входа Windows (4624)")
     return records, events
+
+
+def exact_events(payload: bytes, now: datetime) -> list[dict]:
+    rows: list[dict] = []
+    parse(payload, datetime.min.replace(tzinfo=timezone.utc), now + timedelta(minutes=5), exact=rows, strict_records=True)
+    return rows
+
+
+async def store_exact(db: AsyncSession, source_id: UUID, rows: list[dict], now: datetime) -> int:
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    stmt = insert(InvLogonEvent).on_conflict_do_nothing(index_elements=["id"]).returning(InvLogonEvent.id)
+    data = {}
+    cutoff = now - EVENT_RETENTION
+    for row in rows:
+        if row["at"] < cutoff:
+            continue
+        key = sha256(f"{source_id}\n{row['computer']}\n{row['record_id']}\n{row['at'].isoformat()}".encode()).hexdigest()
+        data[key] = {**row, "id": key, "source_id": source_id, "received_at": now}
+    values = list(data.values())
+    added = 0
+    for offset in range(0, len(values), 250):
+        added += len((await db.scalars(stmt, values[offset:offset + 250])).all())
+    return added
 
 
 async def host_links(db: AsyncSession, source_id: UUID, names: set[str]) -> dict[str, int]:
