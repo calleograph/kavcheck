@@ -187,7 +187,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         extra={<>
           <label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>
           {ownerQueue && can("people") && <button type="button" className="btn mini wrap" disabled={!selectable || !list.total}
-            onClick={() => ownerBulk("owner_from_user", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
+            onClick={() => ownerBulk("owner_candidates", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
         </>}
         report={{ onClick: openReport, disabled: reportDisabled, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
       {groupBy && <div className="inv-groups card">
@@ -237,7 +237,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         {canBulk && !ownerQueue && <button className="btn mini" disabled={!selectable || !count} onClick={() => setBulk({ count, selection: { filters: { ...bulkFilters, ...(!whole ? { ids } : {}) }, exclude_ids: whole ? [...marks] : [] } })}><Icon name="edit" size={15} />Изменить</button>}
         {ownerQueue && can("people") && <>
           <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner")}><Icon name="users" size={15} />Назначить владельца</button>
-          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner_from_user")}>Подтвердить учётных пользователей</button>
+          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner_candidates")}>Подтвердить владельцев</button>
         </>}
         {!whole && can("docs") && <select className="mini" value="" aria-label="Оформить документ" onChange={(e) => e.target.value && nav(`/inventory/docs/new?kind=${e.target.value}&ids=${ids.join(",")}`)}>
           <option value="">Оформить документ…</option>{["issue", "return", "move", "accept", "handover", "defect", ...(can("repair") ? ["repair"] : []), ...(can("writeoff") ? ["writeoff"] : []), "work"].map((k) => <option key={k} value={k}>{meta.doc_short[k]}</option>)}</select>}
@@ -245,7 +245,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <ReportButton onClick={openReport} disabled={reportDisabled} />
         <button className="btn mini icon" onClick={clear} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
       </Dock>}
-      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} />}
+      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} onReport={bulk.mode === "owner_candidates" ? () => {
+        const { selection } = bulk;
+        const params = "filters" in selection ? { ...selection.filters, exclude_ids: selection.exclude_ids } : selection;
+        closeBulk();
+        rep.open(["registry"], { ...params, owner_missing: "1" }, "Карточки и предложения владельцев по отбору");
+      } : undefined} />}
       {logonOpen && <InvLogonImport sources={logonSources} preferred={f.ksc_source_id || (ctx.all ? undefined : ctx.current?.id)} onClose={closeLogon} />}
       {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); show(`Создано карточек: ${n}`); }} />}
       {rep.node}

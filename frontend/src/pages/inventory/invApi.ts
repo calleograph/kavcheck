@@ -28,7 +28,7 @@ export interface Asset {
 export type BulkSelection = { ids: number[] } | { filters: Record<string, string | Record<string, string> | number[]>; exclude_ids: number[] };
 export interface BulkResult {
   found: number; changed?: number; would_change?: number; missing: number; error_count: number; preview_token?: string;
-  owner_sample?: { id: number; inv_no: string; owner: string }[];
+  owner_sample?: { id: number; inv_no: string; owner: string; basis?: string }[];
   fields: { key: string; label: string }[]; errors: { id: number; inv_no: string; error: string }[];
 }
 export interface DocBrief { id: number; no: string; kind: string; kind_ru: string; status: string; status_ru: string; date: string }
@@ -132,7 +132,8 @@ export const inv = {
     call<{ owner_id: number; owner: string; version: number }>("POST", `/inv/assets/${id}/owner`, body),
   setOwnerCandidate: (id: number, body: { login: string; version: number }) =>
     call<{ owner_id: number; owner: string; version: number }>("POST", `/inv/assets/${id}/owner-candidate`, body),
-  bulk: (selection: number[] | BulkSelection, data: Record<string, unknown>, comment: string, dry_run = false, options?: { only_empty: boolean; preview_token?: string; owner_from_user?: boolean }) =>
+  bulk: (selection: number[] | BulkSelection, data: Record<string, unknown>, comment: string, dry_run = false,
+    options?: { only_empty: boolean; preview_token?: string; owner_from_user?: boolean; owner_candidates?: boolean }) =>
     call<BulkResult>("POST", "/inv/assets/bulk", { ...(Array.isArray(selection) ? { ids: selection } : selection), data, comment, dry_run, ...options }),
   history: (id: number) => req<{ items: Hist[] }>("GET", `/inv/assets/${id}/history`),
   asof: (id: number, on: string) => req<{ on: string; exists: boolean; state: Record<string, string> | null; note?: string; event?: Hist }>("GET", `/inv/assets/${id}/asof${qs({ on })}`),

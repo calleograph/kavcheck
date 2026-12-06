@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.adaudit.logon_poll import prune
-from app.models import InvLogonEvent, utcnow
+from app.models import AppSetting, InvLogonEvent, utcnow
 from tests.conftest import login
 
 
@@ -40,7 +40,11 @@ async def test_ingest_admin_and_collector_have_separate_permissions_and_deduplic
     assert (await client.post(collect, content=body)).status_code == 401
     result = await client.post(collect, headers=headers, content=body)
     assert result.status_code == 200 and result.json() == {"events": 1, "added": 1}, result.text
+    async with app.state.session_maker() as db:
+        requested = (await db.get(AppSetting, f"owq:{source}")).value
     assert (await client.post(upload, params={"source_id": source}, content=body)).json() == {"events": 1, "added": 0}
+    async with app.state.session_maker() as db:
+        assert (await db.get(AppSetting, f"owq:{source}")).value == requested
     assert (await client.post(collect, headers=headers, content=event(at, 0))).status_code == 422
     assert (await client.post(collect, headers=headers, content="<!DOCTYPE Events><Events/>")).status_code == 422
     assert (await client.post(collect, headers=headers, content=event(at - timedelta(days=91), 78))).json() == {"events": 1, "added": 0}

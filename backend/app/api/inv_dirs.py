@@ -58,7 +58,9 @@ async def import_logons(request: Request, source_id: UUID, from_at: AwareDatetim
     except logon_import.InvalidLogons as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result = {"events": events, **await logon_import.store(db, source_id, start, end, records)}
-    await logon_import.store_exact(db, source_id, exact, utcnow())
+    added = await logon_import.store_exact(db, source_id, exact, utcnow())
+    if result["hosts"] or added:
+        await owners.request_after_import(db, source_id)
     audit(db, ix, "logons.import", str(source_id), result)
     await db.commit()
     return result
@@ -464,6 +466,7 @@ async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depend
     upn = await _owner_session(db, request, asset, body.session) if body.session else ""
     account, key = await read_ad(request, db, cfg, ("inventory-owner", body.ad_ref, upn, body.session and body.session.login,
                                                     body.session and body.session.domain), lambda lc: _owner_ad_entry(lc, body, upn), refresh=True)
+    await xact_lock(db, "inventory:ad-owner")
     asset = await get_asset(db, ix, aid, lock=True)
     await db.refresh(asset)
     if asset.version != version:
@@ -471,7 +474,6 @@ async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depend
     if body.session and await _owner_session(db, request, asset, body.session) != upn:
         raise HTTPException(status_code=409, detail="Доменный сеанс изменился")
 
-    await xact_lock(db, "inventory:ad-owner")
     email = qualified_address(account["mail"])
     person, conflict = await owners.find_person(db, key, account["login"], email)
     if conflict:

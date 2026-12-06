@@ -119,6 +119,8 @@ async def store_exact(db: AsyncSession, source_id: UUID, rows: list[dict], now: 
         data[key] = {**row, "id": key, "source_id": source_id, "received_at": now}
     values = list(data.values())
     added = 0
+    if values:
+        await xact_lock(db, f"inventory:logons:{source_id}")
     for offset in range(0, len(values), 250):
         added += len((await db.scalars(stmt, values[offset:offset + 250])).all())
     return added

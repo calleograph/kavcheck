@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import type { ApiError } from "../../api";
 import { Modal } from "../../components/Dialogs";
+import { ReportButton } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { TagInput } from "../../components/ui";
 import { num } from "../../util";
@@ -60,9 +61,11 @@ const FIELDS: Field[] = [
 const isEmpty = (value: unknown) => value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
 const asId = (value: unknown) => typeof value === "number" ? value : null;
 
-export type BulkMode = "owner" | "owner_from_user";
+export type BulkMode = "owner" | "owner_from_user" | "owner_candidates";
 
-export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selection: BulkSelection; count: number; mode?: BulkMode; onClose: () => void; onDone: (n: number) => void }) {
+export function InvBulkEdit({ selection, count, mode, onClose, onDone, onReport }: {
+  selection: BulkSelection; count: number; mode?: BulkMode; onClose: () => void; onDone: (n: number) => void; onReport?: () => void;
+}) {
   const { meta, can } = useInv();
   const [draft, setDraft] = useState<Record<string, unknown>>(() => mode === "owner" ? { owner_id: undefined } : {});
   const [people, setPeople] = useState<Record<string, string>>({});
@@ -75,7 +78,8 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selec
   const fields = [...FIELDS, ...meta.props.filter((p) => p.active).map((prop): Field => ({ key: `props.${prop.code}`, label: prop.name, prop, kind: "prop" }))]
     .filter((f) => can(f.perm ?? "edit"));
   const chosen = fields.filter((f) => Object.hasOwn(draft, f.key));
-  const ready = mode === "owner_from_user" || (chosen.length > 0 && chosen.every(({ key }) => draft[key] !== undefined && (!onlyEmpty || !isEmpty(draft[key]))));
+  const confirmations = mode === "owner_candidates" || mode === "owner_from_user";
+  const ready = confirmations || (chosen.length > 0 && chosen.every(({ key }) => draft[key] !== undefined && (!onlyEmpty || !isEmpty(draft[key]))));
   const invalidate = () => { setPlan(null); setError(""); };
   const change = (key: string, value: unknown) => { setDraft((d) => ({ ...d, [key]: value })); invalidate(); };
   const remove = (key: string) => { setDraft((d) => { const next = { ...d }; delete next[key]; return next; }); invalidate(); };
@@ -92,7 +96,7 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selec
     if (Object.keys(props).length) data.props = props;
     try {
       const response = await inv.bulk(selection, data, comment, dryRun, { only_empty: onlyEmpty, preview_token: dryRun ? undefined : plan?.preview_token,
-        owner_from_user: mode === "owner_from_user" || undefined });
+        owner_from_user: mode === "owner_from_user" || undefined, owner_candidates: mode === "owner_candidates" || undefined });
       if (dryRun) setPlan(response);
       else if (response.error_count || response.missing) setResult(response);
       else onDone(response.changed ?? 0);
@@ -120,7 +124,8 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selec
   };
 
   return (
-    <Modal title={mode === "owner_from_user" ? "Подтвердить по учётным пользователям" : mode === "owner" ? "Назначить владельца" : "Массовое редактирование"} wide
+    <Modal title={mode === "owner_candidates" ? "Подтвердить владельцев" : mode === "owner_from_user" ? "Подтвердить по учётным пользователям" :
+      mode === "owner" ? "Назначить владельца" : "Массовое редактирование"} wide
       lede={"filters" in selection ? `По текущим фильтрам выбрано ${num(count)}` : `Выбрано карточек: ${num(count)}`} onClose={close}
       footer={result ? <button className="btn primary" onClick={close}>Готово</button>
         : <><button className="btn" disabled={!!busy} onClick={close}>Отмена</button><div className="spacer" />
@@ -129,7 +134,10 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selec
             {busy === "apply" ? "Применяем…" : `Применить${plan?.would_change ? ` к ${num(plan.would_change)}` : ""}`}</button></>}>
       {!result && <form onSubmit={(e) => e.preventDefault()}>
         <fieldset className="inv-fs form-stack" disabled={!!busy}><legend>{mode ? "Назначение" : "Изменяемые свойства"}</legend>
-          {mode && <p className="muted small">{mode === "owner_from_user"
+          {mode === "owner_candidates" ? <div className="stack small muted">
+            <p>Проверка подберёт владельца из поля «Пользователь» или по предложению в карточке, если пользователь не указан.</p>
+            <p>Для автоматического назначения по входам нужен датированный журнал Windows с регулярными входами за 21 день. Более короткие наблюдения KSC можно подтвердить вручную в этом окне.</p>
+          </div> : mode && <p className="muted small">{mode === "owner_from_user"
             ? "Владельцем станет действующий сотрудник из поля «Пользователь» каждой карточки. Карточки без учётного пользователя и с уже назначенным владельцем пропускаются."
             : "Выбранный сотрудник будет назначен во все карточки с пустым полем «Владелец»."}</p>}
           {!mode && <label className="field">Добавить свойство<select value="" onChange={(e) => { if (e.target.value) change(e.target.value, undefined); }}>
@@ -150,14 +158,19 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone }: { selec
       </form>}
       {plan && !result && <div className="alert flat" role="status"><Icon name="info" /><div className="alert-body">
         <p>Проверено карточек: {num(plan.found)}. Изменится: {num(plan.would_change ?? 0)}.</p>
-        {mode === "owner_from_user" && plan.found > (plan.would_change ?? 0) + plan.error_count &&
-          <p>Нет действующего учётного пользователя в {num(plan.found - (plan.would_change ?? 0) - plan.error_count)} карточках.</p>}
+        {confirmations && plan.found > (plan.would_change ?? 0) + plan.error_count &&
+          <p>Пропущено карточек без {mode === "owner_candidates" ? "подходящего пользователя или предложения" : "действующего учётного пользователя"} · {num(plan.found - (plan.would_change ?? 0) - plan.error_count)}.</p>}
         {plan.fields.length > 0 && <p>Свойства: {plan.fields.map((f) => f.label).join(", ")}.</p>}
+        {onReport && <ReportButton onClick={onReport} disabled={!!busy} title="Отчёт по отобранным карточкам и предложениям владельцев" />}
       </div></div>}
-      {!!plan?.owner_sample?.length && !result && <div className="table-scroll"><table className="table compact">
-        <thead><tr><th>Инв. номер</th><th>Будущий владелец</th></tr></thead>
-        <tbody>{plan.owner_sample.map((item) => <tr key={item.id}><td className="mono">{item.inv_no}</td><td>{item.owner}</td></tr>)}</tbody>
-      </table></div>}
+      {!!plan?.owner_sample?.length && !result && <>
+        {(plan.would_change ?? 0) > plan.owner_sample.length && <p className="muted small">Первые {num(plan.owner_sample.length)} из {num(plan.would_change ?? 0)} назначений.</p>}
+        <div className="table-scroll"><table className="table compact">
+          <thead><tr><th>Инв. номер</th><th>Будущий владелец</th>{mode === "owner_candidates" && <th>Основание</th>}</tr></thead>
+          <tbody>{plan.owner_sample.map((item) => <tr key={item.id}><td className="mono">{item.inv_no}</td><td>{item.owner}</td>
+            {mode === "owner_candidates" && <td>{item.basis}</td>}</tr>)}</tbody>
+        </table></div>
+      </>}
       {result && <p role="status">Изменено карточек: {num(result.changed ?? 0)}.</p>}
       {(result ?? plan) && <BulkErrors result={(result ?? plan)!} />}
       {error && <p className="field-err" role="alert">{error}</p>}

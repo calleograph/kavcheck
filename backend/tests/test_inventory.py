@@ -10,7 +10,8 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from sqlalchemy import insert, select
 
-from app.models import InvAsset, InvHistory, KscSource, ReportJob, ZcHost, ZcSource, Zone
+from app.inventory import owners
+from app.models import InvAsset, InvHistory, InvOwnerCandidate, InvPerson, KscSource, ReportJob, ZcHost, ZcSource, Zone, utcnow
 from app.services import local_admin as la
 from tests.conftest import login
 
@@ -614,6 +615,67 @@ async def test_owner_queue_count_report_and_scoped_bulk_confirmation(client, app
         assert [(await db.get(InvAsset, aid)).owner_id for aid in (eligible, no_user, inaccessible, assigned, retired)] == [p1, None, None, p2, None]
         change = await db.scalar(select(InvHistory).where(InvHistory.asset_id == eligible))
         assert change.basis == "Пользователь в учётной карточке"
+
+
+async def test_bulk_owner_candidates_preview_and_confirm_only_accessible_current_cards(client, app):
+    s = await setup(client, app)
+    room, store = s["room"]["id"], s["store"]["id"]
+    person = s["p1"]["id"]
+    data = {"key": f"ad:{uuid.uuid4()}", "login": "suggested@example.local", "email": "suggested@example.local",
+            "name": "Тестовый кандидат", "department": "", "title": "", "via": "ksc_history", "source": "ad",
+            "basis": "Наблюдения KSC", "automatic": False, "span_days": 10, "days": 3, "policy": owners.POLICY}
+    async with app.state.session_maker() as db:
+        first = KscSource(name="Тестовый источник A", host="first.example.local", database="KAV", username="reader")
+        second = KscSource(name="Тестовый источник B", host="second.example.local", database="KAV", username="reader")
+        db.add_all([first, second])
+        await db.flush()
+        analyst = await la.find_local(db, "analyst1")
+        analyst.all_sources, analyst.source_ids = False, [str(first.id)]
+        assets = [InvAsset(inv_no=f"SYNTH-{i}", ksc_source_id=second.id if i == 5 else first.id, ksc_host_id=i,
+                           cls="laptop", ksc_link="confirmed", st_cls="use", location_id=store if i == 6 else room,
+                           user_id=person if i == 3 else None) for i in range(1, 8)]
+        db.add_all(assets)
+        await db.flush()
+        ids = [asset.id for asset in assets]
+        for i in [0, 1, 2, 4, 5, 6]:
+            db.add(InvOwnerCandidate(asset_id=ids[i], asset_version=assets[i].version,
+                                     expires_at=utcnow() + timedelta(hours=1), data=data.copy()))
+        await db.commit()
+    await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": ["people"], "location_ids": [room]}]})
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+    url = f"{API}/assets/bulk"
+    body = {"filters": {"ids": ids}, "exclude_ids": [ids[-1]], "owner_candidates": True, "comment": "Проверено в очереди"}
+    assert (await client.post(url, json=body)).status_code == 422
+    preview = await client.post(url, json={**body, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()
+    assert plan["found"] == 4 and plan["would_change"] == 3 and not plan["error_count"]
+    assert [(r["id"], r["owner"], r["basis"]) for r in plan["owner_sample"]] == [
+        (ids[0], data["name"], data["basis"]), (ids[1], data["name"], data["basis"]),
+        (ids[2], s["p1"]["name"], "Пользователь в учётной карточке"),
+    ]
+    async with app.state.session_maker() as db:
+        assert await db.scalar(select(InvPerson).where(InvPerson.ext_key == data["key"])) is None
+        row = await db.get(InvOwnerCandidate, ids[1])
+        row.expires_at = utcnow() - timedelta(seconds=1)
+        await db.commit()
+    assert (await client.post(url, json={**body, "preview_token": plan["preview_token"]})).status_code == 409
+    async with app.state.session_maker() as db:
+        assert await db.scalar(select(InvPerson).where(InvPerson.ext_key == data["key"])) is None
+        assert (await db.get(InvAsset, ids[0])).owner_id is None and (await db.get(InvAsset, ids[2])).owner_id is None
+        row = await db.get(InvOwnerCandidate, ids[1])
+        row.expires_at = utcnow() + timedelta(hours=1)
+        await db.commit()
+    result = await client.post(url, json={**body, "preview_token": plan["preview_token"]})
+    assert result.status_code == 200 and result.json()["changed"] == 3, result.text
+    async with app.state.session_maker() as db:
+        selected = (await db.scalars(select(InvPerson.id).where(InvPerson.ext_key == data["key"]))).one()
+        saved = [(await db.get(InvAsset, aid)) for aid in ids]
+        assert [row.owner_id for row in saved] == [selected, selected, person, None, None, None, None]
+        assert all(row.resp_id is None for row in saved)
+        histories = (await db.scalars(select(InvHistory).where(InvHistory.asset_id.in_(ids)))).all()
+        assert {row.asset_id for row in histories} == set(ids[:3])
+        assert all(row.comment == body["comment"] for row in histories)
 
 
 async def test_document_stage_rechecks_transit_and_writeoff(client, app):

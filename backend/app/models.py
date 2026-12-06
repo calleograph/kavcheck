@@ -2027,6 +2027,7 @@ class InvLogonEvent(Base):
     record_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     __table_args__ = (
         Index("ix_inv_logon_events_source_at", "source_id", "at"),
+        Index("ix_inv_logon_events_computer_at", "source_id", "computer", "at"),
         Index("ix_inv_logon_events_at", "at"),
         Index("ix_inv_logon_events_source_received", "source_id", "received_at"),
     )

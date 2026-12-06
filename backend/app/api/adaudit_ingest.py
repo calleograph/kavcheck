@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_admin
-from ..inventory import logon_import
+from ..inventory import logon_import, owners
 from ..models import KscSource, utcnow
 from ..services.audit import write_audit
 
@@ -31,6 +31,8 @@ async def receive(request: Request, db: AsyncSession, source_id: UUID, actor: st
     except logon_import.InvalidLogons as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     added = await logon_import.store_exact(db, source_id, rows, now)
+    if added and any(str(row["logon_type"]) in logon_import.INTERACTIVE for row in rows):
+        await owners.request_after_import(db, source_id)
     result = {"events": len(rows), "added": added}
     if user_id is not None or added:
         write_audit(db, actor_user_id=user_id, actor=actor, source_id=source_id, action="adaudit.logons.import",

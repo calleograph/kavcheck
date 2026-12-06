@@ -4,8 +4,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from uuid import uuid4
 
 from sqlalchemy import exists, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ..db import xact_lock
 from ..devices.users import qualified_address
@@ -17,7 +20,7 @@ from ..services.resources import RES
 from . import core as C, model as M, owner_bi, owner_evidence
 
 KIND = "inv_owners"
-POLICY = 3
+POLICY = 4
 INTERVAL = timedelta(minutes=30)
 BATCH = 100
 ACTOR = "KAV Checker (закрепление владельца)"
@@ -49,13 +52,13 @@ async def public_candidates(db, assets, can_use_source):
     return {i: {k: row.data[k] for k in PUBLIC_FIELDS} for i, row in rows.items()}
 
 
-async def find_person(db, key, login, email):
+async def find_person(db, key, login, email, *, pending=()):
     terms = [InvPerson.ext_key == key]
     if login:
         terms.append(func.lower(InvPerson.login) == login)
     if email:
         terms.append(func.lower(InvPerson.email) == email)
-    rows = (await db.scalars(select(InvPerson).where(or_(*terms)).limit(2))).all()
+    rows = [*(await db.scalars(select(InvPerson).where(or_(*terms)).limit(2))).all(), *pending]
     if not rows:
         return None, False
     person = rows[0]
@@ -65,7 +68,15 @@ async def find_person(db, key, login, email):
     return person, conflict
 
 
-async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
+def new_person(data):
+    person = InvPerson(name=data["name"][:300], login=data["login"][:256], email=data["email"][:320],
+                       dept=data["department"][:300], title=data["title"][:300],
+                       source=data["source"], ext_key=data["key"], active=True)
+    person.search = C.person_search(person)
+    return person
+
+
+async def apply(db, asset, data, access, by, *, actor_id=None, manual=False, comment=""):
     """Call under an asset row lock. Return the assigned person or leave the card unchanged."""
     await xact_lock(db, "inventory:ad-owner")
     person, conflict = await find_person(db, data["key"], data["login"], data["email"])
@@ -77,10 +88,7 @@ async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
     ):
         return None
     if person is None:
-        person = InvPerson(name=data["name"][:300], login=data["login"][:256], email=data["email"][:320],
-                           dept=data["department"][:300], title=data["title"][:300],
-                           source=data["source"], ext_key=data["key"])
-        person.search = C.person_search(person)
+        person = new_person(data)
         db.add(person)
         await db.flush()
     patch = {}
@@ -92,7 +100,7 @@ async def apply(db, asset, data, access, by, *, actor_id=None, manual=False):
     basis = data["basis"]
     if data["days"]:
         basis += f". Дней наблюдений: {data['days']}, период: {data['span_days']} дн."
-    await C.record(db, asset, C.kind_of(changes), changes, by, basis=basis)
+    await C.record(db, asset, C.kind_of(changes), changes, by, basis=basis, comment=comment)
     write_audit(db, actor_user_id=actor_id, actor=by, action="inv.asset.owner", target_type="inventory",
                 target_id=str(asset.id), source_id=asset.ksc_source_id,
                 details={"id": asset.id, "person_id": person.id, "via": data["via"], "fields": list(patch)})
@@ -152,6 +160,7 @@ async def collect(sm, lease, source_id):
         async with sm() as db:
             await xact_lock(db, f"inventory:logons:{source_id}")
             await xact_lock(db, "employee_workplace_decisions")
+            await xact_lock(db, "inventory:ad-owner")
             assets = list(await db.scalars(select(InvAsset).where(
                 InvAsset.ksc_source_id == source_id, InvAsset.id > cursor, *eligible(),
                 or_(InvAsset.owner_id.is_(None),
@@ -194,6 +203,25 @@ async def collect(sm, lease, source_id):
     return {"checked": count, "assigned": assigned, "suggested": suggested}
 
 
+async def request_after_import(db, source_id):
+    """Отметка сохраняется вместе с импортом и переживает перезапуск worker."""
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    values = {"value": {"id": uuid4().hex}, "updated_at": utcnow()}
+    await db.execute(insert(AppSetting).values(group=f"owq:{source_id}", **values)
+                     .on_conflict_do_update(index_elements=["group"], set_=values))
+
+
+async def _work_state(db, source_id):
+    row = await db.get(AppSetting, f"own:{source_id}")
+    request = await db.get(AppSetting, f"owq:{source_id}")
+    marker = request.value["id"] if request else ""
+    state = row.value if row else {}
+    at = protection.stamp(state.get("at"))
+    due = (state.get("policy") != POLICY or state.get("request", "") != marker
+           or not at or utcnow() >= at + INTERVAL)
+    return due, marker
+
+
 async def tick(sm, journal):
     async with sm() as db:
         sources = (await db.execute(select(KscSource.id, KscSource.name).where(KscSource.is_active.is_(True)))).all()
@@ -201,20 +229,20 @@ async def tick(sm, journal):
         key = f"own:{source_id}"
         try:
             async with sm() as db:
-                row = await db.get(AppSetting, key)
-                if row and row.value.get("policy") == POLICY and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
+                due, _ = await _work_state(db, source_id)
+                if not due:
                     continue
             async with JOBS.run_heavy(KIND, str(source_id), task="закрепление владельцев") as lease:
                 if lease is None:
                     continue
                 async with sm() as db:
-                    row = await db.get(AppSetting, key)
-                    if row and row.value.get("policy") == POLICY and (at := protection.stamp(row.value.get("at"))) and utcnow() < at + INTERVAL:
+                    due, marker = await _work_state(db, source_id)
+                    if not due:
                         continue
                 totals = await collect(sm, lease, source_id)
                 async with sm() as db:
                     row = await db.get(AppSetting, key)
-                    state = {"at": utcnow().isoformat(), "policy": POLICY, **totals}
+                    state = {"at": utcnow().isoformat(), "policy": POLICY, "request": marker, **totals}
                     if row:
                         row.value = state
                     else:

@@ -1,5 +1,7 @@
 # Подготовка выпуска
 
+После завершения изменений KAV Checker по умолчанию публикуется минорный выпуск. Если пользователь явно просит оставить изменения без публикации или выбрать другую версию, следуйте этому указанию.
+
 Обязательные шаги перед `scripts/release.sh patch|minor`:
 
 1. **Тесты и сборка**: `cd backend && .venv/bin/python -m pytest -q`, `cd frontend && npm run build`, `python3 scripts/check_private_data.py`. CI на GitHub должен быть зелёным.

@@ -1,4 +1,4 @@
-"""Подтверждённые доменные наблюдения KSC для назначения владельца."""
+"""Подтверждённые доменные наблюдения Windows и KSC для назначения владельца."""
 from __future__ import annotations
 
 import hashlib
@@ -15,8 +15,9 @@ from ..devices.users import VERIFIED_RETENTION_DAYS, classify, qualified_address
 from ..employee_protection.sources import CENSUS_AGE, dns_from_dn, key, qualified
 from ..employee_protection.workplace import ASSIGNMENT_SPAN_DAYS, CURRENT_AGE, MIN_USAGE_DAYS, shared_reason
 from ..models import (AdAuditAccount, AdAuditRun, DevicesState, DeviceUser, EmployeeWorkplaceDecision, InvAsset,
-                      InvLogonHistory, LdapConnection, ZcHost, ZcSource)
+                      InvLogonEvent, InvLogonHistory, LdapConnection, ZcHost, ZcSource)
 from ..services.settings import SettingsService
+from .logon_import import INTERACTIVE, host_links, host_name
 
 MAX_OBSERVATION_GAP = 7  # Опросы должны покрывать весь период, включая рабочие недели между крайними датами.
 LOCAL_DOMAINS = {".", "localhost", "локальная", "workgroup", "builtin", "nt authority", "nt service"}
@@ -178,46 +179,78 @@ async def directory_ready(db, run: AdAuditRun) -> bool:
         note.startswith(("Группа «", "Группа правила «", "Каталог вернул больше")) for note in run.notes or ())
 
 
+async def exact_logons(db, source_id, aliases, since, now):
+    if not aliases:
+        return {}
+    event = InvLogonEvent
+    day = func.date(func.timezone("UTC", event.at)) if db.bind.dialect.name == "postgresql" else func.date(event.at)
+    identity = (event.computer, event.sid, event.domain, event.login)
+    q = (select(*identity, func.min(event.at), func.max(event.at)).where(
+        event.source_id == source_id, event.computer.in_(aliases), event.at.between(since, now),
+        event.logon_type.in_([int(kind) for kind in INTERACTIVE]))
+        .group_by(*identity, day))
+    by_name = defaultdict(set)
+    async for name, sid, domain, login, first, last in await db.stream(q.execution_options(yield_per=500)):
+        by_name[name].update((stamp, sid, domain, login) for stamp in (first, last))
+    if not by_name:
+        return {}
+    linked = await host_links(db, source_id, set(by_name))
+    by_host = defaultdict(set)
+    for name, host_id in linked.items():
+        by_host[host_id].update(by_name[name])
+    return by_host
+
+
 async def logon_candidates(db, source_id: UUID, assets: list[InvAsset], now: datetime):
-    hosts = {a.ksc_host_id: a for a in assets}
+    hosts = {a.ksc_host_id: a for a in assets if a.ksc_link == "confirmed" and a.ksc_source_id == source_id
+             and a.ksc_host_id is not None}
     if not hosts:
         return {}, set()
+    since = now - timedelta(days=VERIFIED_RETENTION_DAYS)
+    snapshot = await db.get(ZcSource, source_id)
+    host_info, aliases = {}, set()
+    if snapshot and snapshot.gen and snapshot.built_at and now - CURRENT_AGE <= snapshot.built_at <= now:
+        rows = await db.execute(select(ZcHost.host_id, ZcHost.name, ZcHost.os, ZcHost.active, ZcHost.data["fqdn"].as_string()).where(
+            ZcHost.source_id == source_id, ZcHost.gen == snapshot.gen, ZcHost.host_id.in_(hosts)))
+        for host_id, name, os, active, fqdn in rows:
+            host_info[host_id] = (name, os, active, fqdn)
+            names = {host_name(value) for value in (name, fqdn) if value} - {""}
+            aliases.update(names | {value.partition(".")[0] for value in names})
+    exact = await exact_logons(db, source_id, aliases, since, now)
     archives = (await db.scalars(select(InvLogonHistory).where(
         InvLogonHistory.source_id == source_id, InvLogonHistory.host_id.in_(hosts),
-        InvLogonHistory.to_at.between(now - CURRENT_AGE, now)))).all()
-    covered = {hosts[archive.host_id].id for archive in archives}
-    run = await directory_run(db, now) if archives else None
+        InvLogonHistory.to_at.between(since if exact else now - CURRENT_AGE, now)))).all()
+    ends = {}
+    evidence = {host_id: events for host_id, events in exact.items() if host_id in hosts}
+    for archive in archives:
+        host_id = archive.host_id
+        if host_id not in evidence and archive.to_at < now - CURRENT_AGE:
+            continue
+        ends[host_id] = (archive.from_at, archive.to_at)
+        target = evidence.setdefault(host_id, set())
+        for event in archive.observations:
+            if stamp := observation_at(event["at"], max(archive.from_at, since), archive.to_at):
+                target.add((stamp, event["sid"], event["domain"], event["login"]))
+    covered = {hosts[host_id].id for host_id in evidence}
+    run = await directory_run(db, now) if evidence else None
     if not run:
         return {}, covered
     ready = await directory_ready(db, run)
     devices = await SettingsService(None).get(db, "devices")
-    sids = {event["sid"] for archive in archives for event in archive.observations if AD_SID.fullmatch(event["sid"])}
+    values = sorted({sid for events in evidence.values() for _, sid, _, _ in events if AD_SID.fullmatch(sid)})
     by_sid = defaultdict(dict)
-    # Число параметров зависит от числа учётных записей в журнале, а не от числа карточек в порции.
-    values = sorted(sids)
     for offset in range(0, len(values), 500):
         q = select(AdAuditAccount).where(AdAuditAccount.run_id == run.id, AdAuditAccount.sid.in_(values[offset:offset + 500]))
         for account in await db.scalars(q):
             by_sid[account.sid][account.guid or f"missing:{account.id}"] = account
-    snapshot = await db.get(ZcSource, source_id)
-    host_info = {}
-    if snapshot and snapshot.gen and snapshot.built_at and now - CURRENT_AGE <= snapshot.built_at <= now:
-        rows = await db.execute(select(ZcHost.host_id, ZcHost.name, ZcHost.os, ZcHost.active).where(
-            ZcHost.source_id == source_id, ZcHost.gen == snapshot.gen, ZcHost.host_id.in_(hosts)))
-        host_info = {i: (name, os, active) for i, name, os, active in rows}
-
     result = {}
-    for archive in archives:
-        asset = hosts[archive.host_id]
-        name, os, active = host_info.get(archive.host_id, ("", "", False))
-        names = {key(n).rstrip(".") for n in (name, asset.hostname, asset.ksc_name) if n}
+    for host_id, events in evidence.items():
+        asset = hosts[host_id]
+        name, os, active, fqdn = host_info.get(host_id, ("", "", False, ""))
+        names = {key(n).rstrip(".") for n in (name, fqdn, asset.hostname, asset.ksc_name) if n}
         local = LOCAL_DOMAINS | names | {n.partition(".")[0] for n in names}
         observed, people, conflicts = defaultdict(set), {}, []
-        for event in archive.observations:
-            stamp = observation_at(event["at"], archive.from_at, archive.to_at)
-            if stamp is None:
-                continue
-            domain, login, sid = event["domain"], event["login"], event["sid"]
+        for stamp, sid, domain, login in events:
             if (key(domain).rstrip(".") in local or domain.strip() == "."
                     or sid in {"S-1-5-18", "S-1-5-19", "S-1-5-20"}
                     or (login and classify(login, domain, devices.service_masks) != "user")):
@@ -231,9 +264,14 @@ async def logon_candidates(db, source_id: UUID, assets: list[InvAsset], now: dat
                 observed[account.guid].add(stamp)
             else:
                 conflicts.append(stamp)
+        if not observed:
+            continue
+        archive_start, archive_end = ends.get(host_id, (since, since))
+        # Точная история устанавливает регулярность входов. Полнота интервала — свойство только полной выгрузки.
+        poll = max(archive_end, max(stamp for stamps in observed.values() for stamp in stamps))
         can_assign = (ready and active and not shared_reason(asset, os)
-                      and archive.to_at - archive.from_at >= timedelta(days=ASSIGNMENT_SPAN_DAYS))
-        candidate = choose_candidate(observed, people, conflicts, archive.to_at, can_assign)
+                      and (host_id in exact or archive_end - archive_start >= timedelta(days=ASSIGNMENT_SPAN_DAYS)))
+        candidate = choose_candidate(observed, people, conflicts, poll, can_assign)
         if candidate:
             # Свежесть входа определяется относительно момента назначения, а не конца выгрузки.
             result[asset.id] = replace(candidate, automatic=False) if candidate.last_at < now - CURRENT_AGE else candidate

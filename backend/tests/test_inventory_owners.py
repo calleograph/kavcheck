@@ -127,3 +127,34 @@ async def test_worker_owner_and_candidate_workflow(client, app, monkeypatch):
         assert (await db.get(InvAsset, already)).owner_id == existing.id
         assert (await db.get(InvAsset, already)).resp_id is None
         assert (await db.get(InvAsset, with_responsible)).resp_id == existing.id
+
+
+async def test_import_schedules_owner_check_and_preserves_a_request_received_during_a_pass(app, monkeypatch):
+    from app.models import AppSetting
+
+    sm = app.state.session_maker
+    source = uuid4()
+    async with sm() as db:
+        db.add(KscSource(id=source, name="Источник", host="ksc.example.local", database="KAV", username="ro"))
+        db.add(AppSetting(group=f"own:{source}", value={"policy": owners.POLICY, "at": utcnow().isoformat()}))
+        await db.commit()
+    calls = []
+
+    async def collect(sm, lease, sid):
+        calls.append(sid)
+        if len(calls) == 1:
+            async with sm() as db:
+                await owners.request_after_import(db, sid)
+                await db.commit()
+        return {"checked": 0, "assigned": 0, "suggested": 0}
+
+    monkeypatch.setattr(owners, "collect", collect)
+    await owners.tick(sm, app.state.journal)
+    assert calls == []
+    async with sm() as db:
+        await owners.request_after_import(db, source)
+        await db.commit()
+    await owners.tick(sm, app.state.journal)
+    await owners.tick(sm, app.state.journal)
+    await owners.tick(sm, app.state.journal)
+    assert calls == [source, source]
