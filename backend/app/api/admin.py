@@ -18,7 +18,7 @@ from ..db import xact_lock
 from ..ksc import schema as ksc_schema
 from ..ksc.grouping import BUILTIN_RULES, validate_rule
 from ..pentest import reachability as REACH
-from ..models import AuditLog, EventLog, GroupingRule, KscSource, ReportJob, User, utcnow
+from ..models import EventLog, GroupingRule, KscSource, ReportJob, User, utcnow
 from ..services import local_admin as la
 from ..services.audit import write_audit
 from ..services.logq import AuditColumns, JournalColumns, audit_order, audit_stmt, journal_order, journal_stmt

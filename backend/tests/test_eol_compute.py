@@ -149,7 +149,8 @@ async def test_api_summary_infra_hosts_mappings(client, app):
     assert items["total"] == 3 and {i["kind"] for i in items["items"]} == {"app", "os"} and items["by_status"]["eol"] == 2 and items["by_status"]["undetermined"] == 1      # «Linux» без сведений о дистрибутиве — в списке ОС с причиной
     php = next(i for i in items["items"] if i["kind"] == "app")
     assert php["severity_ru"] == "Критическая" and php["source"] == "KSC-A" and php["hosts_active"] == 2 and php["eol_label"]
-    assert (await client.get("/api/v1/eol/infra", headers={"X-Source-Id": "all"})).json()["total"] == 3           # «Все источники»: те же данные, у записи указан источник
+    by_source = (await client.get("/api/v1/eol/infra", params={"sort": "source"}, headers={"X-Source-Id": "all"})).json()
+    assert by_source["total"] == 3 and {row["source"] for row in by_source["items"]} == {"KSC-A"}
     assert (await client.get("/api/v1/eol/infra", params={"q": "ph*", "status": "eol"}, headers=h)).json()["total"] == 1
     assert (await client.get("/api/v1/eol/infra", params={"kind": "os", "severity": "high"}, headers=h)).json()["total"] == 0
     hs = (await client.get("/api/v1/eol/infra/hosts", params={"source_id": str(sid), "kind": "app", "subject": "php", "version": "7.4.16", "all_hosts": True}, headers=h)).json()

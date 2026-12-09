@@ -7,7 +7,7 @@ from datetime import date
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import EolFinding, EolHost, EolHostStat, EolOsLabel, EolProduct, ZcHost, ZcHostZone, ZcSource
+from ..models import EolFinding, EolHost, EolHostStat, EolOsLabel, EolProduct, KscSource, ZcHost, ZcHostZone, ZcSource
 from ..search import any_of, column_like
 from .classify import STATUS_RU
 from .os_labels import label_join, os_display
