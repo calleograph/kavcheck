@@ -60,6 +60,21 @@ class LogonColumns(BaseModel):
     history_logon_type: Annotated[int, Field(ge=0, le=255)] | None = None
 
 
+class ParallelColumns(BaseModel):
+    q: Text = ""
+    parallel_account: Text = ""
+    parallel_hosts: Text = ""
+    parallel_sources: Text = ""
+    parallel_more: Count = 2
+    parallel_hosts_max: Count | None = None
+    parallel_days_min: Count = 0
+    parallel_days_max: Count | None = None
+    parallel_from: Instant | None = None
+    parallel_to: Instant | None = None
+    parallel_sort: Literal["account", "hosts_n", "devices", "sources", "days", "last_at"] = "hosts_n"
+    parallel_desc: bool = True
+
+
 class GroupColumns(BaseModel):
     group_name: Text = ""
     member_query: Text = ""

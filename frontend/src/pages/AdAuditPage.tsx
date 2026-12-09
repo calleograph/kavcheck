@@ -15,11 +15,12 @@ import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../component
 import { WorkplaceLink } from "../components/WorkplaceLink";
 import { fmt, fmtDate, num, plural } from "../util";
 import AdAuditLogons from "./AdAuditLogons";
+import AdAuditParallel from "./AdAuditParallel";
 import AdTab, { type AdSel } from "./hier/AdTab";
 
-type Tab = "overview" | "findings" | "accounts" | "passwords" | "activity" | "logons" | "privileged" | "groups" | "changes" | "resets" | "catalog" | "policy" | "runs";
+type Tab = "overview" | "findings" | "accounts" | "passwords" | "activity" | "logons" | "parallel" | "privileged" | "groups" | "changes" | "resets" | "catalog" | "policy" | "runs";
 const TABS: { id: Tab; label: string }[] = [{ id: "overview", label: "Обзор" }, { id: "findings", label: "Замечания" }, { id: "accounts", label: "Учётные записи" }, { id: "passwords", label: "Пароли" },
-  { id: "activity", label: "Активность" }, { id: "logons", label: "История входов" }, { id: "privileged", label: "Админ. и сервисные" }, { id: "groups", label: "Группы" }, { id: "changes", label: "Изменения" }, { id: "resets", label: "Смена и сброс пароля" },
+  { id: "activity", label: "Активность" }, { id: "logons", label: "История входов" }, { id: "parallel", label: "Параллельные сеансы" }, { id: "privileged", label: "Админ. и сервисные" }, { id: "groups", label: "Группы" }, { id: "changes", label: "Изменения" }, { id: "resets", label: "Смена и сброс пароля" },
   { id: "catalog", label: "Каталог AD" }, { id: "policy", label: "Политика" }, { id: "runs", label: "Проверки" }];
 const CAT_RU: Record<AdCategory, string> = { user: "Пользователь", admin: "Административная", service: "Сервисная", temp: "Временная", contractor: "Подрядчик", undefined: "Не определено" };
 const SEV_TONE: Record<string, string> = { critical: "err", high: "err", medium: "warn", low: "" };
@@ -173,11 +174,13 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
       }} />
       {st && <RunLine st={st} viewing={!!viewing} run={run} onBack={() => setSp((p) => { p.delete("run"); return p; })} />}
       {!st && !err && <div className="card"><SkelRows rows={4} cols={4} /></div>}
-      {st && <Tabs label="Раздел аудита" value={latest || tab === "logons" ? tab : "overview"} onChange={(t) => go(t, { code: "", bucket: "" })}
-        items={TABS.filter((t) => latest || t.id === "overview" || t.id === "logons").map((t) => ({ ...t, count: t.id === "findings" && scopeReady ? st.open ?? undefined : undefined }))} />}
+      {st && <Tabs label="Раздел аудита" value={latest || tab === "logons" || tab === "parallel" ? tab : "overview"} onChange={(t) => go(t, { code: "", bucket: "" })}
+        items={TABS.filter((t) => latest || t.id === "overview" || t.id === "logons" || t.id === "parallel").map((t) => ({ ...t, count: t.id === "findings" && scopeReady ? st.open ?? undefined : undefined }))} />}
       {st && tab === "logons" && <AdAuditLogons ctx={ctx} {...auditScope} onOpen={setAcc} report={open}
         scopeFields={latest && <ExcludeOuField {...auditScope} />} scopeChips={excludedOuChips(excludeOus, setExcludedOus)} />}
-      {st && !latest && tab !== "logons" && (
+      {st && tab === "parallel" && <AdAuditParallel ctx={ctx} {...auditScope} onOpen={setAcc} report={open}
+        scopeFields={latest && <ExcludeOuField {...auditScope} />} scopeChips={excludedOuChips(excludeOus, setExcludedOus)} />}
+      {st && !latest && tab !== "logons" && tab !== "parallel" && (
         <div className="card"><Empty icon="users" title="Проверок домена ещё не было" action={<button className="btn primary" disabled={busy} onClick={() => void start("manual")}>{busy ? "Идёт проверка…" : "Запустить первую проверку"}</button>}>
           Раздел использует подключение LDAPS из «Администрирование → Источники данных → Каталог LDAPS» (только чтение). Сроки паролей, категории учётных записей и расписание — в «Администрирование → Аудит домена».</Empty></div>)}
       {st && latest && <>
@@ -199,7 +202,7 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
         {tab === "runs" && <RunsView include={include} current={run || latest.id} onPick={(id) => setSp((p) => { if (id === latest.id) p.delete("run"); else p.set("run", id); p.set("tab", "overview"); return p; })} />}
       </>}
       {acc && <AccountPanel guid={acc} {...auditScope} onClose={() => setAcc(null)} onChanged={load} onCatalog={(g) => { setAcc(null); setAdSel({ t: "u", ref: g }); go("catalog"); }} />}
-      {report && <QuickReportPanel kind="quick_adaudit" title={report.title} lede={report.params.view === "logons" ? "События Windows, наблюдения KSC и отметки AD по текущим фильтрам." : "Отчёт по сохранённой проверке домена: учётные записи, даты, основания, категория, статус и решения администратора"} params={report.params}
+      {report && <QuickReportPanel kind="quick_adaudit" title={report.title} lede={report.params.view === "logons" ? "События Windows, наблюдения KSC и отметки AD по текущим фильтрам." : report.params.view === "parallel" ? "Одновременные сеансы и серии наблюдений по текущему отбору." : "Отчёт по сохранённой проверке домена: учётные записи, даты, основания, категория, статус и решения администратора"} params={report.params}
         options={{}} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(null)} />}
       {toast}
     </section>

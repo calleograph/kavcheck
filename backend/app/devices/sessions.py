@@ -6,6 +6,7 @@ KSC хранит для каждого устройства «текущий с�
 from __future__ import annotations
 
 import asyncio
+from ipaddress import IPv4Address
 
 from ..ksc import hosts as H
 from ..ksc import queries as q
@@ -47,26 +48,45 @@ CHUNK = 2000
 SCAN_MAX = 50_000          # строк KSC за один запрос страницы: служебные сеансы (SYSTEM, DWM-N…) отсеиваются здесь, и на крупной базе их тысячи впереди пользователей
 
 
+def ordered(rows: list[dict], sort: str, desc: bool) -> list[dict]:
+    def key(row):
+        value = row.get(sort)
+        if sort == "ip" and value:
+            return int(IPv4Address(value))
+        return value.casefold() if isinstance(value, str) else value
+
+    rows = sorted(rows, key=lambda r: (r["login"].casefold(), r["host"].casefold(), r.get("source", "").casefold(), r["host_id"], r["domain"].casefold()))
+    filled = [(key(row), row) for row in rows]
+    known = [(value, row) for value, row in filled if value not in (None, "")]
+    known.sort(key=lambda item: item[0], reverse=desc)
+    return [row for _, row in known] + [row for value, row in filled if value in (None, "")]
+
+
 async def fetch(client, *, user_q: str = "", host_q: str = "", online_only: bool = True, show_service: bool = False, masks: list[str] | None = None, top: int = 500,
                 groups: dict | None = None, group: str = "", ip: str = "", os: str = "", connected_from: str | None = None,
-                connected_to: str | None = None, online_state: str = "") -> tuple[list[dict], bool]:
-    """Строки одного источника и признак «есть ещё» (выдача упёрлась в предел). Читается постранично, пока не набрано `top` строк нужного вида или не кончились данные."""
+                connected_to: str | None = None, online_state: str = "", sort: str = "", desc: bool = False) -> tuple[list[dict], bool]:
+    """Строки одного источника и признак неполной выдачи. Пользовательская сортировка сравнивает отображаемые поля, в том числе полный путь группы, до отсечения списка."""
     params: dict = {}
     sql = q.SESSIONS_NOW.format(where=where(user_q, host_q, online_only=online_only, params=params, ip=ip,
                                              os=os, connected_from=connected_from, connected_to=connected_to, online_state=online_state))
     group_matches = matcher(group)
     out: list[dict] = []
     offset = 0
-    while True:
-        page = await client.run(sql, {**params, "offset": offset, "limit": CHUNK}, max_rows=CHUNK)
+    more = False
+    explicit = sort not in ("", "source")
+    while offset < SCAN_MAX:
+        limit = min(CHUNK, SCAN_MAX - offset)
+        page = await client.run(sql, {**params, "offset": offset, "limit": limit}, max_rows=limit)
         offset += len(page)
         out += [r for r in (row_out(x, groups, masks or []) for x in page) if (show_service or r["kind"] == "user") and (group_matches is None or group_matches(r["group"]))]
         if len(out) > top:
-            return out[:top], True
-        if len(page) < CHUNK:
-            return out, False
-        if offset >= SCAN_MAX:
-            return out, True
+            more = True
+            if not explicit:
+                return out[:top], more
+            out = ordered(out, sort, desc)[:top]
+        if len(page) < limit:
+            return (ordered(out, sort, desc) if explicit else out), more
+    return (ordered(out, sort, desc) if explicit else out), True
 
 
 async def fetch_many(sources: list, client_for, **kw) -> tuple[list[dict], list[dict]]:
@@ -84,5 +104,4 @@ async def fetch_many(sources: list, client_for, **kw) -> tuple[list[dict], list[
     for src, rows, st in await asyncio.gather(*(one(s) for s in sources)):
         out += [{**r, "source_id": str(src.id), "source": src.name} for r in rows]
         states.append(st)
-    out.sort(key=lambda r: ((r["login"] or "").lower(), (r["host"] or "").lower(), r["source"]))
-    return out, states
+    return ordered(out, kw.get("sort") or "login", bool(kw.get("desc"))), states

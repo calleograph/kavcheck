@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, exists, func, or_, select, tuple_, union_all
+from sqlalchemy import and_, exists, func, literal, or_, select, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..eol.os_labels import attach_os_labels, label_join, os_display
@@ -59,7 +59,6 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
         return {"total": 0, "items": [], **scope}
     sc = search_condition(q, list(ready))
     os_text = os_display(H)
-    order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(os_text), "last_connected": H.last_connected, "eol": func.coalesce(S.n, 0)}.get(sort, func.lower(H.name))
     use_eol = bool(eol) or sort == "eol" or critical_min is not None or critical_max is not None
     conditions = [e for e in (sc, any_of(os_q, H.os, os_text), any_of(group_q, H.data["group"].as_string())) if e is not None]
     if ranges := addresses(ip):
@@ -72,6 +71,10 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
     critical = func.coalesce(S.n_crit, 0)
     week_count = (select(func.count()).where(DeviceUser.source_id == H.source_id, DeviceUser.host_id == H.host_id,
                                              DeviceUser.kind == "user", seen_week(cut)).scalar_subquery())
+    first_user = (select(func.lower(DeviceUser.login)).where(DeviceUser.source_id == H.source_id, DeviceUser.host_id == H.host_id, *users_vis)
+                  .order_by(DeviceUser.session_now.desc(), DeviceUser.last_session_at.desc().nulls_last(), DeviceUser.login).limit(1).scalar_subquery())
+    order_of = {"ip": H.ip_num, "os": func.lower(os_text), "group": func.lower(H.data["group"].as_string()), "last_connected": H.last_connected,
+                "users": first_user, "week": week_count, "eol": func.coalesce(S.n, 0)}
     for col, low, high in ((week_count, week_min, week_max), (critical, critical_min, critical_max)):
         if low is not None:
             conditions.append(col >= low)
@@ -105,6 +108,7 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
     for sid, source in ready.items():
         j, w = conds(sid, source.gen)
         counts.append(select(func.count().label("n")).select_from(j).where(*w))
+        order = literal(src_names.get(sid, "").casefold()) if sort == "source" else order_of.get(sort, func.lower(H.name))
         sq = (select(*cols, order.label("k")).select_from(j).where(*w).order_by((order.desc() if desc else order.asc()).nulls_last(), H.host_id).limit(offset + limit).subquery())
         members.append(select(sq))
     c = (counts[0] if len(counts) == 1 else union_all(*counts)).subquery()

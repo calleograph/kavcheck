@@ -30,6 +30,8 @@ const ASSET_COLUMNS = [
   ["asset_name_q", "Наименование или имя компьютера", 200],
   ["serial_q", "Серийный номер", 120],
   ["loc_detail_q", "Уточнение местоположения", 200],
+  ["city_q", "Учётный город", 200],
+  ["resp_q", "Ответственный", 200],
   ["warranty_from", "Гарантия", "date", "warranty_to"],
 ] as const;
 
@@ -201,19 +203,20 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <table className="table virt inv-table">
             <thead><tr><CheckAll all={pageIds.length > 0 && pageIds.every(isSelected)} some={pageIds.some(isSelected)} onToggle={() => toggle(pageIds)} label="Отметить текущую страницу" disabled={!selectable || !pageIds.length} />
               <SortTh k="inv_no" label="Инв. номер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="name" label="Наименование" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Местоположение</th><th className="hide-sm">Пользователь · ответственный</th>
+              <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Местоположение</th><th>Ответственный</th><th className="hide-sm">Пользователь</th>
               <SortTh k="serial" label="Серийный номер" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="warranty" label="Гарантия" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
               {listProps.map((p) => <th key={p.code} className="hide-md">{p.name}</th>)}
               {ownerQueue && can("people") && <th>Назначение владельца</th>}</tr></thead>
             <tbody>
-              <VirtualRows list={list} colSpan={8 + listProps.length + Number(ownerQueue && can("people"))} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
+              <VirtualRows list={list} colSpan={9 + listProps.length + Number(ownerQueue && can("people"))} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
                 <tr className={isSelected(a.id) ? "sel" : ""}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${a.inv_no}`} checked={isSelected(a.id)} disabled={!selectable} onChange={() => toggle([a.id])} /></td>
                   <td className="nowrap"><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link>{a.acc_no && <span className="sub">бух. {a.acc_no}</span>}</td>
                   <td><Link to={`/inventory/assets/${a.id}`}>{shortLabel(a)}</Link><span className="sub">{[a.type, a.hostname].filter(Boolean).join(" · ")}</span><span className="row tight wrap"><KscBadge a={a} />{a.in_transit && <span className="badge accent">в пути</span>}</span></td>
                   <td><StBadge st={a.st_cls} label={a.status} /></td>
-                  <td className="hide-sm small"><LocCell path={a.location} detail={a.loc_detail} />{a.zone && <span className="sub">{a.zone}</span>}</td>
-                  <td className="hide-sm small">{a.user || <span className="muted">—</span>}{a.resp && <span className="sub">отв.: {a.resp}</span>}</td>
+                  <td className="hide-sm small"><LocCell path={a.location || a.account_city || ""} detail={a.loc_detail} />{a.zone && <span className="sub">{a.zone}</span>}</td>
+                  <td className="small">{a.resp ? <>{a.resp}{a.account_city && <span className="muted"> ({a.account_city})</span>}</> : <span className="muted">—</span>}</td>
+                  <td className="hide-sm small">{a.user || <span className="muted">—</span>}</td>
                   <td className="hide-md mono small">{a.serial || "—"}</td>
                   <td className={`hide-md nowrap small ${a.warranty_until && a.warranty_until < new Date().toISOString().slice(0, 10) ? "muted" : ""}`}>{a.warranty_until ? fmtDate(a.warranty_until) : "—"}</td>
                   {listProps.map((p) => <td key={p.code} className="hide-md small">{a.props_text[p.code] ?? ""}</td>)}
@@ -223,7 +226,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
                     {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
                   </div></td>}
                 </tr>)} />
-              {!list.items.length && !list.loading && <tr><td colSpan={8 + listProps.length + Number(ownerQueue && can("people"))}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
+              {!list.items.length && !list.loading && <tr><td colSpan={9 + listProps.length + Number(ownerQueue && can("people"))}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
                 action={chips.length ? <button className="btn" onClick={reset}>Сбросить фильтры</button> : can("create") ? <Link className="btn primary" to="/inventory/assets/new">Добавить оборудование</Link> : undefined}>
                 {chips.length ? "Измените условия отбора." : "Создайте карточки из KSC, загрузите таблицу Excel или добавьте вручную."}</Empty></td></tr>}
             </tbody>

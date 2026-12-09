@@ -170,7 +170,7 @@ export default function InvGeography() {
         <div className="row wrap small">
           <span>На карте <b>{num(current.with_coordinates)}</b> из {num(list.total)}</span>
           {current.with_account_city !== undefined && <span>Город по данным организации <b>{num(current.with_account_city)}</b></span>}
-          {!!current.with_account_coordinates && <span>Из них отмечено по городу <b>{num(current.with_account_coordinates)}</b></span>}
+          {!!current.with_account_coordinates && <span>Отмечено по городу организации <b>{num(current.with_account_coordinates)}</b></span>}
         </div>
         {diagnostics.some((item) => item.count) && <div className="row wrap">
           <span className="small muted">Сетевые наблюдения</span>
@@ -183,7 +183,7 @@ export default function InvGeography() {
           <p className="small"><Link to="/admin?tab=sources&kind=geoip">Проверить загрузку базы City</Link></p>}
       </div>}
       <InvGeoMap groups={groups} select={(g) => drill(pickGroup(g))} />
-      <p className="small muted">Квадратные метки обозначают город по данным организации. Окружность вокруг сетевой точки показывает радиус оценки. Подложка Natural Earth.</p>
+      <p className="small muted">При наличии координат карта отмечает технику в городе зоны ответственности. Сетевые наблюдения доступны отдельно. Окружность вокруг сетевой точки показывает радиус оценки. Подложка Natural Earth.</p>
       {credits.map((provider) => <p key={provider} className="small muted"><GeoIpAttribution provider={provider} /></p>)}
       {current?.geonames_attribution && <p className="small muted"><GeoIpAttribution provider={GEONAMES} /></p>}
       {!!groups.length && <div className="row wrap inv-geo-groups">

@@ -5,7 +5,7 @@ import { FilterBar, FilterRange } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { useKept } from "../../components/Infinite";
 import { QuickReportPanel } from "../../components/QuickReport";
-import { Empty, SkelRows } from "../../components/ui";
+import { Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt, num } from "../../util";
 
 const KIND: Record<string, string> = { service: "служебная", system: "системная" };
@@ -13,10 +13,14 @@ const KIND: Record<string, string> = { service: "служебная", system: "�
 const SESSION_COLUMNS = { ip: "", os: "", group: "", connected_from: "", connected_to: "" };
 const SESSION_LABELS = { ip: "IP-адрес", os: "ОС", group: "Группа", connected_from: "Подключение с", connected_to: "Подключение по" };
 const NETWORK_LABEL: Record<string, string> = { online: "В сети", offline: "Не в сети", unknown: "Нет данных", all: "Все" };
+const HEADERS = [["login", "Учётная запись", ""], ["host", "Компьютер", ""], ["ip", "IP-адрес", "hide-sm"], ["os", "ОС", "hide-md"],
+  ["group", "Группа", "hide-md"], ["online", "В сети", ""], ["last_connected", "Подключение к KSC", "hide-sm"], ["source", "Источник", "hide-sm"]];
 
 /** «Сейчас в системе»: кто вошёл прямо сейчас — живой запрос к одному или нескольким KSC (текущий список вошедших, а не «входившие когда-либо»), с выгрузкой. */
 export default function SessionsNow({ ctx }: { ctx: Ctx }) {
   const [q, setQ] = useKept("sn.q", ""); const [host, setHost] = useKept("sn.host", "");
+  const [{ sort, desc }, setSort] = useKept("sn.sort", { sort: "", desc: false });
+  const onSort = (k: string) => setSort({ sort: k, desc: (sort || "login") === k && !desc });
   const [online, setOnline] = useKept("sn.onlineState", "online");
   const [columns, setColumns] = useKept("sn.columns", SESSION_COLUMNS);
   const setColumn = (key: keyof typeof SESSION_COLUMNS, value: string) => setColumns({ ...columns, [key]: value });
@@ -39,12 +43,12 @@ export default function SessionsNow({ ctx }: { ctx: Ctx }) {
     const seq = ++sequence.current;
     setBusy(true); setErr("");
     try {
-      const data = await api.devices.sessions({ ...applied, online: online === "online", online_state: onlineState, show_service: service || undefined, source_ids: pickedIds || undefined }, scope);
+      const data = await api.devices.sessions({ ...applied, online: online === "online", online_state: onlineState, show_service: service || undefined, source_ids: pickedIds || undefined, sort, desc }, scope);
       if (sequence.current === seq) setAnswer({ key, data });
     } catch (e) {
-      if (sequence.current === seq) setErr((e as ApiError).message);
+      if (sequence.current === seq) { setErr((e as ApiError).message); setAnswer(null); }
     } finally { if (sequence.current === seq) setBusy(false); }
-  }, [applied, online, onlineState, service, scope, pickedIds, key]);
+  }, [applied, online, onlineState, service, scope, pickedIds, key, sort, desc]);
   useEffect(() => { void load(); return () => { sequence.current += 1; }; }, [load]);
   const choices = d?.choices ?? [];
   const chips = [...columnChips, ...(q ? [{ id: "q", label: `Пользователь: ${q}`, onRemove: () => setQ("") }] : []), ...(host ? [{ id: "h", label: `Компьютер: ${host}`, onRemove: () => setHost("") }] : []),
@@ -69,15 +73,15 @@ export default function SessionsNow({ ctx }: { ctx: Ctx }) {
       </>}
       moreActive={columnChips.length + (host ? 1 : 0) + (online === "online" ? 0 : 1) + (service ? 1 : 0) + (picked.length ? 1 : 0)} chips={chips}
       onReset={() => { setQ(""); setHost(""); setOnline("online"); setService(false); setPicked([]); setColumns(SESSION_COLUMNS); }} count={{ n: d ? d.total : null, noun: ["сеанс", "сеанса", "сеансов"] }}
-      onRefresh={() => void load()} refreshing={busy} report={{ onClick: () => setReport(true), disabled: !d || !d.total }} />
+      onRefresh={() => void load()} refreshing={busy} report={{ onClick: () => setReport(true), disabled: busy || !d?.total }} />
     {d && <p className="muted small fbar-note">{d.note} Получено {fmt(d.fetched_at)}.</p>}
     {d?.sources.filter((s) => s.error).map((s) => <div key={s.source_id} className="alert warn"><Icon name="alert" /><div className="alert-body">{s.source}: {s.error}</div></div>)}
-    {d?.more && <div className="alert info"><Icon name="info" /><div className="alert-body">Показаны первые записи: уточните пользователя или компьютер, полный список — в отчёте.</div></div>}
+    {d?.more && <div className="alert info"><Icon name="info" /><div className="alert-body">Выдача ограничена. Уточните пользователя или компьютер либо сформируйте отчёт.</div></div>}
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
-    <div className="table-scroll">
-      {!d && busy ? <SkelRows cols={6} /> : (
+    <div className={`table-scroll ${d && busy ? "is-busy" : ""}`} aria-busy={busy}>
+      {!d && busy ? <SkelRows cols={ctx.all ? 8 : 7} /> : (
         <table className="table">
-          <thead><tr><th>Учётная запись</th><th>Компьютер</th><th className="hide-sm">IP-адрес</th><th className="hide-md">ОС</th><th className="hide-md">Группа</th><th>В сети</th><th className="hide-sm">Подключение к KSC</th>{ctx.all && <th className="hide-sm">Источник</th>}</tr></thead>
+          <thead><tr>{HEADERS.slice(0, ctx.all ? 8 : 7).map(([k, label, className]) => <SortTh key={k} k={k} label={label} sort={sort || "login"} desc={desc} onSort={onSort} className={className} />)}</tr></thead>
           <tbody>
             {(d?.items ?? []).map((r) => <tr key={`${r.source_id}:${r.host_id}:${r.login}`}>
               <td><span className="mono small">{r.domain && r.domain !== "локальная" ? `${r.domain}\\` : ""}{r.login}</span>{KIND[r.kind] && <span className="badge"> {KIND[r.kind]}</span>}{r.local && <span className="badge">локальная</span>}
@@ -92,7 +96,7 @@ export default function SessionsNow({ ctx }: { ctx: Ctx }) {
     </div>
     {d && <p className="muted small">Всего: {num(d.total)} {d.total === 1 ? "сеанс" : "сеансов"} · пользователей {num(new Set(d.items.map((r) => r.login.toLowerCase())).size)} · компьютеров {num(new Set(d.items.map((r) => `${r.source_id}:${r.host_id}`)).size)}</p>}
     {report && <QuickReportPanel kind="quick_sessions" title="Отчёт: кто сейчас в системе" lede="Пользователи в текущем списке вошедших KSC по условиям вкладки" options={{ scope: false }}
-      params={{ ...Object.fromEntries(Object.entries(applied).filter(([key, value]) => key !== "group" && value)), ksc_group: applied.group || undefined, online_only: online === "online", online_state: onlineState, show_service: service || undefined }}
+      params={{ ...Object.fromEntries(Object.entries(applied).filter(([key, value]) => key !== "group" && value)), ksc_group: applied.group || undefined, online_only: online === "online", online_state: onlineState, show_service: service || undefined, table_sort: sort, table_desc: desc }}
       sourceIds={pickedIds ? pickedIds.split(",") : ctx.all ? ctx.sources.map((s) => s.id) : scope ? [scope] : []} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
   </>);
 }

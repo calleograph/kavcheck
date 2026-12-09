@@ -23,7 +23,8 @@ async def build_sessions(_client, p: dict, ctx: Ctx) -> dict:
     rows, states = await SN.fetch_many(srcs, ctx.client_for, user_q=p.get("q") or "", host_q=p.get("host") or "", online_only=bool(p.get("online_only", True)),
                                        show_service=bool(p.get("show_service")), masks=masks, top=min(int(ctx.max_rows), 20000),
                                        ip=p.get("ip") or "", os=p.get("os") or "", group=p.get("ksc_group") or "", online_state=p.get("online_state") or "",
-                                       connected_from=p.get("connected_from"), connected_to=p.get("connected_to"))
+                                       connected_from=p.get("connected_from"), connected_to=p.get("connected_to"),
+                                       sort=p.get("table_sort") or "", desc=bool(p.get("table_desc")))
     for r in rows:
         r["online_ru"] = "в сети" if r["online"] else ("не в сети" if r["online"] is False else "нет данных")
         r["account"] = f"{r['domain']}\\{r['login']}" if r["domain"] and r["domain"] != "локальная" else r["login"]

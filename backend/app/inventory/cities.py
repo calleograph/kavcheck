@@ -49,8 +49,11 @@ def gazetteer():
 
 
 def lookup(name: str, country: str = "", region: str = "") -> dict:
+    key = city_key(name)
+    if key in ("мо", "московская область") or (len(key) <= 2 and not country):
+        return {}
     index, countries, regions, country_keys = gazetteer()
-    points = index.get(city_key(name), ())
+    points = index.get(key, ())
     iso = country.upper() if country.upper() in countries else country_keys.get(city_key(country))
     if country:
         points = [p for p in points if p[2] == iso]
@@ -72,6 +75,9 @@ def named(name, origin, basis="", *, country="", region="", coord=None, source_i
         _, known_countries, _, country_keys = gazetteer()
         if label.strip() and (suffix.strip().upper() in known_countries or city_key(suffix) in country_keys):
             name, country = label.strip(), suffix.strip()
+    if city_key(name) == "мо" or (city_key(name) == "mo" and country.upper() in ("RU", "RUSSIA", "РОССИЯ")):
+        name, country = "Московская область", "Россия"
+        region = ""
     data = {"city": name[:200], "lat": None, "lon": None, "region": region[:200], "country": country[:200],
             "origin": origin, "basis": basis[:300], "geonames": False, "source_id": source_id}
     if coord is None:
@@ -119,24 +125,19 @@ async def prepare(db, assets, now):
     locations = {row.id: row for row in await db.scalars(select(InvLocation))}
     countries = {row.name for row in locations.values() if row.active and row.kind == "country"}
     default_country = next(iter(countries)) if len(countries) == 1 else ""
-    for a in assets:
-        if result := from_location(a.location_id, locations, "location"):
-            prepared[a.id] = result
-
-    remaining = {i: a for i, a in by_id.items() if i not in prepared}
-    hosts = {(a.ksc_source_id, a.ksc_host_id): a.id for a in remaining.values()
+    hosts = {(a.ksc_source_id, a.ksc_host_id): a.id for a in assets
              if a.ksc_link == "confirmed" and a.ksc_source_id and a.ksc_host_id is not None and not a.zone_id}
     pins = {}
     if hosts:
         rows = await db.execute(select(ZonePin.source_id, ZonePin.host_id, ZonePin.zone_id)
                                 .where(tuple_(ZonePin.source_id, ZonePin.host_id).in_(hosts)))
         pins = {hosts[s, h]: z for s, h, z in rows}
-    proposals = await G.placement_proposals(db, remaining, now, ("zone_id", "location_id"), include_saved_zones=True)
+    proposals = await G.placement_proposals(db, by_id, now, ("zone_id", "location_id"), include_saved_zones=True)
     zone_ids = {i: a.zone_id or pins.get(i) or (UUID(value[0]) if (value := proposals.get(i, {}).get("zone_id")) else None)
-                for i, a in remaining.items()}
+                for i, a in by_id.items()}
     zones = {z.id: z for z in await db.scalars(select(Zone).where(
         Zone.id.in_(set(zone_ids.values()) - {None}), Zone.enabled.is_(True)))}
-    for i, a in remaining.items():
+    for i, a in by_id.items():
         z = zones.get(zone_ids[i])
         if z is None:
             continue
@@ -147,8 +148,11 @@ async def prepare(db, assets, now):
         if result := (from_location(z.city_location_id, locations, "zone", z.name, scope)
                       or explicit or inferred_name(z.name, "zone", z.name, scope, country=default_country)):
             prepared[i] = result
+    for i, a in by_id.items():
+        if i not in prepared and (result := from_location(a.location_id, locations, "location")):
+            prepared[i] = result
 
-    remaining = {i: a for i, a in remaining.items() if i not in prepared}
+    remaining = {i: a for i, a in by_id.items() if i not in prepared}
     people_ids = {person for a in remaining.values() for person in (a.user_id, a.owner_id) if person}
     people = list(await db.scalars(select(InvPerson).where(InvPerson.id.in_(people_ids), InvPerson.active.is_(True)))) if people_ids else []
     ad = await cities_for_owners(db, people) if people else {}

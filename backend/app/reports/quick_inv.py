@@ -69,7 +69,8 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
 def _cond(p: dict) -> list[dict]:
     out = []
     labels = {"q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
-              "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
+              "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "city_q": "Учётный город",
+              "resp_q": "Ответственный", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
               "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
     for k, lb in labels.items():
         if p.get(k):
@@ -193,6 +194,16 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             else:
                 cols = [*BASE_COLS, col("owner", "Владелец"), col("mol", "МОЛ"), col("dept", "Подразделение"), col("acc_no", "Бух. номер"), col("purchase_date", "Приобретено", "date"),
                         col("warranty_until", "Гарантия до", "date"), col("cost", "Стоимость, ₽", MONEY), *pcols, col("note", "Примечание")]
+            if p.get("_asset_cities") and view in ("registry", "computers"):
+                cols.insert(next(i + 1 for i, c in enumerate(cols) if c["key"] == "resp"), col("account_city", "Учётный город"))
+                sources = None if ksc_source_ids is None else [UUID(s) for s in ksc_source_ids]
+                for start in range(0, len(rows), 500):
+                    batch = rows[start:start + 500]
+                    stmt = (select(InvAsset.id, InvAssetCity.city).join(InvAssetCity, cities.selection(sources))
+                            .where(InvAsset.id.in_([a.id for a in batch])))
+                    values = dict((await db.execute(stmt)).all())
+                    for asset, row in zip(batch, data[start:start + 500]):
+                        row["account_city"] = values.get(asset.id, "")
             if p.get("owner_missing") and p.get("_owner_candidates") and view in ("registry", "computers"):
                 cols += [col("candidate", "Кандидат в владельцы"), col("owner_basis", "Основание"),
                          col("owner_days", "Дней наблюдений", "num"), col("owner_span", "Период наблюдений, дн.", "num")]

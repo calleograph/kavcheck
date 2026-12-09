@@ -28,6 +28,7 @@ const PATHS: Record<string, ReactNode> = {
   download: <><path d="M12 4.5v11M7.5 11 12 15.5 16.5 11M5 19.5h14" /></>,
   refresh: <><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3l2.2 2.3" /><path d="M19.5 4.5V9H15" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,
+  minus: <><path d="M5 12h14" /></>,
   close: <><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></>,
   check: <><path d="m5 12.5 4.5 4.5L19 7.5" /></>,
   alert: <><path d="M12 4.2 21 19.5H3Z" /><path d="M12 10v4M12 17v.2" /></>,

@@ -10,12 +10,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InvAsset, InvCount, InvDoc, InvDocItem, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
+from ..models import InvAsset, InvAssetCity, InvCount, InvDoc, InvDocItem, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
 from ..search import any_of, column_like
 from ..sql_filters import range_where, utc_date_range
 from ..services.settings import InventorySettings
 from . import core as C
 from . import model as M
+from . import cities
 
 REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff", "count_registry", "people", "infra_objects"}
 
@@ -27,6 +28,8 @@ class Filters(BaseModel):
     asset_name_q: str = Field(default="", max_length=200)
     serial_q: str = Field(default="", max_length=120)
     loc_detail_q: str = Field(default="", max_length=200)
+    city_q: str = Field(default="", max_length=200)
+    resp_q: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)                # через запятую
     type_id: int | None = None
     model_id: int | None = None
@@ -75,6 +78,11 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(serial)
     if (detail := column_like(InvAsset.loc_detail, f.loc_detail_q)) is not None:
         w.append(detail)
+    if (city := column_like(InvAssetCity.city, f.city_q)) is not None:
+        source_ids = None if acc.ksc_source_ids is None else [uuid.UUID(s) for s in acc.ksc_source_ids]
+        w.append(select(InvAssetCity.asset_id).where(cities.selection(source_ids), city).correlate(InvAsset).exists())
+    if (responsible := column_like(InvPerson.name, f.resp_q)) is not None:
+        w.append(InvAsset.resp_id.in_(select(InvPerson.id).where(responsible)))
     if f.cls:
         w.append(InvAsset.cls.in_([x for x in f.cls.split(",") if x in M.CLS_RU]))
     for col, v in ((InvAsset.type_id, f.type_id), (InvAsset.model_id, f.model_id), (InvAsset.manufacturer_id, f.manufacturer_id), (InvAsset.status_id, f.status_id),

@@ -121,8 +121,8 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={7} /> : (
           <table className="table">
             <thead><tr><SortTh k="name" label="Устройство" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP-адрес" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
-              <th className="hide-md">Группа и зона</th><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th className="users-col">Пользователи</th><th className="num hide-sm" title="Пользователи, замеченные в сеансе за 7 суток или появившиеся в списках после начала наблюдений">За 7 сут</th>
-              <SortTh k="eol" label="EOL (крит.)" sort={sort} desc={desc} onSort={onSort} className="num" />{multi && <th className="hide-sm">Источник</th>}</tr></thead>
+              <SortTh k="group" label="Группа и зона" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="users" label="Пользователи" sort={sort} desc={desc} onSort={onSort} className="users-col" /><SortTh k="week" label="За 7 сут" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" />
+              <SortTh k="eol" label="EOL (крит.)" sort={sort} desc={desc} onSort={onSort} className="num" />{multi && <SortTh k="source" label="Источник" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />}</tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={multi ? 9 : 8} row={(d) => (
                 <tr key={`${d.source_id}:${d.host_id}`} className="clickable" onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) setSp((p) => { p.set("card", `${d.source_id}:${d.host_id}`); return p; }); }}>
@@ -148,7 +148,7 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
       {extra?.limits && <details className="disclosure"><summary>Что известно о пользователях и чего нет в KSC</summary><p className="small">{extra.limits}</p>
         {status && <ul className="small">{status.items.map((s) => <li key={s.source_id}>{s.source}: {s.polled_at ? `последний опрос ${fmt(s.polled_at)}` : "опроса ещё не было"}{s.first_poll_at ? `, наблюдения ведутся с ${fmtDate(s.first_poll_at)}` : ""}.</li>)}</ul>}</details>}
       {report && <QuickReportPanel kind="quick_devices" title="Отчёт: устройства и пользователи" lede="Все устройства, подходящие под фильтры страницы, с пользователями, зонами и признаком EOL" options={{ scope: false }}
-        params={{ ...Object.fromEntries(Object.entries(columns).filter(([key, value]) => key !== "group" && value)), ksc_group: columns.group || undefined, q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined }}
+        params={{ ...Object.fromEntries(Object.entries(columns).filter(([key, value]) => key !== "group" && value)), ksc_group: columns.group || undefined, q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined, table_sort: sort, table_desc: desc }}
         sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canPoll} onClose={() => setReport(false)} />}
       {card && <CardModal id={card} service={service} onClose={() => setSp((p) => { p.delete("card"); return p; }, { replace: true })} ctx={ctx} />}
       {toast}

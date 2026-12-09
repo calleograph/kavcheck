@@ -33,9 +33,10 @@ from ..bi.match import LEVEL_RU
 from ..bi.service import conn_of, enqueue, next_run, src_dir
 from ..models import BiDevice, BiImport, BiMatch, BiSource, KscSource, utcnow
 from ..services.audit import write_audit
+from ..services.sources import deduplicate_sources
 
 log = logging.getLogger("app.bi")
-from .schemas import CalendarDate
+from .schemas import CalendarDate, KscUserSort
 
 router = APIRouter(prefix="/bi", tags=["bi"])
 SAMPLE_ROWS = 5
@@ -617,13 +618,16 @@ async def ksc_users(q: str = Query("", max_length=200), all_os: bool = False, so
                     host_q: str = Query("", max_length=200), person_q: str = Query("", max_length=200),
                     hosts_min: int | None = Query(None, ge=0, le=2**31 - 1), hosts_max: int | None = Query(None, ge=0, le=2**31 - 1),
                     session_from: Annotated[CalendarDate | None, Query()] = None, session_to: Annotated[CalendarDate | None, Query()] = None, in_session: bool | None = None,
+                    sort: KscUserSort = "login", desc: bool = False,
                     su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Пользователи KSC по накопленным наблюдениям (только источники, доступные пользователю)."""
-    sids = [s.id for s in srcs if source_id is None or s.id == source_id]
+    sids = [s.id for s in deduplicate_sources(srcs)[0]] if source_id is None else [s.id for s in srcs if s.id == source_id]
     if person_q and not pd(su):
         raise HTTPException(status_code=403, detail="Отбор по сотрудникам BI недоступен для этой роли")
+    if sort == "bi" and not pd(su):
+        raise HTTPException(status_code=403, detail="Сортировка по сотрудникам BI недоступна для этой роли")
     out = await R.ksc_users(db, sids, q=q, all_os=all_os, offset=offset, limit=limit, host_q=host_q, person_q=person_q,
-                             hosts_min=hosts_min, hosts_max=hosts_max, session_from=session_from, session_to=session_to, in_session=in_session)
+                             hosts_min=hosts_min, hosts_max=hosts_max, session_from=session_from, session_to=session_to, in_session=in_session, sort=sort, desc=desc)
     if not pd(su):
         for it in out["items"]:
             it["bi_person"] = None

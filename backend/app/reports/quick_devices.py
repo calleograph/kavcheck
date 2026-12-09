@@ -37,12 +37,15 @@ async def _users(sids: list, names: dict, p: dict, ctx: Ctx) -> dict:
 
     if p.get("person_q") and not p.get("pd", True):
         raise KscError("params", "Отбор по сотрудникам BI недоступен для этой роли")
+    if p.get("table_sort") == "bi" and not p.get("pd", True):
+        raise KscError("params", "Сортировка по сотрудникам BI недоступна для этой роли")
     rows: list[dict] = []
     async with ctx.sm() as db:
         while True:
             page = await ksc_users(db, sids, q=p.get("q") or "", all_os=bool(p.get("all_os")), offset=len(rows), limit=PAGE, names_max=None,
                                    host_q=p.get("host_q") or "", person_q=p.get("person_q") or "", hosts_min=p.get("hosts_min"), hosts_max=p.get("hosts_max"),
-                                   session_from=p.get("session_from"), session_to=p.get("session_to"), in_session=p.get("in_session"))
+                                   session_from=p.get("session_from"), session_to=p.get("session_to"), in_session=p.get("in_session"),
+                                   sort=p.get("table_sort") or "login", desc=bool(p.get("table_desc")))
             rows += [{"login": u["login"], "domain": u["domain"] or "", "hosts": u["hosts"], "host_names": "; ".join(u["host_names"]), "last_session_at": u["last_session_at"], "now": "да" if u["now"] else "",
                       "bi": (f"{u['bi_person']['name']} ({u['bi_person']['department']})" if u["bi_person"]["department"] else u["bi_person"]["name"]) if u["bi_person"] and p.get("pd", True) else ""}
                      for u in page["items"]]
@@ -91,7 +94,8 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             page = await D.list_devices(db, sids, names, q=p.get("q") or "", zone=p.get("zone") or "", os_q=p.get("os") or "", user_q=p.get("user") or "", eol=p.get("eol") or "",
                                         all_hosts=bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None, now=ctx.now,
                                         group_q=p.get("ksc_group") or "", ip=p.get("ip") or "", connected_from=p.get("connected_from"), connected_to=p.get("connected_to"),
-                                        week_min=p.get("week_min"), week_max=p.get("week_max"), critical_min=p.get("critical_min"), critical_max=p.get("critical_max"))
+                                        week_min=p.get("week_min"), week_max=p.get("week_max"), critical_min=p.get("critical_min"), critical_max=p.get("critical_max"),
+                                        sort=p.get("table_sort") or "name", desc=bool(p.get("table_desc")))
             if scope is None:
                 scope = page
             elif scope["snapshot"] != page["snapshot"]:

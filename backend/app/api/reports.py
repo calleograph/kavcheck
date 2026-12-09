@@ -53,7 +53,7 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
     if su.is_zone:                                         # ответственный за зону — только свои отчёты по своим зонам
         return j.created_by_id == su.user_id and j.kind == "quick_zone" and set((j.params or {}).get("zone_ids") or []) <= su.zone_ids
     if j.kind == "quick_adaudit":                         # аудит домена: специалист по ИБ и администратор
-        return su.is_security and ((j.params or {}).get("view") != "logons"
+        return su.is_security and ((j.params or {}).get("view") not in ("logons", "parallel")
                                    or all(su.can_use_source(uuid.UUID(i)) for i in job_sources(j)))
     if j.kind == "quick_employee_protection":
         return employee and (su.is_admin or j.created_by_id == su.user_id)
@@ -73,7 +73,7 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
                 # До исправления файл мог включать документы и инвентаризации из другой области.
                 if p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE and not p.get("_document_scope_checked"):
                     return False
-        if (p.get("owner_missing") or p.get("ksc_source_id")) and not (su.is_admin or su.all_sources):
+        if (p.get("owner_missing") or p.get("ksc_source_id") or p.get("city_q") or p.get("_asset_cities")) and not (su.is_admin or su.all_sources):
             ids = p.get("owner_source_ids")
             if ids is None or not set(ids) <= su.source_ids:
                 return False
@@ -252,11 +252,11 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         params["snapshot"] = {str(s.id): revisions[s.id].revision if s.id in revisions else 0 for s in sources}
-    elif body.kind == "quick_adaudit" and params.get("view") == "logons":
+    elif body.kind == "quick_adaudit" and params.get("view") in ("logons", "parallel"):
         from ..adaudit.logons import AD_KINDS
         from .adaudit import logon_sources
 
-        sources = [] if params.get("history_kind") in AD_KINDS else await logon_sources(request, su, db, body.source_ids)
+        sources = [] if params.get("view") == "logons" and params.get("history_kind") in AD_KINDS else await logon_sources(request, su, db, body.source_ids)
     elif body.kind in quick.NO_KSC:
         sources = []
     elif body.kind == "software_hosts":

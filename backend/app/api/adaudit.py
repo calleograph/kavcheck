@@ -19,9 +19,10 @@ from ..adaudit import events as EV
 from ..adaudit import group_scope as G
 from ..adaudit import krbtgt as KR
 from ..adaudit import logons as LO
+from ..adaudit import parallel as PL
 from ..adaudit import query as Q
 from ..adaudit import service as AS
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath, ParallelColumns
 from ..auth.deps import SessionUser, get_db, require_admin, require_security, source_scope
 from ..models import AdAuditAccount as A
 from ..models import AdAuditDecision as D
@@ -408,6 +409,17 @@ async def logons(request: Request, run: str | None = None, offset: int = Query(0
                         include_inactive=include_inactive, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
     items, total = await LO.page(db, stmt, offset=offset, limit=limit)
     return {"items": items, "total": total, "offset": offset, "limit": limit, "coverage": await LO.coverage(db, sources)}
+
+
+@router.get("/parallel-sessions")
+async def parallel_sessions(request: Request, run: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                            include_inactive: bool = False, exclude_group: GroupFilters = None, exclude_ou: OUFilters = None,
+                            cols: ParallelColumns = Depends(), su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+    snapshot = await _run(db, run)
+    sources = await logon_sources(request, su, db)
+    rows, coverage = await PL.select_rows(db, snapshot, [s.id for s in sources], cols, include_inactive=include_inactive,
+                                          exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
+    return {"items": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit, "coverage": coverage}
 
 
 @router.get("/imports")

@@ -7,18 +7,23 @@ import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept } from "../../components/Infinite";
 import { personLink } from "../../components/OwnerBlock";
 import { QuickReportPanel } from "../../components/QuickReport";
-import { Empty, SkelRows } from "../../components/ui";
+import { Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt, num } from "../../util";
 
 const USER_COLUMNS = { host_q: "", person_q: "", hosts_min: "", hosts_max: "", session_from: "", session_to: "", in_session: "" };
 const USER_LABELS = { host_q: "Компьютер", person_q: "Сотрудник BI", hosts_min: "Компьютеров от", hosts_max: "Компьютеров до",
   session_from: "Последний сеанс с", session_to: "Последний сеанс по", in_session: "В сеансе сейчас" };
+const HEADERS = [["login", "Учётная запись", ""], ["hosts", "Компьютеров", "num"], ["host_names", "Компьютеры", ""],
+  ["last_session_at", "Последний сеанс (наблюдение)", "hide-sm"], ["bi", "Сотрудник по BI", "hide-md"]];
 
 /** «Пользователи KSC»: учётные записи из списков вошедших (наблюдения KAV Checker). По умолчанию — только Windows: для Linux KSC обычно не передаёт пользователей, фиктивных записей нет. */
 export default function KscUsers({ ctx }: { ctx: Ctx }) {
   const [q, setQ] = useKept("ku.q", ""); const [all, setAll] = useKept("ku.all", false);
+  const [sortState, setSort] = useKept("ku.sort", { sort: "login", desc: false });
   const [columns, setColumns] = useKept("ku.columns", USER_COLUMNS);
   const canReport = ctx.me.user.role !== "viewer";
+  const { sort, desc } = !canReport && sortState.sort === "bi" ? { sort: "login", desc: false } : sortState;
+  const onSort = (k: string) => setSort({ sort: k, desc: sort === k && !desc });
   const setColumn = (key: keyof typeof USER_COLUMNS, value: string) => setColumns((current) => ({ ...current, [key]: value }));
   const chips = (Object.keys(USER_COLUMNS) as (keyof typeof USER_COLUMNS)[]).filter((key) => columns[key] && (key !== "person_q" || canReport)).map((key) => ({
     id: key, label: `${USER_LABELS[key]}: ${key === "in_session" ? columns[key] === "true" ? "да" : "нет" : columns[key]}`, onRemove: () => setColumn(key, ""),
@@ -26,7 +31,7 @@ export default function KscUsers({ ctx }: { ctx: Ctx }) {
   const [applied, setApplied] = useState({ q, ...columns });
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, ...columns }), 350); return () => window.clearTimeout(t); }, [q, columns]);
   const params = { ...applied, person_q: canReport ? applied.person_q : "", all_os: all || undefined };
-  const list = useInfinite<KscUserRow>(`ku:${ctx.current?.id}:${ctx.all}`, [params], (offset, limit) => api.bi.kscUsers({ ...params, offset, limit }), 50);
+  const list = useInfinite<KscUserRow>(`ku:${ctx.current?.id}:${ctx.all}`, [params, sort, desc], (offset, limit) => api.bi.kscUsers({ ...params, sort, desc, offset, limit }), 50);
   const note = (list.extra as { note?: string } | null)?.note;
   const [report, setReport] = useState(false);
   return (<>
@@ -47,13 +52,13 @@ export default function KscUsers({ ctx }: { ctx: Ctx }) {
       onReset={() => { setQ(""); setAll(false); setColumns(USER_COLUMNS); }} count={{ n: list.initial ? null : list.total, noun: ["учётная запись", "учётные записи", "учётных записей"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
       report={canReport ? { onClick: () => setReport(true), disabled: list.initial || !list.total } : null} />
     {report && <QuickReportPanel kind="quick_devices" title="Отчёт: пользователи KSC" lede="Все учётные записи по условиям страницы, с полными списками компьютеров" options={{ scope: false }}
-      params={{ view: "users", ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)) }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : []} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+      params={{ view: "users", ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)), table_sort: sort, table_desc: desc }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : []} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     {note && <p className="muted small fbar-note">{note}</p>}
     {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
     <div className="table-scroll">
       {list.initial ? <SkelRows cols={canReport ? 5 : 4} /> : (
         <table className="table">
-          <thead><tr><th>Учётная запись</th><th className="num">Компьютеров</th><th>Компьютеры</th><th className="hide-sm">Последний сеанс (наблюдение)</th>{canReport && <th className="hide-md">Сотрудник по BI</th>}</tr></thead>
+          <thead><tr>{HEADERS.slice(0, canReport ? 5 : 4).map(([k, label, className]) => <SortTh key={k} k={k} label={label} sort={sort} desc={desc} onSort={onSort} className={className} />)}</tr></thead>
           <tbody>
             <VirtualRows list={list} colSpan={canReport ? 5 : 4} row={(u) => <tr key={u.login} >
               <td className="mono small">{u.domain ? `${u.domain}\\` : ""}{u.login}{u.now && <span className="badge ok">вошёл сейчас</span>}</td>

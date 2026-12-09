@@ -58,6 +58,24 @@ async def test_service_sessions_ahead_of_users_do_not_hide_them(monkeypatch):
     assert len(rows) == 3 and not more
 
 
+async def test_sessions_sort_considers_rows_beyond_first_page(monkeypatch):
+    from app.devices import sessions as SN
+
+    rows = [{"login": f"user{i}", "domain": "example.local", "host": f"pc-{i}", "host_id": i, "ip": ip, "kind": "user"}
+            for i, ip in enumerate(("192.0.2.9", "192.0.2.100", "192.0.2.11", "", "192.0.2.3"))]
+
+    class Client:
+        async def run(self, _sql, params, max_rows):
+            return rows[params["offset"]:params["offset"] + max_rows]
+
+    monkeypatch.setattr(SN, "CHUNK", 2)
+    monkeypatch.setattr(SN, "row_out", lambda row, _groups, _masks: row)
+    first, more = await SN.fetch(Client(), top=2, sort="ip")
+    assert [row["ip"] for row in first] == ["192.0.2.3", "192.0.2.9"] and more
+    full, more = await SN.fetch(Client(), top=10, sort="ip", desc=True)
+    assert [row["ip"] for row in full] == ["192.0.2.100", "192.0.2.11", "192.0.2.9", "192.0.2.3", ""] and not more
+
+
 def test_address_typed_as_user_still_filters():
     from app.devices import sessions as SN
 

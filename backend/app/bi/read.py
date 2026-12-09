@@ -462,7 +462,7 @@ async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_i
 
 async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all_os: bool = False, offset: int = 0, limit: int = 50, names_max: int | None = 3,
                     host_q: str = "", person_q: str = "", hosts_min: int | None = None, hosts_max: int | None = None,
-                    session_from: str | None = None, session_to: str | None = None, in_session: bool | None = None) -> dict:
+                    session_from: str | None = None, session_to: str | None = None, in_session: bool | None = None, sort: str = "login", desc: bool = False) -> dict:
     """Пользователи KSC: учётные записи из списков вошедших (накопленные наблюдения), с числом компьютеров. По умолчанию — только Windows-компьютеры:
     для Linux KSC обычно не передаёт пользователей, фиктивные записи не создаются."""
     U, H = DeviceUser, ZcHost
@@ -475,6 +475,8 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
     key = func.lower(U.login)
     g = select(key.label("login"), func.max(U.domain).label("domain"), func.count().label("hosts"),            # запись dev_users уникальна по (источник, компьютер, логин): число строк = число компьютеров
                func.max(U.last_session_at).label("last_session_at"), func.max(case((U.session_now.is_(True), 1), else_=0)).label("now")).select_from(j).where(*w).group_by(key)
+    if sort == "host_names":
+        g = g.add_columns(func.min(func.lower(H.name)).label("host_names"))
     if (host_match := column_like(H.name, host_q)) is not None:
         g = g.having(func.max(case((host_match, 1), else_=0)) == 1)
     first, stop = connected_bounds(session_from, session_to)
@@ -488,18 +490,24 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
         g = g.having(func.max(case((U.session_now.is_(True), 1), else_=0)) == int(in_session))
     grouped = g.subquery()
     statement = select(grouped)
-    if (person_match := any_of(person_q, BiPerson.full_name, BiPerson.department)) is not None:
+    person_match = any_of(person_q, BiPerson.full_name, BiPerson.department)
+    order = grouped.c.get(sort, grouped.c.login)
+    if person_match is not None or sort == "bi":
         # Используем ту же запись, которую показываем в строке, включая случай одинакового локального имени в BI.
         escaped = func.replace(func.replace(func.replace(grouped.c.login, "\\", "\\\\"), "%", "\\%"), "_", "\\_")
         person_id = (select(BiPerson.id).where(func.lower(BiPerson.email).like(escaped + "@%", escape="\\"))
                      .order_by(BiPerson.id).limit(1).correlate(grouped).scalar_subquery())
-        statement = statement.where(exists(select(1).where(BiPerson.id == person_id, person_match)))
+        if person_match is not None:
+            statement = statement.where(exists(select(1).where(BiPerson.id == person_id, person_match)))
+        if sort == "bi":
+            order = select(func.lower(BiPerson.full_name)).where(BiPerson.id == person_id).scalar_subquery()
     total = int((await db.execute(select(func.count()).select_from(statement.subquery()))).scalar_one())
-    rows = (await db.execute(statement.order_by(grouped.c.login).offset(offset).limit(limit))).all()
+    rows = (await db.execute(statement.order_by((order.desc() if desc else order.asc()).nulls_last(), grouped.c.login).offset(offset).limit(limit))).all()
     names = defaultdict(list)
     if rows:
         logins = [r.login for r in rows]
-        hq = (select(func.lower(U.login), H.name).select_from(j).where(*w, func.lower(U.login).in_(logins)).order_by(U.last_session_at.desc().nulls_last()))
+        host_order = func.lower(H.name) if sort == "host_names" else U.last_session_at.desc().nulls_last()
+        hq = select(func.lower(U.login), H.name).select_from(j).where(*w, func.lower(U.login).in_(logins)).order_by(host_order, H.name)
         for login, hn in (await db.execute(hq)).all():
             if (names_max is None or len(names[login]) < names_max) and hn not in names[login]:          # отчёт — полный список компьютеров
                 names[login].append(hn)

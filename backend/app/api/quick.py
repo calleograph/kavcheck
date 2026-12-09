@@ -77,15 +77,16 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         if not su.is_security:
             raise HTTPException(status_code=403, detail="Аудит домена доступен специалисту по ИБ и администратору")
         params = validate_params(body.kind, body.params)
-        logons = params.get("view") == "logons"
+        view = params.get("view")
+        sessions = view in ("logons", "parallel")
         sources = []
-        if logons and params.get("history_kind") not in AD_KINDS:
+        if sessions and (view == "parallel" or params.get("history_kind") not in AD_KINDS):
             try:
                 sources = await logon_sources(request, su, db, [UUID(x) for x in body.source_ids])
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from None
         ctx = quick.Ctx(source_name="Аудит домена", activity_days=0, sm=request.app.state.session_maker,
-                        source_ids=[s.id for s in sources], light=logons)
+                        source_ids=[s.id for s in sources], light=sessions)
         try:
             doc = await quick.build(body.kind, None, params, ctx)
         except KscError as exc:
@@ -231,7 +232,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         out.update(total=total, preview_rows=len(out["items"]))
         out["doc"]["tables"][0]["n"] = total
         return out
-    if body.kind in ("quick_hosts", "quick_events") and body.source_ids:
+    if body.kind in ("quick_hosts", "quick_events", "quick_devices", "quick_sessions") and body.source_ids:
         from uuid import UUID
         from .reports import _sources
 
@@ -539,7 +540,8 @@ async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: d
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
     params["scope_ids"] = list(acc.scope_ids)
-    if (params["owner_missing"] or params["ksc_source_id"]) and acc.ksc_source_ids is not None:
+    params["_asset_cities"] = params["view"] in ("registry", "computers")
+    if (params["owner_missing"] or params["ksc_source_id"] or params["city_q"] or params["_asset_cities"]) and acc.ksc_source_ids is not None:
         params["owner_source_ids"] = sorted(acc.ksc_source_ids)
     if params["owner_missing"] and acc.can("people"):
         params["_owner_candidates"] = True

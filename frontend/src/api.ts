@@ -439,7 +439,7 @@ let csrf = "";
 let sourceId: string | null = null;
 let allSources = false;
 /** Разделы, которые умеют работать со всеми источниками сразу (заголовок X-Source-Id: all); остальные получают выбранный источник. */
-const ALL_OK = /^\/(eol|devices|quick\/preview|reports|overview|licenses|bi\/ksc-users|adaudit\/logons)(\/|\?|$)/;
+const ALL_OK = /^\/(eol|devices|quick\/preview|reports|overview|licenses|bi\/ksc-users|adaudit\/(logons|parallel-sessions))(\/|\?|$)/;
 let onUnauthorized: (() => void) | null = null;
 export const setCsrf = (t: string) => { csrf = t; };
 export const csrfToken = () => csrf;
@@ -728,6 +728,7 @@ export const api = {
     card: (sid: string, hid: number | string, showService = false) => req<DeviceCard>("GET", `/devices/${sid}/${encodeURIComponent(hid)}${qs({ show_service: showService })}`, undefined, { sourceId: sid }),
   },
   adaudit: {
+    parallelSessions: (p: Record<string, QueryValue>) => req<{ items: AdParallelSession[]; total: number; offset: number; limit: number; coverage: AdParallelSource[] }>("GET", `/adaudit/parallel-sessions${qs(p)}`),
     logons: (p: Record<string, QueryValue>) => req<{ items: AdLogon[]; total: number; offset: number; limit: number; coverage: AdLogonCoverage }>("GET", `/adaudit/logons${qs(p)}`),
     uploadLogons: async (source_id: string, file: File) => {
       const r = await fetch(`/api/v1/adaudit/logons/import${qs({ source_id })}`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/xml" }, body: file, credentials: "same-origin" })
@@ -928,3 +929,14 @@ export const api = {
     updatesLog: (offset: number) => req<{ offset: number; size: number; text: string; reset: boolean; state: string; step_no: number; step_total: number; step_name: string; result: string; exit_code: number | null; finished_at: number }>("GET", `/admin/updates/log${qs({ offset })}`),
   },
 };
+
+
+export interface AdParallelSource {
+  id: string; name: string; polled_at: string | null; fresh: boolean;
+}
+
+export interface AdParallelSession {
+  id: string; account: string; guid: string; name: string; domain: string; hosts_n: number; days: number;
+  last_at: string; devices: string; sources: string;
+  hosts: { host: string; host_id: number; source: string; source_id: string; at: string }[];
+}

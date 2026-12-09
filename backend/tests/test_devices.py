@@ -373,6 +373,11 @@ async def test_all_hosts_pages_devices_and_reports_use_distinct_sources(client, 
     devices = [((await client.get("/api/v1/devices", params={"limit": 1, "os": "*", "offset": i}, headers=h)).json()) for i in range(3)]
     assert all(r["total"] == 3 and r["not_ready"] == [c.name] for r in devices)
     assert [(r["items"][0]["source_id"], r["items"][0]["host_id"]) for r in devices] == pages
+    by_source = await client.get("/api/v1/devices", params={"sort": "source", "desc": True, "limit": 1}, headers=h)
+    assert by_source.json()["items"][0]["source"] == stale.name
+    devices_report = await client.post("/api/v1/quick/preview", json={"kind": "quick_devices", "source_ids": [str(s.id) for s in (a, b, stale)],
+                                                                   "params": {"table_sort": "source", "table_desc": True}}, headers=h)
+    assert devices_report.status_code == 200 and [row["source"] for row in devices_report.json()["items"]] == [stale.name, b.name, a.name], devices_report.text
     request = {"kind": "quick_hosts", "params": {"prepared": True, "group_contains": "*ервер*", "active_days": 7}}
     report = await client.post("/api/v1/quick/preview", json=request, headers=h)
     assert report.status_code == 200 and report.json()["total"] == 3, report.text
@@ -415,3 +420,12 @@ async def test_ksc_users_filter_aggregates_and_bi_before_pagination(client, app)
     preview = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {"view": "users", **params}})
     assert preview.status_code == 200 and preview.json()["total"] == 1, preview.text
     assert preview.json()["items"][0]["login"] == result["login"]
+    for sort, desc, names in [("hosts", True, ["sample_user", "samplexuser"]), ("bi", False, ["samplexuser", "sample_user"])]:
+        order = []
+        for offset in range(2):
+            listing = await client.get("/api/v1/bi/ksc-users", params={"sort": sort, "desc": desc, "limit": 1, "offset": offset}, headers=headers)
+            assert listing.status_code == 200 and listing.json()["total"] == 2, listing.text
+            order.append(listing.json()["items"][0]["login"])
+        assert order == names
+        preview = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {"view": "users", "table_sort": sort, "table_desc": desc}})
+        assert preview.status_code == 200 and [row["login"] for row in preview.json()["items"]] == names, preview.text

@@ -2260,14 +2260,34 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .inv-rack-units li a { display: flex; gap: 8px; align-items: baseline; min-width: 0; color: var(--ink); text-decoration: none; overflow: hidden; } .inv-rack-units li a b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-rack-units li.free { background: transparent; }
 
-.inv-geo-map { position: relative; aspect-ratio: 2; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.inv-geo-frame { position: relative; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; background: var(--surface); }
+.inv-geo-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.inv-geo-legend { gap: 4px 12px; }
+.inv-geo-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.inv-geo-legend i { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.inv-geo-legend i.account { border-radius: 2px; background: var(--surface); border: 1px solid var(--accent); }
+.inv-geo-controls { display: flex; gap: 4px; margin-inline-start: auto; }
+.inv-geo-map { position: relative; height: clamp(245px, 42vw, 430px); border-radius: 0 0 var(--radius) var(--radius); background: var(--sunken); overflow: hidden; }
+.inv-geo-map.zoomed { cursor: grab; touch-action: none; }
+.inv-geo-map.zoomed:active { cursor: grabbing; }
+.inv-geo-map:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .inv-geo-map canvas { display: block; width: 100%; height: 100%; }
 .inv-geo-groups .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-.inv-geo-pin { position: absolute; transform: translate(-50%, -50%); border: 1px solid var(--accent); border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); padding: 2px 6px; cursor: pointer; }
+.inv-geo-pin { position: absolute; transform: translate(-50%, -50%); min-width: 25px; min-height: 25px; border: 1px solid var(--accent);
+  border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; padding: 2px 6px; cursor: pointer; }
 .inv-geo-pin.approx { background: var(--surface); color: var(--ink); }
 .inv-geo-pin.account { border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); }
+.inv-geo-pin.cluster { background: var(--accent-soft); color: var(--ink); border-width: 2px; }
 .inv-geo-pin.old { border-style: dashed; }
-.inv-geo-pin:focus-visible { z-index: 1; }
+.inv-geo-pin:hover, .inv-geo-pin[aria-expanded="true"] { z-index: 1; background: var(--accent-hover); color: var(--accent-ink); }
+.inv-geo-pin:focus-visible { z-index: 1; box-shadow: var(--ring); }
+.inv-geo-cluster { position: absolute; right: 8px; bottom: 8px; z-index: 2; width: min(320px, calc(100% - 16px));
+  border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--sh-1); }
+.inv-geo-cluster-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.inv-geo-cluster-head b { flex: 1; }
+.inv-geo-cluster ul { max-height: 128px; overflow: auto; padding: 4px; margin: 0; list-style: none; }
+.inv-geo-cluster li .btn { width: 100%; justify-content: space-between; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.inv-geo-cluster li small { display: block; color: var(--muted); }
 
 /* История обнаружений KSC. */
 .tone-detection-links { --c: color-mix(in srgb, var(--ok) 58%, var(--accent)); }

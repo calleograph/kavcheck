@@ -22,7 +22,7 @@ export interface Asset {
   id: number; uid: string; inv_no: string; acc_no: string; serial: string; name: string; hostname: string; label: string; type_id: number | null; type: string; cls: string; cls_ru: string;
   ownership: "corporate" | "personal" | null; ownership_ru: string;
   model_id: number | null; model: string; manufacturer_id: number | null; manufacturer: string; status_id: number | null; status: string; st_cls: string; st_ru: string;
-  location_id: number | null; location: string; loc_detail: string; user_id: number | null; owner_id: number | null; resp_id: number | null; mol_id: number | null; it_id: number | null;
+  location_id: number | null; location: string; loc_detail: string; account_city?: string; user_id: number | null; owner_id: number | null; resp_id: number | null; mol_id: number | null; it_id: number | null;
   user: string; owner: string; owner_candidate?: OwnerCandidate | null; resp: string; mol: string; it: string; dept_id: number | null; dept: string; branch_id: number | null; branch: string; zone_id: string | null; zone: string; tags: string[];
   purchase_date: string | null; received_date: string | null; commissioned_date: string | null; warranty_until: string | null; cost: number | null; cost_text: string; supplier_id: number | null; supplier: string;
   purchase_doc: string; parent_id: number | null; parent: string; rel: string; rel_ru: string; props: Record<string, unknown>; props_text: Record<string, string>; note: string;
@@ -229,7 +229,7 @@ export const inv = {
 };
 
 /** Параметры отбора списка оборудования: адресная строка ↔ запрос (один набор для списка, группировки, массовых операций и отчёта). */
-export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
+export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "city_q", "resp_q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
 export const money = (k: number | null | undefined) => (k === null || k === undefined ? "" : `${(k / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`);
 
 export interface NetscanJob { id: string; title: string; targets: string; targets_n: number; status: string; stage_ru: string; pct: number; hosts_up: number; created_by: string; created_at: string; finished_at: string | null; ingested: boolean; stats: Record<string, number> }

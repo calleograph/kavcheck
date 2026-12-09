@@ -500,15 +500,18 @@ def network_point(now: datetime):
 
 
 def point_basis(now: datetime):
-    return case((network_point(now), "network"),
-                (and_(InvAssetCity.lat.is_not(None), InvAssetCity.lon.is_not(None)), "account"), else_="none")
+    account = and_(InvAssetCity.lat.is_not(None), InvAssetCity.lon.is_not(None))
+    return case((and_(account, InvAssetCity.origin == "zone"), "account"),
+                (network_point(now), "network"), (account, "account"), else_="none")
 
 
 def map_field(field: str, now: datetime):
     observed = geo_field(field, now)
+    basis = point_basis(now)
     if field in ("lat", "lon"):
-        return case((network_point(now), observed), (point_basis(now) == "account", getattr(InvAssetCity, field)))
-    return case((network_point(now), observed), else_=func.coalesce(func.nullif(getattr(InvAssetCity, field), ""), observed))
+        return case((basis == "network", observed), (basis == "account", getattr(InvAssetCity, field)))
+    return case((basis == "network", observed), (basis == "account", getattr(InvAssetCity, field)),
+                else_=func.coalesce(func.nullif(getattr(InvAssetCity, field), ""), observed))
 
 
 def geo_reason_field(now: datetime):

@@ -22,11 +22,11 @@ from ..auth.deps import SessionUser, get_db, require_user
 from ..db import xact_lock
 from ..employee_protection import service as employee_protection
 from ..inventory import core as C
-from ..inventory import autofill, owners
+from ..inventory import autofill, cities, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
 from ..inventory.query import Filters, document_where, where_of
-from ..models import (InvAsset, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
+from ..models import (InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
 from ..search import column_like
 from ..services.audit import write_audit
 from ..services.settings import InventorySettings
@@ -155,10 +155,15 @@ async def page(db: AsyncSession, ix: Ix, f: Filters, sort: str, desc: bool, offs
     w = await where_of(db, f, ix.acc, ix.cfg)
     total = (await db.execute(select(func.count()).select_from(InvAsset).where(*w))).scalar_one()
     col = SORT.get(sort, InvAsset.inv_no)
-    rows = (await db.execute(select(InvAsset).where(*w).order_by(col.desc().nulls_last() if desc else col.asc().nulls_last(), InvAsset.id).offset(offset).limit(limit))).scalars().all()
-    n = await C.names_for(db, list(rows))
+    sources = None if ix.acc.ksc_source_ids is None else [uuid.UUID(s) for s in ix.acc.ksc_source_ids]
+    page_rows = (await db.execute(select(InvAsset, InvAssetCity.city).outerjoin(InvAssetCity, cities.selection(sources))
+                                 .where(*w).order_by(col.desc().nulls_last() if desc else col.asc().nulls_last(), InvAsset.id)
+                                 .offset(offset).limit(limit))).all()
+    rows = [a for a, _ in page_rows]
+    n = await C.names_for(db, rows)
     hints = await owner_hints(db, ix, rows)
-    return {"items": [{**C.asset_row(a, n), "owner_candidate": hints.get(a.id)} for a in rows], "total": total, "offset": offset, "limit": limit}
+    return {"items": [{**C.asset_row(a, n), "account_city": city or "", "owner_candidate": hints.get(a.id)}
+                      for a, city in page_rows], "total": total, "offset": offset, "limit": limit}
 
 
 async def owner_hints(db, ix, rows):

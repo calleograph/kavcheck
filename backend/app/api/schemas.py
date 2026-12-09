@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from ..ad.filters import SearchColumns
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns as AuditFindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns as AuditFindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath, ParallelColumns
 from ..adaudit.group_scope import GroupKey, MAX_EXCLUDED_GROUPS
 from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..employee_protection.filters import DiagnosticColumns
@@ -561,6 +561,10 @@ class QuickZone(Params):
         return self
 
 
+DeviceSort = Literal["name", "ip", "os", "group", "last_connected", "users", "week", "eol", "source"]
+KscUserSort = Literal["login", "hosts", "host_names", "last_session_at", "bi"]
+
+
 class QuickDevices(Params):
     """Устройства и пользователи: условия страницы «Устройства и пользователи» (поиск по имени, IP, сети CIDR и логину, зона, ОС, пользователь, состояние EOL, источник)."""
     q: str = Field(default="", max_length=400)
@@ -589,6 +593,8 @@ class QuickDevices(Params):
     in_session: bool | None = None
     all_os: bool = False
     pd: bool = True                                                     # сотрудник по BI в отчёте; для роли «Просмотр» сервер выставляет False
+    table_sort: DeviceSort | KscUserSort | Literal[""] = ""
+    table_desc: bool = False
 
 
 class QuickCatalog(Params, CatalogFilters, PublisherFilters):
@@ -633,9 +639,9 @@ class QuickHier(Params):
     base: str = Field(default="", max_length=40)                  # выгрузка для сравнения (по умолчанию — предыдущая)
 
 
-class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns, LogonColumns):
+class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns, LogonColumns, ParallelColumns):
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
-    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
+    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|parallel|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
     run: str = Field(default="", max_length=40)
     q: str = Field(default="", max_length=200)
     category: str = Field(default="", pattern=r"^(|user|admin|service|temp|contractor|undefined)$")
@@ -664,6 +670,8 @@ class QuickInv(Params):
     asset_name_q: str = Field(default="", max_length=200)
     serial_q: str = Field(default="", max_length=120)
     loc_detail_q: str = Field(default="", max_length=200)
+    city_q: str = Field(default="", max_length=200)
+    resp_q: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)
     type_id: int | None = None
     model_id: int | None = None
@@ -797,6 +805,9 @@ class QuickPentest(Params):
         return ok or ["critical"]
 
 
+SessionSort = Literal["", "login", "host", "ip", "os", "group", "online", "last_connected", "source"]
+
+
 class QuickSessions(Params):
     """Кто вошёл в систему сейчас: условия вкладки «Сейчас в системе» (пользователь, компьютер, только в сети, служебные учётные записи, источники)."""
     q: str = Field(default="", max_length=400)
@@ -809,6 +820,8 @@ class QuickSessions(Params):
     connected_to: CalendarDate | None = None
     online_only: bool = True
     show_service: bool = False
+    table_sort: SessionSort = ""
+    table_desc: bool = False
 
 
 class QuickOverview(Params):

@@ -19,8 +19,9 @@ from ..adaudit import diff as DF
 from ..adaudit import group_scope as G
 from ..adaudit import krbtgt as KR
 from ..adaudit import logons as LO
+from ..adaudit import parallel as PL
 from ..adaudit import query as Q
-from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns
+from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns, ParallelColumns
 from ..adaudit.service import KIND_RU
 from ..ksc.driver import KscError
 from ..models import AdAuditAccount as A
@@ -33,7 +34,7 @@ TITLE = {"accounts": "Учётные записи домена", "active": "Ак
          "resets": "Сброс пароля (Reset Password)", "events": "События смены и сброса пароля", "unused": "Неиспользуемые учётные записи и давние пароли", "privileged": "Административные и сервисные учётные записи",
          "findings": "Замечания аудита домена", "audit": "Результаты проверки домена", "summary": "Аудит домена: сводка для руководства",
          "groups": "Привилегированные группы домена", "changes": "Изменения учётных записей домена с прошлой проверки",
-         "krbtgt": "Пароль KRBTGT", "logons": "История входов"}
+         "krbtgt": "Пароль KRBTGT", "logons": "История входов", "parallel": PL.TITLE}
 DEC_RU = {"open": "открыто", "in_progress": "в работе", "fixed": "отмечено устранённым", "exception": "согласованное исключение"}
 ACC_COLS = [col("login", "Логин"), col("name", "Отображаемое имя"), col("ou", "Подразделение (OU)"), col("category_ru", "Категория"), col("state", "Состояние"), col("description", "Описание"), col("created", "Создана (UTC)", "date"),
             col("pwd_last_set", "Пароль изменён (UTC)", "date"), col("pwd_age", "Дней с смены пароля", "num"), col("pne", "Бессрочный пароль"), col("last_logon", "Последний вход (UTC)", "date"),
@@ -85,6 +86,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             run = (await db.execute(select(AdAuditRun).where(AdAuditRun.status == "ok").order_by(AdAuditRun.started_at.desc()).limit(1))).scalar_one_or_none()
         if view == "logons" and (not p.get("run") or run is not None and run.status == "ok"):
             return await _logons(db, run, p, ctx)
+        if view == "parallel" and (not p.get("run") or run is not None and run.status == "ok"):
+            return await _parallel(db, run, p, ctx)
         if run is None or run.status != "ok":
             raise KscError("no_data", "Проверок домена ещё не было: запустите проверку в разделе «Аудит домена».")
         pol = run.policy or {}
@@ -234,6 +237,31 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
     return {"title": TITLE[view], "subtitle": run.domain, "conditions": cond + ([{"label": "Отбор", "text": p["q"]}] if p.get("q") else []) + ([{"label": "Категория", "text": K.CATEGORY_RU.get(cat, cat)}] if cat else [])
             + ([{"label": "Подразделение (OU)", "text": p["ou"]}] if p.get("ou") else []),
             "severity": None, "notes": notes, "metrics": metrics, "tables": tables}
+
+
+async def _parallel(db, run, p, ctx):
+    filters = ParallelColumns.model_validate(p)
+    rows, coverage = await PL.select_rows(db, run, ctx.source_ids or (), filters, include_inactive=p.get("include_inactive", False),
+                                          exclude_group=p.get("exclude_group") or (), exclude_ou=p.get("exclude_ou") or ())
+    total = len(rows)
+    if not ctx.light and total > ctx.max_rows:
+        raise KscError("params", f"Записей больше {ctx.max_rows}. Уточните отбор.")
+    labels = {"q": "Поиск", "parallel_account": "Учётная запись", "parallel_hosts": "Компьютер",
+              "parallel_sources": "Источник", "parallel_more": "Компьютеров больше", "parallel_hosts_max": "Компьютеров до",
+              "parallel_days_min": "Дней подряд от", "parallel_days_max": "Дней подряд до",
+              "parallel_from": "Наблюдение с", "parallel_to": "Наблюдение до"}
+    values = filters.model_dump()
+    conditions = [{"label": label, "text": str(values[key])} for key, label in labels.items()
+                  if values[key] is not None and values[key] != ""]
+    columns = [col("account", "Учётная запись"), col("name", "ФИО"), col("domain", "Домен"),
+               col("hosts_n", "Компьютеров", "num"), col("devices", "Компьютеры"), col("sources", "Источники"),
+               col("days", "Дней подряд", "num"), col("last_at", "Последнее наблюдение", "date")]
+    notes = [PL.NOTE, *(f'{s["name"]} — {s["polled_at"] or "нет опроса"}' +
+                        (" (срез устарел)" if s["polled_at"] and not s["fresh"] else "") for s in coverage)]
+    table = {"id": "rows", "title": PL.TITLE, "columns": columns, "rows": rows[:1000] if ctx.light else rows}
+    return {"title": PL.TITLE, "subtitle": run.domain if run else "", "conditions": conditions,
+            "notes": notes, "severity": None, "metrics": [metric("rows", "Учётных записей", total)], "tables": [table],
+            **({"selection_total": total} if ctx.light else {})}
 
 
 async def _logons(db, run, p, ctx):
