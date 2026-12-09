@@ -92,7 +92,7 @@ def _filters(job_id: uuid.UUID, status: str, q: str, basis: str, crit: str, zone
     return w
 
 
-SORTS = {"status": None, "host": HuntHit.host_name, "ip": HuntHit.ip, "user": HuntHit.user_name, "zone": HuntHit.zone, "product": HuntHit.product, "version": HuntHit.version}
+SORTS = {"status": None, "host": HuntHit.host_name, "ip": HuntHit.ip, "user": HuntHit.user_name, "zone": HuntHit.zone, "product": HuntHit.product, "version": HuntHit.version, "basis": HuntHit.basis}
 
 
 def hit_out(h: HuntHit, full: bool = False) -> dict:

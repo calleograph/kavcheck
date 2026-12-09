@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 
 Text = Annotated[str, Field(max_length=200)]
 Count = Annotated[int, Field(ge=0, le=2_147_483_647)]
+PublisherSort = Literal["publisher", "products", "top", "max_hosts"]
+CatalogSort = Literal["hosts", "name", "publisher", "branches", "versions", "latest", "vulnerabilities", "first_seen"]
 
 
 class CatalogFilters(BaseModel):

@@ -5,7 +5,7 @@ import { DB_IP_LITE, GEOLITE, GEONAMES, GeoIpAttribution } from "../../component
 import { FilterBar, FilterRange } from "../../components/FilterBar";
 import { ListFoot, useInfinite, VirtualRows } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
-import { Empty, SkelRows } from "../../components/ui";
+import { Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { LocationPicker, useInv } from "./InvBits";
 import { ACCOUNT_CITY_SOURCE, GEO_STATUS, accountCityBasis, placeOf, type GeoObservation } from "./InvGeoCard";
@@ -60,13 +60,15 @@ export default function InvGeography() {
     return prev;
   }, { replace: true });
   const [version, reload] = useState(0);
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: prev.sort === sort && !prev.desc }));
   const [level, setLevel] = useState<Level>("city");
   const [rulesOpen, showRules] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, notify] = useToast();
   const filterKey = JSON.stringify(f);
-  const list = useInfinite<GeoRow>("inv-geography", [filterKey, version], async (offset, limit) => {
-    const result = await req<Overview>("GET", `/inv/geography${qs({ ...f, offset, limit, overview: offset === 0 })}`);
+  const list = useInfinite<GeoRow>("inv-geography", [filterKey, version, order], async (offset, limit) => {
+    const result = await req<Overview>("GET", `/inv/geography${qs({ ...f, ...order, offset, limit, overview: offset === 0 })}`);
     return { ...result, filterKey };
   }, 100, { retainExtraOnAppend: true });
   const data = list.extra as (OverviewSummary & { filterKey: string }) | null;
@@ -125,7 +127,7 @@ export default function InvGeography() {
   };
   const report = () => {
     const entries = Object.entries(f);
-    rep.open(["geography"], { ...Object.fromEntries(entries.filter(([k]) => ACCOUNT.has(k))),
+    rep.open(["geography"], { ...Object.fromEntries(entries.filter(([k]) => ACCOUNT.has(k))), registry_sort: order.sort, registry_desc: order.desc,
       geography: Object.fromEntries(entries.filter(([k]) => !ACCOUNT.has(k))) }, "География оборудования");
   };
 
@@ -199,7 +201,8 @@ export default function InvGeography() {
     {list.initial ? <div className="card"><SkelRows rows={6} cols={4} /></div> : !list.items.length ?
       <div className="card"><Empty icon="monitor" title="Устройств по этим условиям нет" /></div> :
       <div className="card flush table-scroll"><table className="table">
-        <thead><tr><th>Оборудование</th><th>Учётная география</th><th>Сетевое местоположение</th><th>Наблюдение</th></tr></thead>
+        <thead><tr>{[["name", "Оборудование"], ["account", "Учётная география"], ["network", "Сетевое местоположение"], ["observed", "Наблюдение"]]
+          .map(([key, label]) => <SortTh key={key} k={key} label={label} {...order} onSort={onSort} />)}</tr></thead>
         <tbody><VirtualRows list={list} colSpan={4} estimate={64} row={(item) => <tr key={item.id}>
           <td><Link to={`/inventory/assets/${item.id}?tab=place`}>{item.name || item.inv_no}</Link><span className="sub mono">{item.inv_no}</span></td>
           <td>{item.account_city ? <><b>{item.account_city.city}</b><span className="sub">{accountCityBasis(item.account_city)}</span>

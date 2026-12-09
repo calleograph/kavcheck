@@ -6,7 +6,7 @@ import { useAuditColumns, type AuditColumn } from "../components/AdAuditColumnFi
 import { FilterBar } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { ListFoot, useInfinite, VirtualRows } from "../components/Infinite";
-import { Empty, SkelRows } from "../components/ui";
+import { Empty, SkelRows, SortTh } from "../components/ui";
 import { fmt, num } from "../util";
 
 const KINDS: Record<AdLogon["kind"], string> = {
@@ -21,6 +21,8 @@ const PRECISION: Record<AdLogon["precision"], string> = {
   attribute: "Время из атрибута", replicated: "Примерное время",
 };
 const logonTime = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "medium" });
+const HEADERS = [["at", "Время"], ["login", "Учётная запись"], ["computer", "Компьютер"], ["domain", "Домен"],
+  ["source", "Данные и источник"], ["logon_type", "Тип входа Windows"], ["ip", "IP входа"]] as const;
 const COLS: AuditColumn[] = [
   { key: "history_from", end: "history_to", label: "Дата записи", type: "date" },
   { key: "history_login", label: "Логин" }, { key: "history_name", label: "ФИО" },
@@ -62,8 +64,10 @@ export default function AdAuditLogons({ ctx, run, include, exclude, excludeOus, 
     return p;
   }, { replace: true });
   const sourceScope = ctx.all ? "all" : ctx.current?.id ?? "";
-  const list = useInfinite<AdLogon>("ada-logons", [run, include, exclude, excludeOus, sourceScope, filters], (offset, limit) =>
-    api.adaudit.logons({ ...filters, run: run || undefined, include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, offset, limit }));
+  const [{ sort, desc }, setOrder] = useState({ sort: "at", desc: true });
+  const onSort = (key: string) => setOrder(({ sort, desc }) => ({ sort: key, desc: sort === key && !desc }));
+  const list = useInfinite<AdLogon>("ada-logons", [run, include, exclude, excludeOus, sourceScope, filters, sort, desc], (offset, limit) =>
+    api.adaudit.logons({ ...filters, run: run || undefined, include_inactive: include, exclude_group: exclude, exclude_ou: excludeOus, sort, desc, offset, limit }));
   const coverage = list.extra?.coverage as AdLogonCoverage | undefined;
   const refreshing = list.initial || list.refreshing || query !== applied || columns.editing;
   const chips = [
@@ -85,11 +89,11 @@ export default function AdAuditLogons({ ctx, run, include, exclude, excludeOus, 
         <option value="">Все виды</option>{Object.entries(KINDS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
       </select></label></>} more={<>{scopeFields}{columns.controls}</>} moreActive={columns.chips.length + (scopeChips?.length ?? 0)}
       chips={chips} onReset={reset} count={{ n: refreshing || list.error ? null : list.total, noun: ["запись", "записи", "записей"] }}
-      onRefresh={list.reload} refreshing={refreshing} report={{ disabled: refreshing || !!list.error, onClick: () => report({ title: "История входов", params: { ...filters, view: "logons" } }) }} />
+      onRefresh={list.reload} refreshing={refreshing} report={{ disabled: refreshing || !!list.error, onClick: () => report({ title: "История входов", params: { ...filters, view: "logons", audit_sort: sort, audit_desc: desc } }) }} />
     <LogonCoverage ctx={ctx} coverage={coverage} onImported={list.reload} />
     <div className={`table-scroll${list.refreshing && !list.initial ? " is-busy" : ""}`} role="region" aria-label="Записи истории входов" tabIndex={0} aria-busy={list.initial || list.refreshing}>
       {list.initial ? <SkelRows cols={7} /> : list.items.length ? <table className="table compact virt ada-logon-table">
-        <thead><tr><th>Время</th><th>Учётная запись</th><th>Компьютер</th><th>Домен</th><th>Данные и источник</th><th>Тип входа Windows</th><th>IP входа</th></tr></thead>
+        <thead><tr>{HEADERS.map(([key, label]) => <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} />)}</tr></thead>
         <tbody><VirtualRows list={list} colSpan={7} estimate={54} row={(row) => <tr>
           <td className="small"><time className="nowrap" dateTime={row.at}>{logonTime.format(new Date(row.at))}</time><span className="sub muted">{PRECISION[row.precision]}</span>
             {row.since && <span className="sub nowrap muted">после <time dateTime={row.since}>{logonTime.format(new Date(row.since))}</time></span>}</td>

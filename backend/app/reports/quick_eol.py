@@ -80,6 +80,9 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         n_of = lambda f: counts.get((f.source_id, f.kind, f.subject, f.version), (f.hosts_all, f.hosts_active))  # noqa: E731
         if fnd or not p.get("include_inactive"):
             findings = [f for f in findings if n_of(f)[0 if p.get("include_inactive") else 1] > 0]
+        if sort := p.get("finding_sort"):
+            key = (lambda f, n: names.get(f.source_id, "").lower()) if sort == "source" else R.SORTS[sort]
+            findings = sorted(findings, key=lambda f: key(f, n_of(f)[0 if all_hosts else 1]), reverse=p.get("finding_desc", True))
         labels = await R.labels_for(db, {f.eol_product for f in findings if f.eol_product})
         rows = []
         for f in findings:

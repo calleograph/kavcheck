@@ -110,8 +110,10 @@ async def list_findings(db: AsyncSession, sids: list[uuid.UUID], src_names: dict
                                 offset=offset, limit=limit, columns=columns)
     shown = EolFinding.hosts_all if all_hosts else EolFinding.hosts_active
     c = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status=status, columns=columns) + finding_count_conditions(shown, columns)
-    order = {"hosts": shown, "severity": SEV_ORDER, "eol_from": func.coalesce(EolFinding.eol_from, date(9999, 1, 1)), "title": func.lower(EolFinding.title), "release": EolFinding.eol_release}.get(sort, shown)
-    rows = (await db.execute(select(EolFinding).where(*c).order_by(order.desc() if desc else order.asc(), SEV_ORDER.desc(), func.lower(EolFinding.title)).offset(offset).limit(limit))).scalars().all()
+    order = {"hosts": shown, "severity": SEV_ORDER, "eol_from": func.coalesce(EolFinding.eol_from, date(9999, 1, 1)), "title": func.lower(EolFinding.title),
+             "release": EolFinding.eol_release, "source": select(func.lower(KscSource.name)).where(KscSource.id == EolFinding.source_id).scalar_subquery()}.get(sort, shown)
+    rows = (await db.execute(select(EolFinding).where(*c).order_by(order.desc() if desc else order.asc(), SEV_ORDER.desc(), func.lower(EolFinding.title),
+                                                                  EolFinding.source_id, EolFinding.kind, EolFinding.subject, EolFinding.version).offset(offset).limit(limit))).scalars().all()
     total = int((await db.execute(select(func.count()).select_from(EolFinding).where(*c))).scalar_one())
     c2 = _filters(sids, q=q, kind=kind, product=product, publisher=publisher, severity=severity, status="", columns=columns) + finding_count_conditions(shown, columns)
     by_status = {st: int(n) for st, n in (await db.execute(select(EolFinding.status, func.count()).where(*c2).group_by(EolFinding.status))).all()}
@@ -136,7 +138,7 @@ async def _list_zone(db, sids, src_names, zone, *, q, kind, product, publisher, 
     for f, _n, _na in got:
         by_status[f.status] = by_status.get(f.status, 0) + 1
     sel = [x for x in got if not status or x[0].status == status]
-    key = SORTS.get(sort, SORTS["hosts"])
+    key = (lambda f, n: src_names.get(f.source_id, "").lower()) if sort == "source" else SORTS.get(sort, SORTS["hosts"])
     sel.sort(key=lambda x: (key(x[0], x[1] if all_hosts else x[2]), x[0].title.lower()), reverse=desc)
     page = sel[offset:offset + limit]
     labels = await labels_for(db, {f.eol_product for f, _n, _na in page if f.eol_product})

@@ -203,6 +203,30 @@ def _column_date(value: str | None) -> datetime | None:
     return _utc(datetime.fromisoformat(value)) if value else None
 
 
+def sorted_hosts(hosts: list[dict], sort: str, desc: bool) -> list[dict]:
+    priorities = list(PROBLEMS)
+    key = {
+        "risk": lambda h: (bool(h["problems"]), -priorities.index(h["problems"][0]) if h["problems"] else 0, len(h["problems"])),
+        "name": lambda h: h["name"].casefold(),
+        "online": lambda h: h.get("online"),
+        "av": lambda h: ((h.get("av") or {}).get("product") or "").casefold() or None,
+        "rtp": lambda h: (h.get("rtp_label") or (h.get("av") or {}).get("state_label") or "").casefold() or None,
+        "last_connected": lambda h: h.get("last_connected"),
+        "bases": lambda h: (h.get("av") or {}).get("bases"),
+        "scan": lambda h: h.get("last_full_scan"),
+    }[sort]
+    ordered = sorted(hosts, key=lambda h: (h["name"].casefold(), h["host_id"]))
+    present, absent = [], []
+    for host in ordered:
+        value = key(host)
+        if value is not None:
+            present.append((value, host))
+        else:
+            absent.append(host)
+    present.sort(key=lambda pair: pair[0], reverse=desc)
+    return [h for _, h in present] + absent
+
+
 def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str = "", q: str = "", group: str = "", host_ids: list[int] | None = None, hw_level: str = "", columns: dict | None = None) -> list[dict]:
     """Отбор компьютеров по категории проблемы, версии продукта, тексту, группе и выбранным строкам (одинаково для страницы и отчёта)."""
     items = hosts

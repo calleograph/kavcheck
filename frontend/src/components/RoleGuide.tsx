@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 /** Роли KAV Checker и что каждая открывает: справка рядом с выбором роли (правила доступа, локальные пользователи). */
 export const ROLE_OPTIONS: { id: "viewer" | "analyst" | "security" | "admin"; label: string; can: string }[] = [
   { id: "viewer", label: "Просмотр", can: "Панели, компьютеры, защита, события, уязвимости, EOL, устройства, лицензии, зоны и «Иерархия предприятия» — только чтение." },
@@ -9,11 +10,11 @@ export const ROLE_OPTIONS: { id: "viewer" | "analyst" | "security" | "admin"; la
 export function RoleGuide() {
   return (
     <div className="table-scroll">
-      <table className="table role-guide">
+      <StaticTable className="table role-guide">
         <caption className="sr-only">Возможности ролей</caption>
         <thead><tr><th>Роль</th><th>Что доступно</th></tr></thead>
         <tbody>{ROLE_OPTIONS.map((r) => <tr key={r.id}><td className="nowrap"><b>{r.label}</b></td><td className="small">{r.can}</td></tr>)}</tbody>
-      </table>
+      </StaticTable>
       <p className="muted small">Ответственный за зону не выбирается здесь: он назначается в разделе «Зоны» и видит только свои зоны.</p>
     </div>
   );

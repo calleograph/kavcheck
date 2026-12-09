@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Справочники инвентаризации (типы, производители и модели, статусы, поставщики и сервисные организации, подразделения, филиалы, типы лицензий, категории программ)
  *  и дополнительные свойства карточек (тип поля, варианты, обязательность, типы оборудования, показ в списке). */
 import { useState } from "react";
@@ -27,11 +28,11 @@ export default function InvRefs() {
       {tab === "props" ? <PropsList onEdit={setPform} /> : <div className="card flush">
         <div className="card-head"><h2>{meta.ref_kinds[tab]}</h2><div className="spacer" />{edit && <button className="btn mini primary" onClick={() => setForm({ kind: tab, name: "", data: tab === "type" ? { cls: "other" } : tab === "status" ? { cls: "use" } : {} })}><Icon name="plus" size={14} />Добавить</button>}</div>
         {!items.length ? <Empty icon="layers" title="Пусто">Значения добавляются здесь или автоматически при импорте из Excel.</Empty> :
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Название</th>{tab === "type" && <th>Класс</th>}{tab === "status" && <th>Состояние учёта</th>}{tab === "supplier" && <th>Сервисная</th>}{tab === "manufacturer" && <th>Модели</th>}<th /></tr></thead><tbody>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Название</th>{tab === "type" && <th>Класс</th>}{tab === "status" && <th>Состояние учёта</th>}{tab === "supplier" && <th>Сервисная</th>}{tab === "manufacturer" && <th>Модели</th>}<th /></tr></thead><tbody>
             {items.map((r) => <tr key={r.id} className={r.active ? "" : "muted"}><td>{r.name}{!r.active && <span className="badge">скрыто</span>}{r.code && <span className="sub mono">{r.code}</span>}</td>
               {tab === "type" && <td className="small">{meta.cls[String(r.data.cls)]}</td>}{tab === "status" && <td className="small">{meta.st[String(r.data.cls)]}</td>}{tab === "supplier" && <td className="small">{r.data.service ? "да" : ""}</td>}
               {tab === "manufacturer" && <td className="small"><Models m={r} edit={edit} onAdd={() => setForm({ kind: "model", name: "", parent_id: r.id, data: {} })} onEdit={setForm} /></td>}
-              <td className="nowrap">{edit && <><button className="btn mini ghost" onClick={() => setForm(r)}>Изменить</button><button className="btn mini ghost icon" aria-label={`Удалить ${r.name}`} onClick={() => void del(r)}><Icon name="trash" size={14} /></button></>}</td></tr>)}</tbody></table></div>}
+              <td className="nowrap">{edit && <><button className="btn mini ghost" onClick={() => setForm(r)}>Изменить</button><button className="btn mini ghost icon" aria-label={`Удалить ${r.name}`} onClick={() => void del(r)}><Icon name="trash" size={14} /></button></>}</td></tr>)}</tbody></StaticTable></div>}
       </div>}
       {form && <RefForm init={form} onClose={() => setForm(null)} onSaved={() => { setForm(null); reload(); show("Сохранено"); }} />}
       {pform && <PropForm init={pform} onClose={() => setPform(null)} onSaved={() => { setPform(null); reload(); show("Сохранено"); }} />}
@@ -75,11 +76,11 @@ function PropsList({ onEdit }: { onEdit: (p: Partial<Prop>) => void }) {
   return (
     <div className="card flush"><div className="card-head"><h2>Дополнительные свойства</h2><div className="spacer" />{can("refs") && <button className="btn mini primary" onClick={() => onEdit({ name: "", type: "text", options: [], type_ids: [], required: false, in_list: false, active: true })}><Icon name="plus" size={14} />Добавить свойство</button>}</div>
       {!meta.props.length ? <Empty icon="layers" title="Свойств нет">Добавьте поля, которых не хватает в карточке: например, «Номер договора аренды», «Класс энергопотребления», «Доступ к сети». Свойства участвуют в поиске, фильтрах, таблицах и отчётах.</Empty> :
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Свойство</th><th>Тип</th><th className="hide-sm">Типы оборудования</th><th>В списке</th><th /></tr></thead><tbody>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Свойство</th><th>Тип</th><th className="hide-sm">Типы оборудования</th><th>В списке</th><th /></tr></thead><tbody>
           {meta.props.map((p) => <tr key={p.id} className={p.active ? "" : "muted"}><td>{p.name}{p.required && <span className="badge">обязательное</span>}{!p.active && <span className="badge">скрыто</span>}<span className="sub mono">{p.code}</span></td>
             <td className="small">{meta.prop_types[p.type]}{p.options.length > 0 && <span className="sub">{p.options.slice(0, 5).join(", ")}{p.options.length > 5 ? "…" : ""}</span>}</td>
             <td className="hide-sm small">{p.type_ids.length ? p.type_ids.map((t) => meta.refs.find((r) => r.id === t)?.name).filter(Boolean).join(", ") : "все"}</td><td>{p.in_list ? "да" : ""}</td>
-            <td>{can("refs") && <button className="btn mini ghost" onClick={() => onEdit(p)}>Изменить</button>}</td></tr>)}</tbody></table></div>}
+            <td>{can("refs") && <button className="btn mini ghost" onClick={() => onEdit(p)}>Изменить</button>}</td></tr>)}</tbody></StaticTable></div>}
     </div>
   );
 }

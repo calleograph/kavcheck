@@ -79,11 +79,13 @@ async def test_history_merges_precisions_with_scope_before_pagination_and_report
               "history_computer": "*lab-host*", "history_domain": "EXAMPLE"}
     p = await client.get(url, params={**params, "offset": 1, "limit": 1}, headers=headers)
     assert p.json()["total"] == 2 and p.json()["items"][0]["kind"] == "ksc"
-    report = {"kind": "quick_adaudit", "params": {"view": "logons", **params}}
+    p = await client.get(url, params={**params, "sort": "at", "desc": False, "limit": 1}, headers=headers)
+    assert p.json()["total"] == 2 and p.json()["items"][0]["kind"] == "ksc"
+    report = {"kind": "quick_adaudit", "params": {"view": "logons", "audit_sort": "at", "audit_desc": False, **params}}
     preview = await client.post("/api/v1/quick/preview", headers=headers, json=report)
     assert preview.status_code == 200, preview.text
     assert preview.json()["total"] == 2
-    assert {x["kind"] for x in preview.json()["items"]} == {"windows", "ksc"}
+    assert [x["kind"] for x in preview.json()["items"]] == ["ksc", "windows"]
     job = await client.post("/api/v1/reports", headers=headers, json=report)
     assert job.status_code == 201 and job.json()["source_ids"] == [str(source_id)], job.text
     job_id = job.json()["id"]

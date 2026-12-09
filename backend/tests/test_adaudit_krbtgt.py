@@ -53,6 +53,10 @@ async def test_root_krbtgt_health_survives_ou_and_active_filters(client, app, mo
     assert (await client.get(findings_url, params={"q": "*", "ou": "***"})).json() == all_rows
     page2 = (await client.get(findings_url, params={"offset": 1, "limit": 1})).json()
     assert page2["total"] == all_rows["total"] and page2["items"][0]["key"] == all_rows["items"][1]["key"]
+    ordered = sorted(row["login"].casefold() for row in all_rows["items"])
+    index = ordered.index("krbtgt")
+    sorted_page = (await client.get(findings_url, params={"sort": "login", "desc": False, "offset": index, "limit": 1})).json()
+    assert sorted_page["total"] == all_rows["total"] and sorted_page["items"][0]["code"] == KR.CODE
     row = page2["items"][0]
     async with app.state.session_maker() as db:
         db.add(AdAuditDecision(key=row["key"], guid=row["guid"], code=row["code"], state="exception", due=date.today() - timedelta(days=1)))
@@ -71,6 +75,8 @@ async def test_root_krbtgt_health_survives_ou_and_active_filters(client, app, mo
     assert any(row["title"] == KR.TITLE and row["n"] == 1 for row in tables["codes"])
     report = await build_adaudit(None, {"view": "findings", "run": str(run.id), "code": KR.CODE, "exclude_ou": ["Users"]}, ctx)
     assert [row["code"] for row in report["tables"][0]["rows"]] == [KR.CODE]
+    report = await build_adaudit(None, {"view": "findings", "run": str(run.id), "audit_sort": "login"}, ctx)
+    assert [row["login"].casefold() for row in report["tables"][0]["rows"]] == ordered
 
     await login(client, "an1", "Sec-Passw0rd-1234")
     assert (await client.get(endpoint)).status_code == 403

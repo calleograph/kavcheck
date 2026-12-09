@@ -1,3 +1,4 @@
+import { sortLocalRows, StaticTable } from "../components/TableSort";
 import { ZoneSelect, HostZones } from "../components/ZoneBits";
 import { CompactList } from "../components/CompactList";
 import { EolList } from "../components/EolList";
@@ -114,7 +115,7 @@ function HostsView({ ctx }: { ctx: Ctx }) {
   });
   const extra = list.extra as { summary?: VulnSummary | null; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
   const s = extra?.summary ?? null;
-  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
+  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(!["name", "os", "group", "products"].includes(k)); } };
   useEffect(() => { sel.clear(); setReport(null); }, [scope, applied, columns.key, productId, productName, severity, patchable, all, zone]);
   const openReport = (picked: boolean) => {
     const selection = picked ? scopedFilters(sel.ids, "host_ids") : { sourceIds, params: {} };
@@ -161,7 +162,7 @@ function HostsView({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(list.items.map(recKey))} some={sel.someOf(list.items.map(recKey))} onToggle={() => sel.toggleMany(list.items.map(recKey))} />
-              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">ОС</th><th className="hide-sm">Группа</th><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
+              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="group" label="Группа" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="risk" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} /><SortTh k="total" label="Всего" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="patchable" label="С исправлением" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={46} row={(h) => (
@@ -225,7 +226,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
     (offset, limit) => api.vulns.list({ ...columns, q: applied, severity, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<VulnDescr>>);
   const extra = list.extra as { summary?: { vulns: number; critical: number; high: number; warning: number; patchable: number; fetched_at: string }; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
   const s = extra?.summary;
-  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
+  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(!["name", "os", "group", "products"].includes(k)); } };
   const ids = list.items.map(vkey);
   const scopeIds = ctx.all ? ctx.sources.filter((source) => source.is_active).map((source) => source.id) : [sid];
   const reportFor = (list_: string[], title: string): Report => {
@@ -273,8 +274,8 @@ function ListView({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(ids)} some={sel.someOf(ids)} onToggle={() => sel.toggleMany(ids)} /><ExpandTh />
-              <SortTh k="name" label="Уязвимость" sort={sort} desc={desc} onSort={onSort} /><SortTh k="risk" label="Опасность" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Программы</th>
-              <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><th className="hide-sm">Исправление</th><th><span className="sr-only">Действия</span></th></tr></thead>
+              <SortTh k="name" label="Уязвимость" sort={sort} desc={desc} onSort={onSort} /><SortTh k="risk" label="Опасность" sort={sort} desc={desc} onSort={onSort} /><SortTh k="products" label="Программы" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
+              <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><SortTh k="patchable" label="Исправление" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th><span className="sr-only">Действия</span></th></tr></thead>
             <VirtualRows group list={list} colSpan={9} estimate={58} row={(v) => (
               <>
                 <tr className={sel.has(vkey(v)) ? "sel" : ""}>
@@ -330,7 +331,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
   const list = useInfinite<VulnProduct>(`vulns-products:${scope}`, [applied, columns.key, severity, all, sort, desc],
     (offset, limit) => api.vulns.products({ ...applied, ...columns.values, severity, all_hosts: all, sort, desc, offset, limit }, scope) as unknown as Promise<Chunk<VulnProduct>>);
   const extra = list.extra as { fetched_at?: string; unsupported?: string[]; source_errors?: ScopedSourceError[] } | null;
-  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
+  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(!["name", "os", "group", "products"].includes(k)); } };
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const [panel, setPanel] = usePanel<VulnProduct>("vuln-product");
   useEffect(() => { sel.clear(); setReport(null); }, [scope, applied, columns.key, severity, all]);
   const canReport = ctx.me.user.role !== "viewer";
@@ -374,7 +375,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(list.items.map(pk))} some={sel.someOf(list.items.map(pk))} onToggle={() => sel.toggleMany(list.items.map(pk))} />
               <SortTh k="name" label="Программа" sort={sort} desc={desc} onSort={onSort} /><SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" />
-              <SortTh k="risk" label="Уровни опасности" sort={sort} desc={desc} onSort={onSort} /><th className="num">Уязвимостей</th><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num" /><th className="num">С исправлением</th><th><span className="sr-only">Действия</span></th></tr></thead>
+              <SortTh k="risk" label="Уровни опасности" sort={sort} desc={desc} onSort={onSort} /><SortTh k="vulns" label="Уязвимостей" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="patchable" label="С исправлением" sort={sort} desc={desc} onSort={onSort} className="num" /><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={40} row={(p) => (
                 <tr className={`clickable ${sel.has(pk(p)) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button")) open(p); }}>
@@ -414,20 +415,20 @@ function ChecksView({ ctx }: { ctx: Ctx }) {
         {canEdit && <Link className="btn mini primary" to="/reports"><Icon name="target" size={15} />Проверить версии программы</Link>}</div>
       <div className="table-scroll">
         {!checks ? <SkelRows rows={3} cols={4} /> : (
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Проверка</th><th>Программы и условия</th><th>Источники</th><th>Последний запуск</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>
               {checks.map((c) => (
                 <tr key={c.id}><td><b>{c.name}</b>{c.description && <span className="sub">{c.description}</span>}</td>
                   <td className="small">{c.kind === "legacy" ? "сценарий 0.1.0" : (c.params?.items ?? []).map(itemSummary).join("; ")}</td>
-                  <td className="small">{c.source_names.join(", ")}</td><td className="small nowrap">{c.last_run_at ? fmt(c.last_run_at) : "—"}</td>
+                  <td className="small">{c.source_names.join(", ")}</td><td className="small nowrap" data-sort={c.last_run_at}>{c.last_run_at ? fmt(c.last_run_at) : "—"}</td>
                   <td className="actions">{canEdit && <button className="btn mini primary" onClick={async () => { try { const j = await api.checks.run(c.id); navigate(`/reports/${j.id}`, { state: { toast: `Проверка «${c.name}» запущена` } }); } catch (e) { show((e as ApiError).message, "error"); } }}><Icon name="play" size={14} />Запустить</button>}
                     {c.last_job_id && <Link className="btn mini ghost" to={`/reports/${c.last_job_id}`}>Результат</Link>}
                     {canEdit && c.kind !== "legacy" && <Link className="btn mini ghost icon" to={`/reports?check=${c.id}`} aria-label={`Изменить проверку ${c.name}`}><Icon name="edit" size={15} /></Link>}</td></tr>))}
               {!checks.length && <tr><td colSpan={5}><Empty icon="target" title="Сохранённых проверок нет" action={canEdit ? <Link className="btn" to="/reports">Проверить версии программы</Link> : undefined}>
                 Выберите программу и версию, ниже которой она считается устаревшей, затем сохраните проверку — её можно будет запускать повторно.</Empty></td></tr>}
             </tbody>
-          </table>)}
+          </StaticTable>)}
       </div>
       {toast}
     </>
@@ -469,10 +470,23 @@ export function VulnHostPage({ ctx }: { ctx: Ctx }) {
 }
 
 /** Уязвимости компьютера с поиском и фильтром по опасности (страница уязвимостей компьютера и вкладка карточки). */
+const HOST_DETAIL_SORT = {
+  severity: (v: HostVuln) => ["warning", "high", "critical"].indexOf(v.severity),
+  kla: (v: HostVuln) => v.kla_id,
+  product: (v: HostVuln) => [v.product || v.app_name, v.product_version || v.app_version].join(" "),
+  cve: (v: HostVuln) => v.cve[0],
+  detected: (v: HostVuln) => v.detected,
+  fix: (v: HostVuln) => v.patches_available,
+};
 export function HostVulns({ items: all }: { items: HostVuln[] }) {
   const [q, setQ] = useState(""); const [severity, setSeverity] = useState<Sev>("");
-  const items = useMemo(() => { const hit = maskMatcher(q); return all.filter((v) => (!severity || v.severity === severity) && (!hit || hit(v.kla_id, ...v.cve, v.product, v.app_name, ...v.kb))); }, [all, q, severity]);
-  const list = useStaticList(`host-vulns:${q}:${severity}:${all.length}`, items);
+  const [{ sort, desc }, setSort] = useState<{ sort: keyof typeof HOST_DETAIL_SORT; desc: boolean }>({ sort: "severity", desc: true });
+  const items = useMemo(() => {
+    const hit = maskMatcher(q);
+    const rows = all.filter((v) => (!severity || v.severity === severity) && (!hit || hit(v.kla_id, ...v.cve, v.product, v.app_name, ...v.kb)));
+    return sortLocalRows(rows, HOST_DETAIL_SORT[sort], desc);
+  }, [all, q, severity, sort, desc]);
+  const list = useStaticList(`host-vulns:${q}:${severity}:${all.length}:${sort}:${desc}`, items);
   return (
     <>
       <div className="toolbar">
@@ -481,7 +495,10 @@ export function HostVulns({ items: all }: { items: HostVuln[] }) {
       </div>
       <div className="table-scroll">
         <table className="table virt">
-          <thead><tr><th>Опасность</th><th>Уязвимость</th><th>Программа и версия</th><th className="hide-sm">CVE</th><th className="hide-sm">Обнаружена</th><th>Исправление</th></tr></thead>
+          <thead><tr>{([["severity", "Опасность"], ["kla", "Уязвимость"], ["product", "Программа и версия"], ["cve", "CVE", "hide-sm"],
+            ["detected", "Обнаружена", "hide-sm"], ["fix", "Исправление"]] as const).map(([k, label, cls]) =>
+            <SortTh key={k} k={k} label={label} sort={sort} desc={desc} className={cls}
+              onSort={() => setSort({ sort: k, desc: sort === k ? !desc : k === "severity" || k === "detected" })} />)}</tr></thead>
           <tbody>
             <VirtualRows list={list} colSpan={6} estimate={56} row={(v) => (
               <tr>

@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Карточка учётной единицы (вкладки: учётные сведения, расположение и ответственные, техника из KSC, ПО и лицензии, состав, документы, история, вложения) и форма добавления/изменения. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -221,8 +222,8 @@ function SoftTab({ a, tech, err }: { a: AssetCard; tech: Tech | null; err: strin
         {a.licenses.length ? <ul className="inv-list">{a.licenses.map((l) => <li key={l.assign_id}><Link to={`/inventory/licenses/${l.id}`}>{l.name}</Link><span className="muted small">назначена {fmtDate(l.at)}, {l.by}</span></li>)}</ul> : <p className="muted small">Лицензии не назначены.</p>}</div>
       <div className="card flush"><div className="card-head"><h2>Установленное ПО (KSC)</h2><div className="spacer" />{tech?.software && <div className="input-icon w-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Программа или производитель" aria-label="Фильтр программ" /></div>}</div>
         {!a.ksc_host_id ? <p className="muted small pad">Карточка не связана с компьютером KSC.</p> : err ? <p className="field-err pad">{err}</p> : !tech ? <SkelRows rows={4} cols={3} /> : !tech.software ? <p className="muted small pad">{tech.error ?? "Нет сведений."}</p> :
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Программа</th><th>Версия</th><th className="hide-sm">Производитель</th><th className="hide-sm">Установлена</th></tr></thead>
-            <tbody>{sw.slice(0, 1500).map((s, i) => <tr key={i}><td>{s.name}</td><td className="mono small">{s.version}</td><td className="hide-sm small">{s.publisher}</td><td className="hide-sm nowrap small">{fmtDate(s.install_date)}</td></tr>)}</tbody></table></div>}
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Программа</th><th>Версия</th><th className="hide-sm">Производитель</th><th className="hide-sm">Установлена</th></tr></thead>
+            <tbody>{sw.slice(0, 1500).map((s, i) => <tr key={i}><td>{s.name}</td><td className="mono small">{s.version}</td><td className="hide-sm small">{s.publisher}</td><td className="hide-sm nowrap small">{fmtDate(s.install_date)}</td></tr>)}</tbody></StaticTable></div>}
       </div>
     </div>
   );
@@ -238,9 +239,9 @@ function PartsTab({ a, reload, show }: { a: AssetCard; reload: () => void; show:
     <div className="stack">
       {a.parent_id && <div className="card"><h2>Входит в</h2><p><Link to={`/inventory/assets/${a.parent_id}`}>{a.parent}</Link> <span className="muted">({a.rel_ru || meta.rels[a.rel] || "связь"})</span></p></div>}
       <div className="card flush"><div className="card-head"><h2>Состав и подключённые единицы</h2></div>
-        {a.children.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th>Инв. номер</th><th>Наименование</th><th>Связь</th><th>Статус</th><th /></tr></thead><tbody>
+        {a.children.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Инв. номер</th><th>Наименование</th><th>Связь</th><th>Статус</th><th /></tr></thead><tbody>
           {a.children.map((c) => <tr key={c.id}><td><Link to={`/inventory/assets/${c.id}`} className="mono">{c.inv_no}</Link></td><td>{shortLabel(c)}<span className="sub">{c.serial}</span></td><td className="small">{c.rel_ru}</td><td><StBadge st={c.st_cls} label={c.status} /></td>
-            <td>{can("edit") && <button className="btn mini ghost" onClick={() => void detach(c)}>Снять</button>}</td></tr>)}</tbody></table></div> : <p className="muted small pad">Связанных единиц нет. Добавьте монитор, док-станцию, комплектующие или виртуальные машины физического сервера.</p>}
+            <td>{can("edit") && <button className="btn mini ghost" onClick={() => void detach(c)}>Снять</button>}</td></tr>)}</tbody></StaticTable></div> : <p className="muted small pad">Связанных единиц нет. Добавьте монитор, док-станцию, комплектующие или виртуальные машины физического сервера.</p>}
         {can("edit") && <div className="pad"><AssetSearch onPick={(x) => void attach(x)} exclude={[a.id, ...a.children.map((c) => c.id)]} placeholder="Добавить в состав: номер или название" /></div>}
       </div>
     </div>
@@ -248,8 +249,8 @@ function PartsTab({ a, reload, show }: { a: AssetCard; reload: () => void; show:
 }
 
 function DocsTab({ a }: { a: AssetCard }) {
-  return a.docs.length ? <div className="card flush"><div className="table-scroll"><table className="table compact"><thead><tr><th>Документ</th><th>Вид</th><th>Дата</th><th>Этап</th></tr></thead>
-    <tbody>{a.docs.map((d) => <tr key={d.id}><td><Link to={`/inventory/docs/${d.id}`} className="mono">{d.no}</Link></td><td>{d.kind_ru}</td><td className="nowrap">{fmtDate(d.date)}</td><td><span className={`badge ${d.status === "done" ? "ok" : d.status === "cancelled" ? "" : "accent"}`}>{d.status_ru}</span></td></tr>)}</tbody></table></div></div>
+  return a.docs.length ? <div className="card flush"><div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Документ</th><th>Вид</th><th>Дата</th><th>Этап</th></tr></thead>
+    <tbody>{a.docs.map((d) => <tr key={d.id}><td><Link to={`/inventory/docs/${d.id}`} className="mono">{d.no}</Link></td><td>{d.kind_ru}</td><td className="nowrap">{fmtDate(d.date)}</td><td><span className={`badge ${d.status === "done" ? "ok" : d.status === "cancelled" ? "" : "accent"}`}>{d.status_ru}</span></td></tr>)}</tbody></StaticTable></div></div>
     : <div className="card"><Empty icon="file" title="Документов нет">Выдачи, возвраты, перемещения и ремонты этой единицы появятся здесь.</Empty></div>;
 }
 
@@ -418,15 +419,15 @@ function InfraTab({ a }: { a: AssetCard }) {
       {open.length > 0 && <div className="alert flat warn"><Icon name="alert" /><div className="alert-body"><b>Открытые расхождения</b><ul className="reasons">{open.map((f) => <li key={f.id}>{f.title}{f.found && ` — ${f.found}`} <span className="muted small">({f.status_ru})</span></li>)}</ul></div></div>}
       <div className="split">
         <div className="card flush"><div className="card-head"><h2>Сведения по приоритету источников</h2></div>
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Поле</th><th>Значение</th><th>Источник</th><th className="hide-sm">Другие источники</th></tr></thead>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Поле</th><th>Значение</th><th>Источник</th><th className="hide-sm">Другие источники</th></tr></thead>
             <tbody>{d.resolved.map((r) => <tr key={r.attr}><td className="small">{r.label}</td><td>{r.value}</td><td className="small">{r.source}<span className="sub">{fmt(r.at)}</span></td>
-              <td className="hide-sm small">{r.conflicts.length ? <span className="warn-text">{r.conflicts.map((c) => `${c.source}: ${c.value}`).join("; ")}</span> : <span className="muted">совпадают</span>}</td></tr>)}</tbody></table></div></div>
+              <td className="hide-sm small">{r.conflicts.length ? <span className="warn-text">{r.conflicts.map((c) => `${c.source}: ${c.value}`).join("; ")}</span> : <span className="muted">совпадают</span>}</td></tr>)}</tbody></StaticTable></div></div>
         <div className="card flush"><div className="card-head"><h2>Объекты источников ({d.objects.length})</h2></div>
           <ul className="inv-list pad">{d.objects.map((o) => <li key={o.id}><b>{o.name}</b><span className="small">{o.source} · {o.kind_ru}</span>{!o.present && <span className="badge">нет в источнике</span>}<span className="muted small">{o.match === "confirmed" ? "подтверждено" : `автоматически: ${o.match_basis}`}</span></li>)}</ul></div>
       </div>
       <div className="card flush"><div className="card-head"><h2>История конфигурации</h2></div>
-        {d.changes.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th>Когда</th><th>Объект</th><th>Поле</th><th>Было → стало</th></tr></thead>
-          <tbody>{d.changes.map((c, i) => <tr key={i}><td className="nowrap small">{fmt(c.at)}</td><td className="small">{c.object}</td><td className="small">{c.label}</td><td className="small"><s>{c.old || "—"}</s> → <b>{c.new || "—"}</b></td></tr>)}</tbody></table></div>
+        {d.changes.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Когда</th><th>Объект</th><th>Поле</th><th>Было → стало</th></tr></thead>
+          <tbody>{d.changes.map((c, i) => <tr key={i}><td className="nowrap small">{fmt(c.at)}</td><td className="small">{c.object}</td><td className="small">{c.label}</td><td className="small"><s>{c.old || "—"}</s> → <b>{c.new || "—"}</b></td></tr>)}</tbody></StaticTable></div>
           : <p className="muted small pad">Изменений не было с первой синхронизации.</p>}</div>
     </div>
   );

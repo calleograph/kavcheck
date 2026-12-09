@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type CatalogOverride, type CatalogState } from "../../api";
@@ -26,7 +27,7 @@ export default function CatalogAdmin() {
       <div className="card flush">
         <div className="card-head"><h2>Состояние каталога</h2><span className="muted small">каталог строится из реестра ПО каждого источника и обновляется сам при изменении данных KSC, порога активности или исправлений</span></div>
         {!states ? <SkelRows rows={2} cols={5} /> : (
-          <div className="table-scroll flat"><table className="table">
+          <div className="table-scroll flat"><StaticTable className="table">
             <thead><tr><th>Источник</th><th>Состояние</th><th>Построен</th><th className="num">Продуктов</th><th className="num">Установок</th><th className="num">Длительность</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{states.map((s) => { const [l, c] = STATUS[s.status] ?? [s.status, ""]; return (
               <tr key={s.source_id}><td><b>{s.source}</b>{!s.is_active && <span className="sub">выключен</span>}</td>
@@ -35,13 +36,13 @@ export default function CatalogAdmin() {
                 <td className="num small">{s.duration_ms != null ? `${(s.duration_ms / 1000).toFixed(1).replace(".", ",")} с` : "—"}</td>
                 <td className="actions"><button className="btn mini" onClick={() => rebuild(s.source_id)} disabled={s.status === "building"}><Icon name="refresh" size={15} />Обновить</button></td></tr>); })}
               {!states.length && <tr><td colSpan={7}><Empty icon="database" title="Источников нет">Добавьте источник KSC — каталог построится автоматически.</Empty></td></tr>}
-            </tbody></table></div>)}
+            </tbody></StaticTable></div>)}
       </div>
       <div className="card flush">
         <div className="card-head"><h2>Ручные исправления</h2>{ovs && <span className="count">{num(ovs.length)}</span>}
           <span className="muted small">добавляются в карточке продукта (раздел «Программы»): объединить, выделить записи, переименовать</span></div>
         {!ovs ? <SkelRows rows={2} cols={4} /> : !ovs.length ? <p className="muted small pad">Исправлений нет: каталог собран автоматически.</p> : (
-          <div className="table-scroll flat"><table className="table">
+          <div className="table-scroll flat"><StaticTable className="table">
             <thead><tr><th>Исправление</th><th>Что</th><th>Во что</th><th>Автор</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{ovs.map((o) => (
               <tr key={o.id}><td>{KIND[o.kind]}{o.note && <span className="sub">{o.note}</span>}</td>
@@ -49,7 +50,7 @@ export default function CatalogAdmin() {
                 <td className="small">{o.kind === "rename" ? <>«{o.to_name}»{o.to_publisher != null && `, ${o.to_publisher}`}</> : <Link to={`/software/p/${encodeURIComponent(o.to_key)}`}>{o.to_name ?? o.to_key}</Link>}</td>
                 <td className="small">{o.created_by}<span className="sub">{fmt(o.created_at)}</span></td>
                 <td className="actions"><button className="btn mini ghost danger icon" onClick={() => setDel(o)} aria-label="Отменить исправление"><Icon name="trash" size={15} /></button></td></tr>))}
-            </tbody></table></div>)}
+            </tbody></StaticTable></div>)}
       </div>
       <details className="card disclosure-card"><summary><h2>Правила группировки (для опытных)</h2><span className="muted small">SQL LIKE и регулярные выражения: используются в дополнительных настройках проверки версий</span></summary>
         <RulesAdmin /></details>

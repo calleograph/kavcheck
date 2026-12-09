@@ -24,7 +24,7 @@ from ..devices.users import qualified_address
 from ..employee_protection import service as protection
 from ..inventory import core as C
 from ..inventory import model as M
-from ..inventory.query import PeopleColumns, people_counts, people_where
+from ..inventory.query import PeopleColumns, RegistryOrder, people_counts, people_order, people_where
 from ..inventory import logon_import, owners
 from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource, utcnow
 from ..search import column_like
@@ -500,7 +500,7 @@ async def set_owner(aid: int, body: OwnerBody, request: Request, ix: Ix = Depend
     return {"owner_id": person.id, "owner": person.name, "version": asset.version}
 
 
-class PeoplePage(PeopleColumns):
+class PeoplePage(PeopleColumns, RegistryOrder):
     q: str = Field(default="", max_length=200)
     with_bi: bool = True
     offset: int = Field(default=0, ge=0)
@@ -513,7 +513,7 @@ async def people(filters: Annotated[PeoplePage, Query()], ix: Ix = Depends(inv_c
     q, offset, limit = filters.q, filters.offset, filters.limit
     w = people_where(q, filters, ix.acc)
     total = (await db.execute(select(func.count()).select_from(InvPerson).where(*w))).scalar_one()
-    rows = (await db.execute(select(InvPerson).where(*w).order_by(InvPerson.active.desc(), InvPerson.name, InvPerson.id).offset(offset).limit(limit))).scalars().all()
+    rows = (await db.execute(select(InvPerson).where(*w).order_by(*people_order(filters.sort, filters.desc, ix.acc)).offset(offset).limit(limit))).scalars().all()
     counts = await people_counts(db, [p.id for p in rows], ix.acc)
     bi = []
     if q.strip() and filters.with_bi and ix.su.is_analyst and offset == 0:

@@ -10,6 +10,7 @@ import { Icon } from "../components/Icons";
 import { ProductPicker, type PickedProduct } from "../components/ProductPicker";
 import { ReportButton } from "../components/FilterBar";
 import { QuickReportPanel } from "../components/QuickReport";
+import { StaticTable } from "../components/TableSort";
 import { useToast } from "../components/Toast";
 import { ProductVulns } from "../components/VdbBits";
 import { Empty, HiddenNote, PageHead, SkelRows, Spectrum, BackLink } from "../components/ui";
@@ -78,17 +79,17 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
         {p.scheme === "dpkg" && <span className="muted small">Пакеты Linux: версия без эпохи и ревизии пакета</span>}
         {p.transform && <span className="muted small">Нумерация приведена к обычной ({p.transform === "java" ? "8.0.4010.7 → 8.0.401" : "3.12.3150.0 → 3.12.3"})</span>}</div>
       <div className="table-scroll">
-        <table className="table">
+        <StaticTable className="table">
           <thead><tr><th>Версия</th><th>Ветка</th><th>Платформа</th><th>Записи реестра</th><th className="num">Компьютеров</th><th><span className="sr-only">Действия</span></th></tr></thead>
           <tbody>
             {p.versions.map((v) => {
               const on = sel?.version === v.version;
               return (
                 <tr key={`${v.version}|${v.scheme}`} className={`${on ? "sel" : ""} ${hover && (v.branch || "∅") === hover ? "hot" : ""}`}>
-                  <td className="mono"><b>{v.version || "—"}</b>{v.raw[0] && v.raw[0] !== v.version && <span className="sub mono" title={v.raw.join(", ")}>{v.raw[0]}{v.raw.length > 1 ? ` и ещё ${v.raw.length - 1}` : ""}</span>}</td>
-                  <td className="mono">{v.branch || <span className="muted">—</span>}</td>
-                  <td className="small"><CompactList items={v.platform} label="платформы" /></td>
-                  <td className="small"><CompactList items={v.names} sep="; " label="названия записей" /></td>
+                  <td className="mono" data-sort={v.version_order ?? v.version}><b>{v.version || "—"}</b>{v.raw[0] && v.raw[0] !== v.version && <span className="sub mono" title={v.raw.join(", ")}>{v.raw[0]}{v.raw.length > 1 ? ` и ещё ${v.raw.length - 1}` : ""}</span>}</td>
+                  <td className="mono" data-sort={v.branch_order ?? v.branch}>{v.branch || <span className="muted">—</span>}</td>
+                  <td className="small" data-sort={v.platform.join(", ")}><CompactList items={v.platform} label="платформы" /></td>
+                  <td className="small" data-sort={v.names.join("; ")}><CompactList items={v.names} sep="; " label="названия записей" /></td>
                   <td className="num">{num(v.hosts)}</td>
                   <td className="actions">
                     <button className={`btn mini ${on ? "primary" : "ghost row-act"}`} onClick={() => setSel(on ? null : { version: v.version })} aria-pressed={on}><Icon name="monitor" size={15} />Компьютеры</button>
@@ -98,7 +99,7 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
             })}
             {!p.versions.length && <tr><td colSpan={6}><Empty icon="layers" title="Нет установок">На активных компьютерах продукт не найден. Включите показ всех устройств.</Empty></td></tr>}
           </tbody>
-        </table>
+        </StaticTable>
       </div>
       <HiddenNote hidden={hiddenTotal} days={ctx.me.activity_days} all={all} onToggle={() => setAll(!all)} />
       {whole && !sel && <HostsDrawer title={`Где установлено: ${p.name}`} lede={<>Компьютеры со всеми версиями продукта; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.</>}

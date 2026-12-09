@@ -26,7 +26,8 @@ from ..vdb.search import CatalogFilters as VdbCatalogFilters
 from ..vdb.plan import PlanFilters as VdbPlanFilters
 
 from ..eol.catalog import MappingFilters as EolMappingFilters, MatchFilters as EolMatchFilters, ProductFilters as EolProductFilters
-from ..services.catalog_filters import CatalogFilters, PublisherFilters
+from ..eol.catalog import CandidateSort as EolCandidateSort, MappingSort as EolMappingSort
+from ..services.catalog_filters import CatalogFilters, CatalogSort, PublisherFilters, PublisherSort
 from ..services.os_inventory import HostSort as OsHostSort, OsFilters, ReleaseSort as OsReleaseSort
 from ..search import clean
 
@@ -371,6 +372,8 @@ class QuickHosts(QuickScope):
     connected_to: CalendarDate | None = None
     online_state: OnlineState = ""
     inactive_only: bool = False
+    host_sort: Literal["", "name", "ip", "os", "group", "last_connected", "activity", "online"] = ""
+    host_desc: bool = False
     sections: list[Literal["software", "vulns", "protection", "eol", "events", "hardware"]] = Field(default_factory=list)     # пусто: по выбранным — все разделы, по условиям страницы — только защита
     bases_days: int = Field(default=3, ge=1, le=90)
     scan_days: int = Field(default=30, ge=1, le=365)
@@ -389,6 +392,8 @@ class ProtectionColumns(BaseModel):
 
 
 class QuickProtection(QuickScope, ProtectionColumns):
+    protection_sort: Literal["", "risk", "name", "online", "av", "rtp", "last_connected", "bases", "scan"] = ""
+    protection_desc: bool = True
     problem: str = Field(default="", pattern=r"^(|ok|hw|no_av|rtp_off|infected|bases_old|license|scan_old|reboot|hw_cpu|hw_ram)$")
     hw_level: Literal["", "critical", "warning"] = ""
     product: str = Field(default="", max_length=64)
@@ -406,6 +411,8 @@ class QuickProtection(QuickScope, ProtectionColumns):
 
 
 class SecurityEventColumns(BaseModel):
+    event_sort: Literal["at", "host", "type", "threat", "object", "user"] = "at"
+    event_desc: bool = True
     event_from: str = Field(default="", max_length=45)
     event_to: str = Field(default="", max_length=45)
     computer: str = Field(default="", max_length=200)
@@ -469,6 +476,12 @@ class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, 
     state: Literal["", "supported", "eol", "installed"] = ""
     catalog_sort: Literal["name", "category", "releases", "supported", "installed"] = "name"
     catalog_desc: bool = False
+    finding_sort: Literal["", "severity", "eol_from", "title", "release", "hosts", "source"] = ""
+    finding_desc: bool = True
+    mapping_sort: EolMappingSort = "created_at"
+    mapping_desc: bool = True
+    candidate_sort: EolCandidateSort = "hosts"
+    candidate_desc: bool = True
     statuses: list[Literal["eol", "extended", "upcoming", "undetermined"]] = Field(default_factory=lambda: ["eol", "extended", "upcoming"], min_length=1)
     finding: dict | None = None                           # одна находка: {source_id, kind, subject, version} — отчёт по устройствам из боковой панели
     kinds: list[Literal["app", "os"]] = Field(default_factory=lambda: ["app", "os"], min_length=1)
@@ -490,6 +503,8 @@ class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, 
 
 
 class TriageColumns(BaseModel):
+    triage_sort: Literal["vuln", "scope", "status", "basis", "updated", "review"] = "updated"
+    triage_desc: bool = True
     q: str = Field(default="", max_length=200)
     vuln: str = Field(default="", max_length=200)
     subject: str = Field(default="", max_length=200)
@@ -603,8 +618,10 @@ class QuickCatalog(Params, CatalogFilters, PublisherFilters, OsFilters):
     publisher: str = Field("", max_length=160)
     roots: bool = False
     components: bool = False
-    catalog_sort: Literal["hosts", "name", "publisher", "versions", "first_seen"] = "hosts"
+    catalog_sort: CatalogSort = "hosts"
     catalog_desc: bool = True
+    publisher_sort: PublisherSort = "max_hosts"
+    publisher_desc: bool = True
     os_sort: OsReleaseSort | OsHostSort | Literal[""] = ""
     os_desc: bool | None = None
     connected_from: CalendarDate | None = None
@@ -618,6 +635,8 @@ class QuickCatalog(Params, CatalogFilters, PublisherFilters, OsFilters):
 
 
 class QuickBi(Params, BiPeopleColumns, BiDeviceColumns, BiMatchColumns):
+    bi_sort: str = Field(default="", max_length=20)
+    bi_desc: bool = False
     """BI: вид отчёта и фильтры страницы (поиск, источник BI, отбор, ОС, личные, сотрудник, устройство)."""
     view: str = Field(default="owners", pattern=r"^(owners|people|matches|history|unknown|discrepancies|problems)$")
     q: str = Field(default="", max_length=200)
@@ -651,6 +670,8 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
     view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|parallel|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
     run: str = Field(default="", max_length=40)
+    audit_sort: str = Field(default="", max_length=24)
+    audit_desc: bool = False
     q: str = Field(default="", max_length=200)
     category: str = Field(default="", pattern=r"^(|user|admin|service|temp|contractor|undefined)$")
     code: str = Field(default="", max_length=24)
@@ -674,6 +695,10 @@ class QuickInv(Params):
     """Инвентаризация: вид отчёта и отбор страницы (те же параметры, что у списка оборудования); scope_ids проставляет сервер (область учёта пользователя)."""
     view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
     q: str = Field(default="", max_length=300)
+    asset_sort: str = Field(default="", max_length=42)
+    asset_desc: bool = False
+    registry_sort: str = Field(default="", max_length=20)
+    registry_desc: bool = False
     inv_no_q: str = Field(default="", max_length=120)
     asset_name_q: str = Field(default="", max_length=200)
     serial_q: str = Field(default="", max_length=120)
@@ -776,6 +801,7 @@ class QuickHunt(Params):
     q: str = Field(default="", max_length=200)
     zone: str = Field(default="", max_length=120)
     coverage: bool = False
+    job_columns: PtJobColumns | None = None
 
     @field_validator("statuses")
     @classmethod
@@ -855,6 +881,8 @@ class DetectionColumns(BaseModel):
     action_q: str = Field(default="", max_length=200)
     event_from: CalendarDate | None = None
     event_to: CalendarDate | None = None
+    detection_sort: Literal["at", "device", "threat", "action"] = "at"
+    detection_desc: bool = True
 
 
 class QuickDetections(Params, DetectionColumns):

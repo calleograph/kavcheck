@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Сотрудники учёта: список с числом закреплённых единиц по ролям, перенос из адресной книги, карточка — оборудование по ролям, история закреплений, снятие при увольнении. */
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -9,7 +10,7 @@ import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../../components/Infinite";
 import { CheckAll, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
-import { BackLink, Empty, SkelRows } from "../../components/ui";
+import { BackLink, Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt } from "../../util";
 import { StBadge, shortLabel, useInv } from "./InvBits";
 import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
@@ -32,7 +33,9 @@ export default function InvPeople({ ctx }: { ctx: Ctx }) {
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 300); return () => window.clearTimeout(t); }, [q]);
   const filters = columnFilterValues(params, PEOPLE_COLUMNS, "linked_role", "person_source", "person_state");
   const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
-  const list = useInfinite<Person>("inv-people", [aq, filters], (offset, limit) => inv.people({ q: aq, ...filters, offset, limit, with_bi: false }) as unknown as Promise<Chunk<Person>>);
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
+  const list = useInfinite<Person>("inv-people", [aq, filters, order], (offset, limit) => inv.people({ q: aq, ...filters, ...order, offset, limit, with_bi: false }) as unknown as Promise<Chunk<Person>>);
   const options = [["linked_role", "Роль закрепления", meta.roles], ["person_source", "Источник", PEOPLE_SOURCES], ["person_state", "Состояние сотрудника", PEOPLE_STATES]] as const;
   const chips = [...columnFilterChips(PEOPLE_COLUMNS, filters, set), ...options.flatMap(([key, label, values]) => filters[key]
     ? [{ id: key, label: `${label}: ${values[filters[key]] ?? filters[key]}`, onRemove: () => set(key, "") }] : [])];
@@ -65,8 +68,9 @@ export default function InvPeople({ ctx }: { ctx: Ctx }) {
         onReset={() => { setQ(""); setParams(new URLSearchParams(), { replace: true }); }}
         onRefresh={list.reload} refreshing={list.refreshing} report={{
           onClick: () => rep.open(q || chips.length ? ["people"] : ["people", "by_person", "by_resp", "owner_history"],
-            { q: aq, people_columns: filters }, "Оборудование по сотрудникам"), disabled: q !== aq || list.refreshing, title: "Отчёт по сотрудникам" }} />
-      <div className="table-scroll">{list.initial ? <SkelRows cols={4} /> : <table className="table virt"><thead><tr><th>Сотрудник</th><th className="hide-sm">Подразделение</th><th>Закреплено</th><th className="hide-sm">Источник</th></tr></thead>
+            { q: aq, people_columns: filters, registry_sort: order.sort, registry_desc: order.desc }, "Оборудование по сотрудникам"), disabled: q !== aq || list.refreshing, title: "Отчёт по сотрудникам" }} />
+      <div className="table-scroll">{list.initial ? <SkelRows cols={4} /> : <table className="table virt"><thead><tr>{[["name", "Сотрудник", ""], ["dept", "Подразделение", "hide-sm"], ["linked", "Закреплено", ""], ["source", "Источник", "hide-sm"]].map(([key, label, cls]) =>
+            <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}</tr></thead>
         <tbody><VirtualRows list={list} colSpan={4} estimate={48} row={(p) => <tr className={p.active ? "" : "muted"}>
           <td><Link to={`/inventory/people/${p.id}`}>{p.name}</Link>{!p.active && <span className="badge">не работает</span>}<span className="sub">{[p.email, p.title].filter(Boolean).join(" · ")}</span></td>
           <td className="hide-sm small">{p.dept}</td>
@@ -123,9 +127,9 @@ export function PersonPage({ ctx }: { ctx: Ctx }) {
       <div className="card flush"><div className="card-head"><h2>Закреплённое оборудование ({p.assets.length})</h2><div className="spacer" />
         {can("docs") && p.assets.length > 0 && <button className="btn mini" onClick={() => nav(`/inventory/docs/new?kind=return&ids=${ids.join(",")}&from=${p.id}`)}>Оформить возврат{sel.count ? ` (${sel.count})` : ""}</button>}
         {can("people") && p.assets.length > 0 && <button className="btn mini ghost" onClick={() => void clear()}>Снять без акта</button>}</div>
-        {p.assets.length ? <div className="table-scroll"><table className="table compact"><thead><tr><CheckAll all={sel.allOf(p.assets.map((a) => a.id))} some={sel.someOf(p.assets.map((a) => a.id))} onToggle={() => sel.toggleMany(p.assets.map((a) => a.id))} /><th>Инв. номер</th><th>Наименование</th><th>Роль</th><th>Статус</th><th className="hide-sm">Местоположение</th></tr></thead>
+        {p.assets.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><CheckAll all={sel.allOf(p.assets.map((a) => a.id))} some={sel.someOf(p.assets.map((a) => a.id))} onToggle={() => sel.toggleMany(p.assets.map((a) => a.id))} /><th>Инв. номер</th><th>Наименование</th><th>Роль</th><th>Статус</th><th className="hide-sm">Местоположение</th></tr></thead>
           <tbody>{p.assets.map((a) => <tr key={a.id} className={sel.has(a.id) ? "sel" : ""}><td className="check"><input type="checkbox" checked={sel.has(a.id)} onChange={() => sel.toggle(a.id)} aria-label={`Выбрать ${a.inv_no}`} /></td>
-            <td><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link></td><td>{shortLabel(a)}<span className="sub mono">{a.serial}</span></td><td className="small">{a.roles.join(", ")}</td><td><StBadge st={a.st_cls} label={a.status} /></td><td className="hide-sm small">{a.location}</td></tr>)}</tbody></table></div>
+            <td><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link></td><td>{shortLabel(a)}<span className="sub mono">{a.serial}</span></td><td className="small">{a.roles.join(", ")}</td><td><StBadge st={a.st_cls} label={a.status} /></td><td className="hide-sm small">{a.location}</td></tr>)}</tbody></StaticTable></div>
           : <p className="muted small pad">За сотрудником ничего не закреплено.</p>}
       </div>
       <div className="card mt"><h2>История закреплений</h2>

@@ -15,8 +15,9 @@ from ..inventory import geography as G
 from ..inventory import model as M
 from ..inventory.owners import public_candidates
 from ..inventory.overview import read_overview
-from ..inventory.query import (CountColumns, Filters, LicenseColumns, PeopleColumns, count_where, document_where, license_assignments,
-                               license_state, license_where, people_counts, people_where, where_of)
+from ..inventory.query import (CountColumns, Filters, LicenseColumns, PeopleColumns, asset_order, count_order, count_where,
+                               document_order, document_where, license_assignments, license_order, license_state, license_where,
+                               people_counts, people_order, people_where, where_of)
 from ..ksc.driver import KscError
 from ..models import InvAsset, InvAssetCity, InvCount, InvCountItem, InvDoc, InvDocItem, InvGeo, InvHistory, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource
 from ..services.resources import RES
@@ -126,6 +127,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
         tables, metrics, tabs = [], [], None
         sub, selection_total, dbip_attribution = "", None, False
         today = date.today()
+        registry_order = (p.get("registry_sort", ""), p.get("registry_desc", False))
         props = list((await db.execute(select(InvProp).where(InvProp.active.is_(True), InvProp.in_list.is_(True)).order_by(InvProp.sort))).scalars())
         pcols = [col(f"p.{x.code}", x.name) for x in props]
 
@@ -158,6 +160,8 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
 
         elif view in ("registry", "computers", "stock", "repair", "warranty", "writtenoff", "components"):
             extra, order = [], [InvAsset.inv_no]
+            if view in ("registry", "computers") and p.get("asset_sort"):
+                order = await asset_order(db, p["asset_sort"], p.get("asset_desc", False), acc)
             q = dict(p)
             if view == "computers":
                 q["cls"] = q.get("cls") or ",".join(M.COMPUTERS)
@@ -273,7 +277,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 w = await where_of(db, f, acc, cfg) + G.geo_where(geo_filters, ctx.now)
             pairs = (await db.execute(select(InvAsset, InvGeo, InvAssetCity).outerjoin(InvGeo, G.selection(source_ids))
                                       .outerjoin(InvAssetCity, cities.selection(source_ids)).where(*w)
-                                      .order_by(InvAsset.inv_no, InvAsset.id).limit(ctx.max_rows))).all()
+                                      .order_by(*G.geography_order(*registry_order, ctx.now)).limit(ctx.max_rows))).all()
             if card and not pairs:
                 raise KscError("no_data", "Карточка не найдена или вне вашей области учёта")
             names = await C.names_for(db, [a for a, _, _ in pairs], props=False)
@@ -521,7 +525,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
         elif view in ("licenses", "license_usage"):
             state_filter = p.get("license_state", "")
             w = license_where(p.get("q", ""), state_filter, today, cfg.license_days, LicenseColumns.model_validate(p.get("license_columns") or {}))
-            lics = (await db.execute(select(InvLicense).where(*w).order_by(InvLicense.name, InvLicense.id).limit(ctx.max_rows))).scalars().all()
+            lics = (await db.execute(select(InvLicense).where(*w).order_by(*license_order(*registry_order, today, cfg.license_days)).limit(ctx.max_rows))).scalars().all()
             rid = {x for lc in lics for x in (lc.type_id, lc.supplier_id)} - {None}
             refs = dict((await db.execute(select(InvRef.id, InvRef.name).where(InvRef.id.in_(rid)))).all()) if rid else {}
             resp = dict((await db.execute(select(InvPerson.id, InvPerson.name).where(InvPerson.id.in_({lc.resp_id for lc in lics} - {None})))).all()) if lics else {}
@@ -548,7 +552,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             w = people_where(p.get("q", ""), filters, acc)
             selection_total = await db.scalar(select(func.count()).select_from(InvPerson).where(*w))
             people = (await db.execute(select(InvPerson).where(*w)
-                                       .order_by(InvPerson.active.desc(), InvPerson.name, InvPerson.id).limit(ctx.max_rows))).scalars().all()
+                                       .order_by(*people_order(*registry_order, acc)).limit(ctx.max_rows))).scalars().all()
             counts = await people_counts(db, [person.id for person in people], acc)
             source_labels = {"manual": "Вручную", "bi": "BI", "hier": "Адресная книга", "ad": "AD"}
             data = [{"name": person.name, "login": person.login, "email": person.email, "title": person.title, "dept": person.dept,
@@ -563,7 +567,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             w = document_where(acc, actor, kind=p.get("doc_kind", ""), status=p.get("status", ""), q=p.get("q", ""), open_only=p.get("doc_open_only", False),
                                doc_no=p.get("doc_no", ""), doc_party=p.get("doc_party", ""), date_from=_date(p.get("date_from")), date_to=_date(p.get("date_to")),
                                doc_items_min=p.get("doc_items_min"), doc_items_max=p.get("doc_items_max"))
-            docs = (await db.execute(select(InvDoc).where(*w).order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).limit(ctx.max_rows))).scalars().all()
+            docs = (await db.execute(select(InvDoc).where(*w).order_by(*document_order(*registry_order)).limit(ctx.max_rows))).scalars().all()
             cnt = dict((await db.execute(select(InvDocItem.doc_id, func.count()).where(InvDocItem.doc_id.in_([d.id for d in docs])).group_by(InvDocItem.doc_id))).all()) if docs else {}
             pids = {x for d in docs for x in (d.from_person_id, d.to_person_id)} - {None}
             ppl = dict((await db.execute(select(InvPerson.id, InvPerson.name).where(InvPerson.id.in_(pids)))).all()) if pids else {}
@@ -581,7 +585,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             w = count_where(acc, filters)
             selection_total = await db.scalar(select(func.count()).select_from(InvCount).where(*w))
             rows = (await db.execute(select(InvCount, InvLocation.path).outerjoin(InvLocation, InvLocation.id == InvCount.location_id)
-                                     .where(*w).order_by(InvCount.created_at.desc(), InvCount.id.desc()).limit(ctx.max_rows))).all()
+                                     .where(*w).order_by(*count_order(*registry_order)).limit(ctx.max_rows))).all()
             data = [{"no": c.no, "name": c.title, "location": path or "Все местоположения",
                      "cls": ", ".join(M.CLS_RU.get(key, key) for key in c.cls.split(",") if key),
                      "status": M.COUNT_STATUS_RU.get(c.status, c.status), "expected": (c.stats or {}).get("expected"),

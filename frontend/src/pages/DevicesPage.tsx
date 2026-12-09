@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type DevicesStatus, type DeviceCard, type DeviceRow } from "../api";
@@ -188,9 +189,9 @@ function CardModal({ id, service, onClose, ctx }: { id: string; service: boolean
         <p className="muted small">{d.limits}</p>
         <h3 className="h3">Программы и ОС без поддержки производителя</h3>
         {d.eol.length === 0 ? <p className="muted">Не найдено (или сопоставление с базой endoflife.date ещё не рассчитано).</p> : (
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
             <tbody>{d.eol.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td><EolSev f={f} /></td><td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.eol_label}, ветка {f.eol_release}</span></td>
-              <td><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></table></div>)}
+              <td><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></StaticTable></div>)}
         <p className="small"><Link to="/eol">Раздел EOL</Link> · {plural(d.eol.length, "проблема", "проблемы", "проблем")} поддержки: {d.eol.length}</p>
       </>}
     </Modal>

@@ -1,7 +1,7 @@
 """Общий отбор снимка аудита для раздела и отчётов."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.orm import aliased
 
 from ..models import AdAuditAccount as A
@@ -10,10 +10,65 @@ from ..models import AdAuditFinding as F
 from ..models import AdAuditRun as R
 from ..models import AdPwdEvent as E
 from ..search import any_of, clean, column_like
+from .checks import CATEGORY_RU
 from .columns import AccountColumns, EventColumns, FindingColumns
 from .group_scope import without_groups
 
 ACCOUNT_VIEWS = ("enabled", "disabled", "locked", "must_change", "expired", "new", "pne", "privileged", "inactive", "never", "with_findings", "reset", "no_logs_op")
+ACCOUNT_SORTS = ("name", "login", "category", "state", "pwd_last_set", "last_logon", "pwd_age", "idle", "created", "risk", "findings")
+FINDING_SORTS = ("severity", "login", "category", "title", "basis", "first_seen", "decision")
+EVENT_SORTS = ("at", "kind", "target", "by", "dc", "success")
+
+
+def _order(column, desc):
+    return (column.desc() if desc else column.asc()).nulls_last()
+
+
+def _category_order(column):
+    return func.lower(case(CATEGORY_RU, value=column, else_=column))
+
+
+def account_order(at, sort, desc):
+    state = case((A.enabled.is_(False), "отключена"), (A.locked.is_(True), "заблокирована"),
+                 (A.expires <= at, "истёк срок действия"), else_="активна")
+    column = {"name": func.lower(A.name), "login": func.lower(A.login), "category": _category_order(A.category),
+              "state": state, "pwd_last_set": A.pwd_last_set, "last_logon": A.last_logon, "pwd_age": A.pwd_age,
+              "idle": A.idle_days, "created": A.created, "risk": A.max_sev, "findings": A.findings_n}.get(sort, A.login)
+    return _order(column, desc), A.login, A.guid
+
+
+FINDING_COLUMNS = {"severity": F.sev_rank, "login": func.lower(F.login), "category": _category_order(F.category),
+                   "title": func.lower(F.title), "basis": func.lower(F.basis), "first_seen": F.first_seen,
+                   "decision": case({"open": "открыто", "in_progress": "в работе", "fixed": "отмечено устранённым",
+                                     "exception": "согласованное исключение"}, value=D.state)}
+
+
+def finding_order(sort, desc):
+    fallback = (F.sev_rank.desc(), F.runs_n.desc(), F.login, F.id)
+    return (_order(FINDING_COLUMNS[sort], desc), *fallback) if sort in FINDING_COLUMNS else fallback
+
+
+async def domain_finding_index(db, stmt, domain, sort, desc):
+    """Место доменного замечания среди отсортированных строк до пагинации."""
+    if sort not in FINDING_COLUMNS:
+        return 0
+    column = FINDING_COLUMNS[sort]
+    if sort == "decision":
+        before = column.is_not(None)
+    else:
+        raw = domain[{"severity": "sev_rank", "category": "category_ru"}.get(sort, sort)]
+        value = datetime.fromisoformat(raw) if sort == "first_seen" else func.lower(literal(raw)) if isinstance(raw, str) else raw
+        before = column > value if desc else column < value
+    return (await db.execute(select(func.count()).select_from(stmt.where(before).subquery()))).scalar_one()
+
+
+def event_order(sort, desc):
+    def qualified(domain, login):
+        return func.lower(case((domain != "", domain + "\\" + login), else_=login))
+
+    column = {"kind": case((E.kind == "reset", "сброс"), else_="смена"), "target": qualified(E.target_domain, E.target), "by": qualified(E.by_domain, E.by),
+              "dc": func.lower(E.dc), "success": E.success}.get(sort, E.at)
+    return _order(column, desc), E.at.desc(), E.id
 
 
 def scope_exclusions(table, groups=(), ous=()):

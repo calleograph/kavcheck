@@ -4,6 +4,8 @@
 если внешняя база нашла совпадение; подтверждённое KSC и предварительное совпадение по версии различаются полем `verdict`."""
 from __future__ import annotations
 
+from ..search import any_field
+
 SEV_RU = {"critical": "Критическая", "high": "Высокая", "warning": "Средняя и ниже"}
 SEV_ORDER = {"critical": 3, "high": 2, "warning": 1}
 
@@ -102,3 +104,26 @@ def groups(rows: list[dict], eol: list[dict] | None = None, sample: int = 3) -> 
 def group_rows(rows: list[dict], product: str, version: str) -> list[dict]:
     k = group_key(product, version)
     return [r for r in rows if group_key(r["product"], r["version"]) == k]
+
+
+def select_groups(groups: list[dict], query: str, verdict: str, sort: str, desc: bool) -> list[dict]:
+    hit = any_field(query)
+    selected = [g for g in groups if (not verdict or g[verdict] > 0) and
+                (hit is None or hit(g["product"], g["version"], *g["sample"]))]
+    keys = {
+        "product": lambda g: (g["product"].casefold(), g["version"]),
+        "severity": lambda g: SEV_ORDER[g["severity"]],
+        "cves": lambda g: g["cves"], "kev": lambda g: g["kev"],
+        "eol": lambda g: (g["eol"] or {}).get("status") or "",
+        "sample": lambda g: g["sample"], "sources": lambda g: g["detected_by"],
+    }
+    return sorted(selected, key=keys[sort], reverse=desc) if sort else selected
+
+
+def order_items(rows: list[dict], sort: str, desc: bool) -> list[dict]:
+    keys = {
+        "severity": lambda r: SEV_ORDER[r["severity"]],
+        "key": lambda r: r["keys"], "sources": lambda r: r["detected_by"],
+        "verdict": lambda r: r["verdict_ru"].casefold(),
+    }
+    return sorted(rows, key=keys[sort], reverse=desc) if sort else rows

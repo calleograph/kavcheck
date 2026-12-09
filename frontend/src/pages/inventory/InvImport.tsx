@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Импорт из Excel/CSV: файл → сопоставление столбцов (предложено по заголовкам) → проверка без записи (сколько создать, изменить, ошибки по строкам) → импорт с отчётом. */
 import { useRef, useState } from "react";
 import type { ApiError } from "../../api";
@@ -62,7 +63,7 @@ export default function InvImport({ ctx }: { ctx: Ctx }) {
           <div className="meter"><span className="l">Пропущено</span><span className={`v ${res.skipped ? "warn-text" : ""}`}>{num(res.skipped)}</span></div>
         </div>
         {(res.created_refs.refs + res.created_refs.locations + res.created_refs.people) > 0 && <p className="small">Новых значений справочников: {res.created_refs.refs}, местоположений: {res.created_refs.locations}, сотрудников: {res.created_refs.people}.</p>}
-        {res.errors.length > 0 && <div className="table-scroll"><table className="table compact"><thead><tr><th>Строка</th><th>Причина</th></tr></thead><tbody>{res.errors.map((e, i) => <tr key={i}><td className="num">{e.row}</td><td>{e.error}</td></tr>)}</tbody></table></div>}
+        {res.errors.length > 0 && <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Строка</th><th>Причина</th></tr></thead><tbody>{res.errors.map((e, i) => <tr key={i}><td className="num">{e.row}</td><td>{e.error}</td></tr>)}</tbody></StaticTable></div>}
       </div>}
     </div>
   );

@@ -495,6 +495,19 @@ def geo_field(field: str, now: datetime):
     return case((expired_geoip(now), None), else_=value) if field in GEOIP_FIELDS else value
 
 
+def geography_order(sort: str, desc: bool, now: datetime):
+    a = InvAsset
+    address = select(InvLocation.path).where(InvLocation.id == a.location_id).scalar_subquery()
+    site = select(InvLocation.path).where(InvLocation.id == InvGeo.result["site_id"].as_integer()).scalar_subquery()
+    columns = {"name": func.lower(func.coalesce(func.nullif(a.name, ""), func.nullif(a.hostname, ""), a.inv_no)),
+               "account": func.lower(func.coalesce(func.nullif(InvAssetCity.city, ""), address)),
+               "network": func.lower(func.coalesce(site, func.nullif(geo_field("city", now), ""),
+                                                   func.nullif(geo_field("region", now), ""), func.nullif(geo_field("country", now), ""))),
+               "observed": InvGeo.observed_at, "inv_no": a.inv_no}
+    column = columns.get(sort, a.inv_no)
+    return [(column.desc() if desc else column.asc()).nulls_last(), a.inv_no, a.id]
+
+
 def network_point(now: datetime):
     return and_(geo_field("lat", now).is_not(None), geo_field("lon", now).is_not(None))
 

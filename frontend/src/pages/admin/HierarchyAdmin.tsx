@@ -1,3 +1,4 @@
+import { sortLocalRows, StaticTable, useTableOrder } from "../../components/TableSort";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type HierAdmin, type HierCheck, type SettingsValues } from "../../api";
@@ -6,7 +7,7 @@ import { downloadHierarchyFile } from "../../hierExport";
 import { maskMatcher } from "../../mask";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { SkelRows, TagInput } from "../../components/ui";
+import { SkelRows, SortTh, TagInput } from "../../components/ui";
 import { fmt, num } from "../../util";
 
 const STATUS: Record<string, [string, string]> = { ok: ["опубликован", "ok"], failed: ["не удался", "err"], rejected: ["не опубликован", "warn"], running: ["идёт сбор", "accent"] };
@@ -26,6 +27,7 @@ export default function HierarchyAdmin() {
   const [display, setDisplay] = useState("");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
+  const { sort, desc, onSort } = useTableOrder("");
   const [toast, show] = useToast();
   const file = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api.hier.admin().then((x) => { setD(x); setS(x.settings); setMap((x.settings.dept_map as unknown as Record<string, string>) ?? {}); setErr(""); }).catch((e) => setErr((e as ApiError).message)), []);
@@ -43,8 +45,9 @@ export default function HierarchyAdmin() {
   Object.keys(map).forEach((k) => { if (!seen.has(k)) seen.set(k, 0); });                       // правила для названий, которых в последней выгрузке нет, остаются в таблице
   const rawMatch = maskMatcher(filter);
   const displayMatch = maskMatcher(display);
-  const rows = [...seen.entries()].filter(([raw, n]) => (!rawMatch || rawMatch(raw)) && (!displayMatch || displayMatch(map[raw] || raw)) &&
+  const matches = [...seen.entries()].filter(([raw, n]) => (!rawMatch || rawMatch(raw)) && (!displayMatch || displayMatch(map[raw] || raw)) &&
     (!min || n >= Number(min)) && (!max || n <= Number(max))).sort((a, b) => Number(!!map[b[0]]) - Number(!!map[a[0]]) || b[1] - a[1]);
+  const rows = sort ? sortLocalRows(matches, ([raw, n]) => sort === "count" ? n : sort === "display" ? map[raw] || raw : raw, desc) : matches;
   const exportNames = () => {
     const csvCell = (value: string | number) => {
       const text = String(value);
@@ -158,7 +161,9 @@ export default function HierarchyAdmin() {
           count={{ n: rows.length, noun: ["название", "названия", "названий"] }}
           report={{ onClick: exportNames, title: "Скачать CSV по текущим фильтрам и значениям редактора", disabled: !rows.length }} />
         {!rows.length ? <p className="muted small">{seen.size ? "По этим условиям подразделений нет." : "Подразделений в выгрузке пока нет."}</p> : <div className="table-scroll"><table className="table compact">
-          <thead><tr><th>Как написано в почте</th><th className="num">Человек</th><th>Как показывать</th></tr></thead>
+          <thead><tr><SortTh k="raw" label="Как написано в почте" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="count" label="Человек" sort={sort} desc={desc} onSort={onSort} className="num" />
+            <SortTh k="display" label="Как показывать" sort={sort} desc={desc} onSort={onSort} /></tr></thead>
           <tbody>{rows.slice(0, 300).map(([raw, n]) => <tr key={raw}><td>{raw}</td><td className="num">{n ? num(n) : <span className="muted">—</span>}</td>
             <td><input value={map[raw] ?? ""} onChange={(e) => setMap({ ...map, [raw]: e.target.value })} placeholder={raw} aria-label={`Как показывать «${raw}»`} /></td></tr>)}</tbody></table></div>}
         {rows.length > 300 && <p className="muted small">Показано 300 из {num(rows.length)}. В CSV войдут все подходящие строки.</p>}
@@ -168,13 +173,13 @@ export default function HierarchyAdmin() {
 
       <div className="card flush">
         <div className="card-head"><h2>История снимков</h2><span className="muted small">последние 40; публикуется только успешный и не «усохший»</span></div>
-        {!d.snapshots.length ? <p className="muted small pad">Сборов ещё не было.</p> : <div className="table-scroll flat"><table className="table compact">
+        {!d.snapshots.length ? <p className="muted small pad">Сборов ещё не было.</p> : <div className="table-scroll flat"><StaticTable className="table compact">
           <thead><tr><th>Начало</th><th>Запуск</th><th>Результат</th><th className="num">Записей</th><th className="num hide-sm">После очистки</th><th className="num hide-sm">Ошибок</th></tr></thead>
           <tbody>{d.snapshots.map((x) => { const [t, c] = STATUS[x.status] ?? [x.status, ""]; return (
             <tr key={x.id}><td className="nowrap">{fmt(x.started_at)}</td><td className="small">{TRIGGER[x.trigger] ?? x.trigger}{x.by && <span className="sub">{x.by}</span>}</td>
               <td className="small"><span className={`badge ${c}`}>{t}</span><span className="sub">{x.message}</span>
                 {(x.warnings.length > 0 || x.errors.length > 0) && <details className="others"><summary>Замечания: {x.warnings.length + x.errors.length}</summary><ul>{[...x.warnings, ...x.errors].map((w, i) => <li key={i} className="small">{w}</li>)}</ul></details>}</td>
-              <td className="num">{num(x.raw_n)}</td><td className="num hide-sm">{x.kept != null ? num(x.kept) : "—"}</td><td className="num hide-sm">{x.errors_n || "—"}</td></tr>); })}</tbody></table></div>}
+              <td className="num">{num(x.raw_n)}</td><td className="num hide-sm">{x.kept != null ? num(x.kept) : "—"}</td><td className="num hide-sm">{x.errors_n || "—"}</td></tr>); })}</tbody></StaticTable></div>}
       </div>
       {toast}
     </div>

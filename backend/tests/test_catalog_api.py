@@ -35,7 +35,13 @@ async def test_catalog_query_and_overrides(client, app):
     assert (await client.get("/api/v1/catalog", params={"q": "chrome"})).json()["total"] == 1
     p = (await client.get("/api/v1/catalog/products/google-chrome")).json()
     assert p["versions"][0]["version"] == "120.0" and p["builtin"]
+    assert p["versions"][0]["version_order"] == p["versions"][0]["branch_order"] == 0
     assert (await client.get("/api/v1/catalog/publishers")).json()["items"][0]["publisher"] == "Google"
+    sorted_page = await client.get("/api/v1/catalog/publishers", params={"sort": "top", "desc": "false", "limit": 1})
+    assert sorted_page.status_code == 200 and sorted_page.json()["items"][0]["publisher"] == "Igor Pavlov"
+    preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_catalog", "source_ids": [src["id"]],
+        "params": {"view": "publishers", "publisher_sort": "top", "publisher_desc": False}})
+    assert preview.status_code == 200 and preview.json()["items"][0]["publisher"] == "Igor Pavlov"
     s = (await client.get("/api/v1/catalog/search", params={"q": "zip"})).json()["items"]
     assert s[0]["key"] == "7-zip"
     o = await client.post("/api/v1/catalog/overrides", json={"kind": "split", "from_key": "google-chrome", "match_names": ["Google Chrome Beta"], "to_name": "Chrome Beta"})

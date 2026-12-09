@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type Rule } from "../../api";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
@@ -27,14 +28,14 @@ export default function RulesAdmin() {
       {err && !edit && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="table-scroll">
         {!items ? <SkelRows rows={2} cols={5} /> : (
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Продукт</th><th>Шаблон LIKE</th><th>Отбор пакетов</th><th>Ветка из имени</th><th>Статус</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{items.map((r) => (
               <tr key={r.key}><td><b>{r.name}</b><span className="sub mono">{r.key}{r.builtin ? ", встроенное" : ""}</span></td><td className="mono">{r.name_like}</td><td className="mono small">{r.name_regex}</td><td className="mono small">{r.branch_regex ?? "—"}</td>
                 <td>{r.enabled ? <span className="badge ok">включено</span> : <span className="badge warn">выключено</span>}</td>
                 <td className="actions"><button className="btn mini ghost icon" aria-label={`Изменить правило ${r.name}`} onClick={() => { setErr(""); setEdit({ ...r }); setIsNew(false); }}><Icon name="edit" size={15} /></button>{!r.builtin && <button className="btn mini ghost danger icon" aria-label={`Удалить правило ${r.name}`} onClick={() => setDel(r)}><Icon name="trash" size={15} /></button>}</td></tr>))}
             </tbody>
-          </table>)}
+          </StaticTable>)}
       </div>
       {edit && (
         <Modal title={isNew ? "Новое правило группировки" : `Правило «${edit.name}»`} onClose={() => setEdit(null)} wide

@@ -7,13 +7,18 @@ import { FilterBar } from "../../components/FilterBar";
 import { ConfirmDialog } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../../components/Infinite";
+import { useTableOrder } from "../../components/TableSort";
 import { useToast } from "../../components/Toast";
-import { Empty, SkelRows } from "../../components/ui";
+import { Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt } from "../../util";
 
 const LEVEL: Record<string, [string, string]> = { debug: ["отладка", "outline"], info: ["сведения", ""], warn: ["предупреждение", "warn"], error: ["ошибка", "err"] };
 const CATEGORY: Record<string, string> = { auth: "Вход", ksc: "Источники KSC", report: "Отчёты", catalog: "Каталог программ", worker: "Фоновые задачи", admin: "Администрирование", system: "Система", bi: "BI-выгрузки", hier: "Иерархия предприятия", adaudit: "Аудит домена" };
 const RANGES: [string, string][] = [["1h", "За час"], ["24h", "За сутки"], ["7d", "За 7 дней"], ["30d", "За 30 дней"], ["all", "За всё время"]];
+const JOURNAL_HEADERS = [["at", "Время"], ["level", "Уровень"], ["category", "Категория"], ["event", "Событие"],
+  ["user", "Пользователь"], ["source", "Источник"], ["message", "Сообщение"], ["duration_ms", "мс"]];
+const AUDIT_HEADERS = [["at", "Время"], ["actor", "Кто"], ["action", "Действие"], ["target", "Объект"],
+  ["details", "Подробности"], ["result", "Результат"], ["ip", "IP"], ["duration_ms", "мс"]];
 
 const LOG_COLUMNS: ColumnFilter[] = [
   { key: "ip", label: "IP-адрес" }, { key: "ms_min", end: "ms_max", label: "Длительность, мс", type: "number" },
@@ -61,7 +66,9 @@ export function JournalAdmin() {
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
   const filters = { q: applied, level, category, range: range === "custom" ? "all" : range,
     since: range === "custom" ? isoTime(since) : undefined, until: range === "custom" ? isoTime(until) : undefined };
-  const list = useInfinite<JournalRow>("journal", [filters, columns.key], (offset, limit) => api.admin.journal({ ...filters, ...columns.values, offset, limit }) as unknown as Promise<Chunk<JournalRow>>);
+  const { sort, desc, onSort } = useTableOrder("at", true);
+  const selection = { ...columns.values, table_sort: sort, table_desc: Number(desc) };
+  const list = useInfinite<JournalRow>("journal", [filters, selection], (offset, limit) => api.admin.journal({ ...filters, ...selection, offset, limit }) as unknown as Promise<Chunk<JournalRow>>);
   const data = list.extra as { errors_24h?: number } | null;
   const chips = [...columns.chips,
     ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []),
@@ -88,14 +95,14 @@ export function JournalAdmin() {
         count={{ n: list.initial ? null : list.total, noun: ["событие", "события", "событий"] }} onRefresh={list.reload} refreshing={list.refreshing}
         extra={<><Link className="link-btn small" to="/admin?tab=logs&type=journal">Настройки хранения</Link>
           <AdminReportButton view="journal" title="журнал событий" className="btn primary mini report-btn"
-            disabled={q !== applied || columns.editing || list.refreshing} params={{ ...filters, journal_columns: columns.values }} /></>} />
+            disabled={q !== applied || columns.editing || list.refreshing} params={{ ...filters, journal_columns: selection }} /></>} />
       {data && (data.errors_24h ? <div className="alert error"><Icon name="alert" /><div className="alert-body">За последние сутки ошибок: <b>{data.errors_24h}</b>. <button className="link-btn" onClick={() => { setLevel("error"); setRange("24h"); }}>Показать только их</button></div></div>
         : <div className="alert ok"><Icon name="checkCircle" /><div className="alert-body">За последние сутки ошибок нет.</div></div>)}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table compact virt">
-            <thead><tr><th>Время</th><th>Уровень</th><th>Категория</th><th>Событие</th><th>Пользователь</th><th>Источник</th><th>Сообщение</th><th className="num">мс</th></tr></thead>
+            <thead><tr>{JOURNAL_HEADERS.map(([key, label]) => <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} className={key === "duration_ms" ? "num" : ""} />)}</tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={34} row={(r) => { const [l, c] = LEVEL[r.level] ?? [r.level, ""]; return (
                 <tr onClick={(e) => { if (!(e.target as HTMLElement).closest("pre")) setOpen(open === r.id ? null : r.id); }} className="clickable" aria-expanded={open === r.id}>
@@ -122,7 +129,9 @@ export function AuditAdmin() {
   const [, setParams] = useSearchParams();
   useEffect(() => { const t = window.setTimeout(() => setApplied({ q, action }), 300); return () => window.clearTimeout(t); }, [q, action]);
   const filters = { ...applied, since: isoTime(since), until: isoTime(until) };
-  const list = useInfinite<AuditRow>("audit", [filters, columns.key], (offset, limit) => api.admin.audit({ ...filters, ...columns.values, offset, limit }) as unknown as Promise<Chunk<AuditRow>>);
+  const { sort, desc, onSort } = useTableOrder("at", true);
+  const selection = { ...columns.values, table_sort: sort, table_desc: Number(desc) };
+  const list = useInfinite<AuditRow>("audit", [filters, selection], (offset, limit) => api.admin.audit({ ...filters, ...selection, offset, limit }) as unknown as Promise<Chunk<AuditRow>>);
   const periodChips = [since && { id: "since", label: `Время с ${fmt(isoTime(since))}`, onRemove: () => setSince("") }, until && { id: "until", label: `Время по ${fmt(isoTime(until))}`, onRemove: () => setUntil("") }].filter((x) => !!x);
   const reset = () => {
     setQ(""); setAction(""); setSince(""); setUntil("");
@@ -140,12 +149,12 @@ export function AuditAdmin() {
         onReset={reset} count={{ n: list.initial ? null : list.total, noun: ["действие", "действия", "действий"] }} onRefresh={list.reload} refreshing={list.refreshing}
         extra={<><Link className="link-btn small" to="/admin?tab=logs&type=audit">Настройки хранения</Link>
           <AdminReportButton view="audit" title="журнал действий" className="btn primary mini report-btn"
-            disabled={q !== applied.q || action !== applied.action || columns.editing || list.refreshing} params={{ ...filters, audit_columns: columns.values }} /></>} />
+            disabled={q !== applied.q || action !== applied.action || columns.editing || list.refreshing} params={{ ...filters, audit_columns: selection }} /></>} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table compact virt">
-            <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Подробности</th><th>Результат</th><th>IP</th><th className="num">мс</th></tr></thead>
+            <thead><tr>{AUDIT_HEADERS.map(([key, label]) => <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} className={key === "duration_ms" ? "num" : ""} />)}</tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={36} row={(r) => <tr><td className="nowrap">{fmt(r.at)}</td><td>{r.actor}</td><td><span className="nowrap">{actionRu(r.action)}</span><span className="sub mono">{r.action}</span></td><td>{r.target_type}<span className="sub mono nowrap" title={r.target_id}>{r.target_id.slice(0, 12)}</span></td><td className="small audit-details" title={r.details ? JSON.stringify(r.details) : undefined}>{detailsText(r.details)}</td>
                 <td>{r.result === "success" ? <span className="badge ok">успех</span> : <span className="badge warn">{r.result === "denied" ? "отказ" : "ошибка"}</span>}</td><td className="mono small nowrap">{r.ip ?? ""}</td><td className="num">{r.duration_ms ?? ""}</td></tr>} />

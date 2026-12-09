@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type BiBulkOp, type BiBulkPlan, type BiMatchItem } from "../../api";
@@ -10,7 +11,7 @@ import { ListFoot, VirtualRows, keep, useInfinite, useKept } from "../../compone
 import { biDeviceLink } from "../../components/OwnerBlock";
 import { CheckAll, QuickReportPanel, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
-import { Dock, Empty, Segmented, SkelRows } from "../../components/ui";
+import { Dock, Empty, Segmented, SkelRows, SortTh } from "../../components/ui";
 import { fmt, fmtDate, num, plural } from "../../util";
 
 // «Требуют решения» (ключ "") = «Ручное решение» + «Точные»: в панели не повторяется, ключ остаётся у API для отчётов и ссылок
@@ -54,7 +55,9 @@ export default function Matches({ ctx }: { ctx: Ctx }) {
   const sel = useRowSel<number>();
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
   useEffect(() => { sel.clear(); }, [applied, level, columns.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = useInfinite<BiMatchItem>("bi:matches", [applied, level, tick, columns.key], (offset, limit) => api.bi.matches({ ...columns.values, q: applied, level, offset, limit }), 50);
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
+  const list = useInfinite<BiMatchItem>("bi:matches", [applied, level, tick, columns.key, order], (offset, limit) => api.bi.matches({ ...columns.values, ...order, q: applied, level, offset, limit }), 50);
   const counts = (list.extra as { counts?: Record<string, number> } | null)?.counts ?? {};
   const admin = ctx.me.user.is_admin;
   const act = async (m: BiMatchItem, decision: "confirm" | "reject" | "reset") => {
@@ -83,7 +86,8 @@ export default function Matches({ ctx }: { ctx: Ctx }) {
       ) : (
         <table className="table">
           <thead><tr>{admin && <CheckAll all={sel.allOf(ids)} some={sel.someOf(ids)} onToggle={() => sel.toggleMany(ids)} label="Отметить все загруженные" />}
-            <th>Устройство BI</th><th>Компьютер KSC</th><th>Уровень и основание</th><th className="hide-md">Решение</th>{admin && <th />}</tr></thead>
+            {[["device", "Устройство BI", ""], ["host", "Компьютер KSC", ""], ["level", "Уровень и основание", ""], ["decision", "Решение", "hide-md"]]
+              .map(([key, label, cls]) => <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}{admin && <th />}</tr></thead>
           <tbody>
             <VirtualRows list={list} colSpan={admin ? 6 : 4} row={(m) => <tr key={m.id} className={`${sel.has(m.id) ? "sel" : ""}${["stale", "inactive", "history"].includes(m.level) ? " row-stale" : ""}`.trim() || undefined}>
               {admin && <td className="check"><input type="checkbox" checked={sel.has(m.id)} onChange={() => sel.toggle(m.id)} aria-label={`Отметить ${m.device} → ${m.host_name}`} /></td>}
@@ -114,7 +118,7 @@ export default function Matches({ ctx }: { ctx: Ctx }) {
     </Dock>}
     {bulk && <BulkDialog bulk={bulk} onClose={() => setBulk(null)} onDone={(op) => { setBulk(null); sel.clear(); setTick((x) => x + 1);
       show(op.status === "done" ? `${ACT_DONE[op.action]}: ${num(op.changed)}${op.total > op.changed ? ` (пропущено уже в этом состоянии: ${num(op.total - op.changed)})` : ""}` : `Операция не завершена: ${op.error}`, op.status === "done" ? "ok" : "error"); }} />}
-    {report && <QuickReportPanel kind="quick_bi" title="Отчёт: сопоставления BI и KSC" options={{ scope: false, bi: true }} params={{ ...(level === "unmatched" ? {} : columns.values), view: "matches", level, q: applied || undefined }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
+    {report && <QuickReportPanel kind="quick_bi" title="Отчёт: сопоставления BI и KSC" options={{ scope: false, bi: true }} params={{ ...(level === "unmatched" ? {} : columns.values), bi_sort: order.sort, bi_desc: order.desc, view: "matches", level, q: applied || undefined }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     {toast}
   </>);
 }
@@ -155,8 +159,8 @@ function BulkDialog({ bulk, onClose, onDone }: { bulk: Bulk; onClose: () => void
             <div><dt>Спорные случаи</dt><dd>{num(plan.disputed_n)} — несколько активных записей с близкими датами, противоречия или недостаточно данных; не входят в операцию, остаются на ручное решение</dd></div>
             <div><dt>Без актуального компьютера</dt><dd>{num(plan.inactive_n)} — ни одна запись KSC не подключалась за период активности; не подтверждаются</dd></div></>}</dl>
         {plan.sample.length > 0 && <><h3 className="mt">Примеры{plan.n > plan.sample.length ? ` (первые ${plan.sample.length} из ${num(plan.n)})` : ""}</h3>
-          <div className="table-scroll bulk-sample"><table className="table compact"><thead><tr><th>Устройство BI</th><th>Компьютер KSC</th><th className="hide-sm">Источник KSC</th><th className="hide-sm">Подключение</th></tr></thead>
-            <tbody>{plan.sample.map((r, i) => <tr key={i}><td className="nowrap">{r.device}</td><td className="nowrap">{r.host_name}</td><td className="small hide-sm">{r.ksc_source}</td><td className="small hide-sm nowrap">{fmtDate(r.last_connected)}</td></tr>)}</tbody></table></div></>}
+          <div className="table-scroll bulk-sample"><StaticTable className="table compact"><thead><tr><th>Устройство BI</th><th>Компьютер KSC</th><th className="hide-sm">Источник KSC</th><th className="hide-sm">Подключение</th></tr></thead>
+            <tbody>{plan.sample.map((r, i) => <tr key={i}><td className="nowrap">{r.device}</td><td className="nowrap">{r.host_name}</td><td className="small hide-sm">{r.ksc_source}</td><td className="small hide-sm nowrap">{fmtDate(r.last_connected)}</td></tr>)}</tbody></StaticTable></div></>}
       </div>}
       {op && <div className="bulk-run" role="status" aria-live="polite">
         <p className="bulk-n">{op.status === "running" ? <>Выполняется… <b>{num(op.done)}</b> из {num(op.total)}</> : op.status === "done" ? <>Готово: <b>{num(op.changed)}</b> изменено</> : <>Ошибка: {op.error}</>}</p>

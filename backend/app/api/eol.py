@@ -168,7 +168,7 @@ async def product(name: str, su: SessionUser = Depends(require_user), srcs: list
 @router.get("/infra")
 async def infra(q: str = Query("", max_length=200), kind: str = Query("", pattern=r"^(app|os)?$"), product: str = Query("", max_length=120), publisher: str = Query("", max_length=200),
                 severity: str = Query("", pattern=r"^(critical|high|warning)?$"), status: str = Query("", pattern=r"^(eol|extended|upcoming|unknown|undetermined)?$"), zone: str = Query("", max_length=40),
-                source_id: str = Query("", max_length=40), all_hosts: bool = False, sort: str = Query("hosts", pattern=r"^(hosts|severity|eol_from|title|release)$"), desc: bool = True,
+                source_id: str = Query("", max_length=40), all_hosts: bool = False, sort: str = Query("hosts", pattern=r"^(hosts|severity|eol_from|title|release|source)$"), desc: bool = True,
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope),
                 db: AsyncSession = Depends(get_db), columns: EolFindingColumns = Depends()):
     """Программы и ОС инфраструктуры с закончившейся или приближающейся датой окончания поддержки (по каждому источнику отдельно; в режиме «Все источники» у каждой записи указан источник)."""
@@ -213,8 +213,9 @@ class MappingIn(BaseModel):
 
 @router.get("/mappings")
 async def mappings(offset: int = Query(0, ge=0), limit: int | None = Query(None, ge=1, le=200),
-                   cols: E.MappingFilters = Depends(), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    return await E.mappings(db, cols=cols, offset=offset, limit=limit)
+                   sort: E.MappingSort = "created_at", desc: bool = True, cols: E.MappingFilters = Depends(),
+                   su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    return await E.mappings(db, cols=cols, offset=offset, limit=limit, sort=sort, desc=desc)
 
 
 @router.post("/mappings", status_code=201)
@@ -248,14 +249,13 @@ async def del_mapping(mid: str, su: SessionUser = Depends(require_analyst), db: 
 
 @router.get("/unmatched")
 async def unmatched(q: str = Query("", max_length=200), view: str = Query("both", pattern=r"^(both|unmatched|ambiguous)$"),
-                    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=300), cols: E.MatchFilters = Depends(),
+                    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=300), sort: E.CandidateSort = "hosts", desc: bool = True, cols: E.MatchFilters = Depends(),
                     su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Программы без соответствия и спорные кандидаты EOL."""
-    if view == "ambiguous":
-        return await E.candidates(db, srcs, q=q, cols=cols, ambiguous=True, offset=offset, limit=limit)
-    out = await E.candidates(db, srcs, q=q, cols=cols, offset=offset, limit=limit)
+    options = dict(q=q, cols=cols, offset=offset, limit=limit, sort=sort, desc=desc)
+    out = await E.candidates(db, srcs, ambiguous=view == "ambiguous", **options)
     if view == "both":
-        out["ambiguous"] = (await E.candidates(db, srcs, q=q, cols=cols, ambiguous=True, offset=offset, limit=limit))["items"]
+        out["ambiguous"] = (await E.candidates(db, srcs, ambiguous=True, **options))["items"]
     return out
 
 

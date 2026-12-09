@@ -1,3 +1,4 @@
+import { StaticTable, sortLocalRows, useTableOrder } from "../../components/TableSort";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, type ApiError, type SettingsValues, type SystemStatus, type TechJob, type TechLevel, type TechRes, type TechService, type TechState } from "../../api";
@@ -6,7 +7,7 @@ import { FilterBar } from "../../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../../components/ExpandRow";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
-import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
+import { Empty, Segmented, SkelRows, SortTh, Tabs } from "../../components/ui";
 import { ago, bytes, fmt, fmtTs, num, versionLabel } from "../../util";
 import ComponentsAdmin from "./ComponentsAdmin";
 
@@ -175,7 +176,7 @@ function ServiceTable({ s, compact, onOpen }: { s: TechState; compact?: boolean;
   return (
     <div className="card flush">
       <div className="card-head"><h2>Службы и контейнеры</h2><span className="muted small">{s.helper.available ? `сведения Docker — помощник на сервере, ${s.helper.age_s != null ? ago(s.helper.age_s) : "—"}` : "сведений Docker нет: помощник обновлений не запущен — показаны пульсы служб"}</span></div>
-      <div className="table-scroll flat"><table className="table compact">
+      <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr>{!compact && <ExpandTh />}<th>Служба</th><th>Контейнер</th><th>Функции</th><th className="num">CPU</th><th>Память</th><th className="hide-sm">Работает</th></tr></thead>
         <tbody>{s.services.map((x) => (
           <Fragment key={x.key}><tr>
@@ -188,7 +189,7 @@ function ServiceTable({ s, compact, onOpen }: { s: TechState; compact?: boolean;
             <td className="small hide-sm nowrap">{x.container?.started_at ? fmt(x.container.started_at) : x.started_at ? fmt(x.started_at) : "—"}{x.heartbeat_age_s != null && <span className="sub">пульс {ago(x.heartbeat_age_s)}</span>}</td></tr>
             {!compact && <ExpandedRow id={`sv-${x.key}`} open={ex.has(x.key)} colSpan={7}><ServiceDetail x={x} onOpen={onOpen} /></ExpandedRow>}
           </Fragment>))}</tbody>
-      </table></div>
+      </StaticTable></div>
       <div className="pad-x pad-b"><Explain>Состояние контейнера (Docker «running», «healthy») и работа его функций проверяются отдельно: контейнер может быть исправным, а worker при этом не продвигать задания — это видно в столбце «Функции» и на вкладке «Задания и Worker». CPU контейнера считается в долях одного ядра: 100 % — одно ядро занято полностью; рядом — доля всего сервера.</Explain></div>
     </div>
   );
@@ -207,8 +208,8 @@ function ServiceDetail({ x, onOpen }: { x: TechService; onOpen?: (t: string) => 
       {c?.error && <XItem label="Ошибка Docker" wide><span className="bad-text">{c.error}</span></XItem>}
       {r.high_since && <XItem label="Высокая нагрузка">непрерывно с {fmtTs(r.high_since)} ({secs(Date.now() / 1000 - r.high_since)})</XItem>}
     </XGrid>
-    {r.top.length > 0 && <><h4 className="mt-sm">Процессы контейнера</h4><table className="table compact"><thead><tr><th>PID</th><th>Процесс</th><th className="num">CPU</th><th className="num">Потоки</th><th className="num">Память</th></tr></thead>
-      <tbody>{r.top.map((p) => <tr key={p.pid}><td className="mono small">{p.pid}</td><td className="mono small">{p.name}</td><td className="num">{pct(p.cpu_pct)}</td><td className="num">{p.threads}</td><td className="num">{bytes(p.rss)}</td></tr>)}</tbody></table></>}
+    {r.top.length > 0 && <><h4 className="mt-sm">Процессы контейнера</h4><StaticTable className="table compact"><thead><tr><th>PID</th><th>Процесс</th><th className="num">CPU</th><th className="num">Потоки</th><th className="num">Память</th></tr></thead>
+      <tbody>{r.top.map((p) => <tr key={p.pid}><td className="mono small">{p.pid}</td><td className="mono small">{p.name}</td><td className="num">{pct(p.cpu_pct)}</td><td className="num">{p.threads}</td><td className="num" data-sort={p.rss}>{bytes(p.rss)}</td></tr>)}</tbody></StaticTable></>}
     {onOpen && <div className="row tight mt-sm"><button type="button" className="btn mini" onClick={() => onOpen("journal")}>Журнал событий</button></div>}
   </>);
 }
@@ -254,14 +255,14 @@ function Resources({ s }: { s: TechState }) {
     </div>
     <div className="card flush">
       <div className="card-head"><h2>Контейнеры: CPU и память</h2></div>
-      <div className="table-scroll flat"><table className="table compact">
+      <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr><th>Служба</th><th>CPU</th><th>Память / лимит</th><th className="hide-sm">Пик</th><th className="hide-sm num">Процессы · потоки</th><th className="hide-md">OOM</th></tr></thead>
         <tbody>{s.services.map((x) => <tr key={x.key}><td><b>{x.title}</b><span className="sub small">{x.res.source || "нет сведений"}{x.res.at ? `, ${ago(Math.round(Date.now() / 1000 - x.res.at))}` : ""}</span></td>
           <td className="small"><CpuOf r={x.res} cpus={s.host?.cpus} />{x.res.high_since && <span className="sub warn-text">высокая нагрузка {secs(Date.now() / 1000 - x.res.high_since)}</span>}</td>
           <td className="small"><MemOf r={x.res} total={s.host?.mem_total} /></td><td className="small hide-sm">{bytes(x.res.mem_peak)}</td>
           <td className="num small hide-sm">{x.res.pids ?? x.container?.pids ?? "—"} · {x.res.threads ?? "—"}</td>
           <td className="small hide-md">{x.res.oom_kill || x.container?.oom_killed ? <span className="bad-text">да{x.res.oom_kill ? ` (${x.res.oom_kill})` : ""}</span> : "нет"}</td></tr>)}</tbody>
-      </table></div>
+      </StaticTable></div>
     </div>
     <div className="split even">
       <div className="card flush">
@@ -319,13 +320,21 @@ function Jobs({ s }: { s: TechState }) {
   const j = s.jobs, c = j.counts;
   const groups = ["", ...Object.keys(j.groups).filter((g) => j.items.some((i) => i.group === g) || j.by_kind.some((k) => k.group === g))];
   const f = columns.values;
-  const items = j.items.filter((i) => (!grp || i.group === grp) &&
+  const { sort, desc, onSort } = useTableOrder("");
+  const matching = j.items.filter((i) => (!grp || i.group === grp) &&
     (!st || (st === "running" ? ["running", "captured"].includes(i.state) : st === "problem" ? i.stalled || i.state === "expired" : i.state === st)) &&
     (!f.exact_state || f.exact_state === i.state) &&
     containsPart(f.job_name, i.kind_ru, i.scope) && containsPart(f.reason, i.reason, i.state_ru) &&
     containsPart(f.stage, i.stage, i.progress) && containsPart(f.executor, i.executor, i.owner, i.lane) &&
     within(i.wait_s, f.wait_min, f.wait_max) && within(i.duration_s, f.duration_min, f.duration_max) &&
     within(i.progress_age_s, f.progress_min, f.progress_max) && within(i.heartbeat_age_s, f.pulse_min, f.pulse_max));
+  const jobHeaders = [
+    ["kind_ru", "Задание", ""], ["state_ru", "Состояние", ""], ["stage", "Этап", ""], ["wait_s", "Ожидание", "num"],
+    ["duration_s", "Длительность", "num"], ["progress_age_s", "Ход выполнения", "num", "Последний полезный шаг"],
+    ["heartbeat_age_s", "Пульс", "num hide-sm", "Продление аренды исполнителем"], ["executor", "Исполнитель", "hide-md"],
+  ] as const;
+  const column = jobHeaders.find(([key]) => key === sort)?.[0];
+  const items = column ? sortLocalRows(matching, (job) => job[column], desc) : matching;
   const stats = momentCols.values;
   const timings = j.by_kind.filter((k) => (!grp || k.group === grp) && containsPart(stats.kind, k.kind_ru) &&
     within(k.n, stats.count_min, stats.count_max) && within(k.failed, stats.failed_min, stats.failed_max) &&
@@ -367,7 +376,8 @@ function Jobs({ s }: { s: TechState }) {
             i.wait_s, i.duration_s, i.progress_age_s, i.heartbeat_age_s, i.executor, i.lane, i.res?.cpu_pct, i.res?.mem])) }} />
       {!items.length ? <Empty icon="checkCircle" title={j.items.length ? "Нет заданий с этим отбором" : "Сейчас заданий нет"}>Завершённые — в истории ниже.</Empty> : (
         <div className="table-scroll flat"><table className="table compact">
-          <thead><tr><ExpandTh /><th>Задание</th><th>Состояние</th><th>Этап</th><th className="num">Ожидание</th><th className="num">Длительность</th><th className="num" title="Последний полезный шаг: порция, этап, запрос к KSC">Ход выполнения</th><th className="num hide-sm" title="Продление аренды исполнителем">Пульс</th><th className="hide-md">Исполнитель</th></tr></thead>
+          <thead><tr><ExpandTh />{jobHeaders.map(([key, label, cls, title]) =>
+            <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} title={title} />)}</tr></thead>
           <tbody>{items.map((i) => <JobRow key={i.id} i={i} ex={ex} />)}</tbody>
         </table></div>)}
       <div className="pad-x pad-b"><Explain title="Почему живой пульс не значит, что задание работает">Исполнитель продлевает аренду задания отдельным циклом каждые ~30 с, даже если само задание остановилось — ждёт ответа SQL Server, бесконечно считает или зависло. Поэтому отдельно показан «ход выполнения» — время последнего полезного шага (порция данных, этап, запрос к KSC). Пульс свежий, а хода нет дольше порога — задание, вероятно, зависло. «Ожидает исполнителя» — задание стоит в очереди ограничителя и аренды не держит; причина ожидания берётся из самого планировщика (какие задания занимают места, предел памяти), а не из загрузки процессора.</Explain></div>
@@ -380,9 +390,9 @@ function Jobs({ s }: { s: TechState }) {
           onReset={() => setSp((p) => { momentCols.clear(p); return p; })}
           report={{ disabled: exporting || momentCols.editing, title: "Скачать обезличенную выборку времени выполнения в CSV",
             onClick: () => void download("timings", timings.map((k) => [k.kind_ru, k.n, k.failed, k.avg_s, k.max_s, k.wait_avg_s])) }} />
-        {!timings.length ? <p className="muted small pad">Завершённых заданий по этим условиям нет.</p> : <div className="table-scroll flat"><table className="table compact">
+        {!timings.length ? <p className="muted small pad">Завершённых заданий по этим условиям нет.</p> : <div className="table-scroll flat"><StaticTable className="table compact">
           <thead><tr><th>Тип</th><th className="num">Раз</th><th className="num">Среднее</th><th className="num">Максимум</th><th className="num hide-sm">Ожидание</th></tr></thead>
-          <tbody>{timings.map((k) => <tr key={k.kind}><td>{k.kind_ru}{k.failed > 0 && <span className="sub small bad-text">с ошибкой: {k.failed}</span>}</td><td className="num">{k.n}</td><td className="num">{secs(k.avg_s)}</td><td className="num">{secs(k.max_s)}</td><td className="num hide-sm">{secs(k.wait_avg_s)}</td></tr>)}</tbody></table></div>}
+          <tbody>{timings.map((k) => <tr key={k.kind}><td>{k.kind_ru}{k.failed > 0 && <span className="sub small bad-text">с ошибкой: {k.failed}</span>}</td><td className="num">{k.n}</td><td className="num" data-sort={k.avg_s}>{secs(k.avg_s)}</td><td className="num" data-sort={k.max_s}>{secs(k.max_s)}</td><td className="num hide-sm" data-sort={k.wait_avg_s}>{secs(k.wait_avg_s)}</td></tr>)}</tbody></StaticTable></div>}
       </div>
       <div className="card flush">
         <div className="card-head"><h2>Последние завершённые</h2></div>
@@ -440,21 +450,21 @@ function Pg({ s }: { s: TechState }) {
     </div>
     <div className="card flush">
       <div className="card-head wrap"><h2>Долгие запросы и транзакции</h2><div className="spacer" /><label className="check small"><input type="checkbox" checked={sql} onChange={(e) => setSql(e.target.checked)} />Показать текст запросов (обезличенный: значения заменены на «?»)</label></div>
-      {!(p.long?.length || p.long_xact?.length) ? <p className="muted small pad">Запросов дольше 30 с и транзакций дольше минуты нет.</p> : <div className="table-scroll flat"><table className="table compact">
+      {!(p.long?.length || p.long_xact?.length) ? <p className="muted small pad">Запросов дольше 30 с и транзакций дольше минуты нет.</p> : <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr><th className="num">Длительность</th><th>Состояние</th><th>Служба</th><th>Операция</th><th className="num hide-sm">Транзакция</th></tr></thead>
-        <tbody>{[...(p.long ?? []), ...(p.long_xact ?? []).filter((x) => x.state !== "active")].map(proc)}</tbody></table></div>}
+        <tbody>{[...(p.long ?? []), ...(p.long_xact ?? []).filter((x) => x.state !== "active")].map(proc)}</tbody></StaticTable></div>}
     </div>
-    {(p.locks?.length ?? 0) > 0 && <div className="card flush"><div className="card-head"><h2>Блокировки</h2></div><div className="table-scroll flat"><table className="table compact">
+    {(p.locks?.length ?? 0) > 0 && <div className="card flush"><div className="card-head"><h2>Блокировки</h2></div><div className="table-scroll flat"><StaticTable className="table compact">
       <thead><tr><th>Ожидает</th><th className="num">Сколько</th><th>Мешает</th><th>Состояние мешающего</th></tr></thead>
-      <tbody>{p.locks!.map((lk, i) => <tr key={i}><td className="small"><b>{svc(lk.waiting)}</b><span className="sub">{lk.waiting.kind}{lk.waiting.table ? ` · ${lk.waiting.table}` : ""}</span></td><td className="num">{secs(lk.waiting.query_s)}</td>
-        <td className="small"><b>{svc(lk.holder)}</b><span className="sub">{lk.holder.kind || "—"}{lk.holder.table ? ` · ${lk.holder.table}` : ""}</span></td><td className="small">{lk.holder.state || "—"}{lk.holder.xact_s ? <span className="sub">транзакция {secs(lk.holder.xact_s)}</span> : null}</td></tr>)}</tbody></table></div></div>}
+      <tbody>{p.locks!.map((lk, i) => <tr key={i}><td className="small"><b>{svc(lk.waiting)}</b><span className="sub">{lk.waiting.kind}{lk.waiting.table ? ` · ${lk.waiting.table}` : ""}</span></td><td className="num" data-sort={lk.waiting.query_s}>{secs(lk.waiting.query_s)}</td>
+        <td className="small"><b>{svc(lk.holder)}</b><span className="sub">{lk.holder.kind || "—"}{lk.holder.table ? ` · ${lk.holder.table}` : ""}</span></td><td className="small">{lk.holder.state || "—"}{lk.holder.xact_s ? <span className="sub">транзакция {secs(lk.holder.xact_s)}</span> : null}</td></tr>)}</tbody></StaticTable></div></div>}
     {(p.autovacuum?.length ?? 0) > 0 && <div className="alert"><Icon name="info" /><div className="alert-body">Сейчас идёт autovacuum: {p.autovacuum!.map((a) => `${a.table} (${secs(a.query_s)})`).join(", ")}.</div></div>}
     <div className="card flush">
       <div className="card-head"><h2>Крупнейшие таблицы</h2><span className="muted small">оценка числа строк — по статистике PostgreSQL, без COUNT(*); замер {fmtTs(p.tables?.at)}</span></div>
-      <div className="table-scroll flat"><table className="table compact">
+      <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr><th>Таблица</th><th className="num">Всего</th><th className="num hide-sm">Индексы</th><th className="num">Строк ≈</th><th className="num">Мёртвых</th><th className="hide-md">Vacuum / analyze</th></tr></thead>
-        <tbody>{(p.tables?.items ?? []).slice(0, 25).map((t) => <tr key={t.table}><td className="mono small">{t.table}</td><td className="num">{bytes(t.total)}</td><td className="num hide-sm">{bytes(t.indexes)}</td><td className="num">{num(t.rows_est)}</td>
-          <td className={`num ${t.dead_pct >= 20 && t.dead > 10000 ? "warn-text" : ""}`}>{pct(t.dead_pct, 1)}</td><td className="small hide-md">{fmt(t.last_vacuum)}<span className="sub">{fmt(t.last_analyze)}</span></td></tr>)}</tbody></table></div>
+        <tbody>{(p.tables?.items ?? []).slice(0, 25).map((t) => <tr key={t.table}><td className="mono small">{t.table}</td><td className="num" data-sort={t.total}>{bytes(t.total)}</td><td className="num hide-sm" data-sort={t.indexes}>{bytes(t.indexes)}</td><td className="num">{num(t.rows_est)}</td>
+          <td className={`num ${t.dead_pct >= 20 && t.dead > 10000 ? "warn-text" : ""}`}>{pct(t.dead_pct, 1)}</td><td className="small hide-md" data-sort={t.last_vacuum}>{fmt(t.last_vacuum)}<span className="sub">{fmt(t.last_analyze)}</span></td></tr>)}</tbody></StaticTable></div>
       <div className="pad-x pad-b"><Explain>Мёртвые строки — версии, оставшиеся после изменений и удалений; их убирает autovacuum. Высокая доля (больше 20 % на крупной таблице) замедляет чтение и раздувает диск — проверьте, не держит ли долгая транзакция очистку. Подробная диагностика выполняется не чаще раза в 30 с (активность) и 10 минут (размеры).</Explain></div>
     </div>
   </>);
@@ -467,7 +477,7 @@ function Sources({ s, onOpen }: { s: TechState; onOpen: (t: string) => void }) {
   return (<>
     <div className="card flush">
       <div className="card-head"><h2>Kaspersky Security Center</h2><div className="spacer" /><button type="button" className="btn mini ghost" onClick={() => onOpen("sources")}>Источники данных</button></div>
-      {!s.sources.ksc.length ? <Empty icon="database" title="Источники KSC не добавлены" /> : <div className="table-scroll flat"><table className="table compact">
+      {!s.sources.ksc.length ? <Empty icon="database" title="Источники KSC не добавлены" /> : <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr><th>Источник</th><th>Соединение</th><th>Данные (чтение KSC)</th><th className="hide-sm">Каталог программ</th><th className="hide-md">EOL · пользователи</th><th>Сейчас</th><th>Доступность</th></tr></thead>
         <tbody>{s.sources.ksc.map((k) => <tr key={k.id}><td><b>{k.name}</b>{!k.active && <span className="badge ml">выключен</span>}{k.ksc_version && <span className="sub small">KSC {k.ksc_version}</span>}</td>
           <td className="small">{k.check_ok == null ? <span className="muted">не проверялось</span> : k.check_ok ? <span className="ok-text">проверка успешна</span> : <span className="bad-text">ошибка{k.check_error ? `: ${k.check_error}` : ""}</span>}<span className="sub">{fmt(k.check_at)}</span></td>
@@ -478,17 +488,17 @@ function Sources({ s, onOpen }: { s: TechState; onOpen: (t: string) => void }) {
           <td className="small hide-md">{k.eol.error ? <span className="bad-text">ошибка EOL</span> : fmt(k.eol.at)}<span className="sub">опрос {fmt(k.devices.at)}{k.devices.error ? " — ошибка" : ""}</span></td>
           <td className="small">{k.current.length ? k.current.map((c) => <span key={c} className="block">{c}</span>) : <span className="muted">—</span>}</td>
           <td className="small nowrap">{(() => { const p = pings[k.id]; return p === "run" ? <span className="spin" aria-label="Проверка" /> : p ? (p.ok ? <span className="ok-text">отвечает за {p.ms} мс</span> : <span className="bad-text">{p.error}</span>)
-            : <button type="button" className="btn mini" onClick={() => void ping(k.id)} title="Лёгкая проверка (SELECT 1) — без нагрузки на SQL Server"><Icon name="plug" size={14} />Проверить</button>; })()}</td></tr>)}</tbody></table></div>}
+            : <button type="button" className="btn mini" onClick={() => void ping(k.id)} title="Лёгкая проверка (SELECT 1) — без нагрузки на SQL Server"><Icon name="plug" size={14} />Проверить</button>; })()}</td></tr>)}</tbody></StaticTable></div>}
       <div className="pad-x pad-b"><Explain>«Соединение» — результат проверки подключения (кнопка в «Источниках данных»). «Данные» — последнее успешное чтение KSC фоновым расчётом зон: соединение может проходить, а данные при этом устареть, если расчёт не выполняется.</Explain></div>
     </div>
     <div className="card flush">
       <div className="card-head"><h2>BI-выгрузки</h2><div className="spacer" /><button type="button" className="btn mini ghost" onClick={() => onOpen("sources")}>Настроить</button></div>
-      {!s.sources.bi.length ? <p className="muted small pad">BI-источники не подключены.</p> : <div className="table-scroll flat"><table className="table compact">
+      {!s.sources.bi.length ? <p className="muted small pad">BI-источники не подключены.</p> : <div className="table-scroll flat"><StaticTable className="table compact">
         <thead><tr><th>Источник</th><th>Последняя попытка</th><th>Последний успех</th><th className="hide-sm">Последний импорт</th><th className="hide-md">Следующий</th><th>Сейчас</th></tr></thead>
         <tbody>{s.sources.bi.map((b) => <tr key={b.id}><td><b>{b.name}</b>{!b.active && <span className="badge ml">выключен</span>}<span className="sub small mono">{b.smb ?? (b.kind === "upload" ? "загрузка файла" : b.kind)}</span></td>
           <td className="small">{fmt(b.last_try_at)}{b.last_error && <span className="sub bad-text">{b.last_error}</span>}</td><td className="small">{fmt(b.last_ok_at)}</td>
           <td className="small hide-sm">{b.last ? <>{b.last.status_ru}<span className="sub">{num(b.last.rows)} записей · {num(b.last.persons)} сотрудников · {num(b.last.devices)} устройств</span></> : "—"}</td>
-          <td className="small hide-md">{fmt(b.next_run_at)}</td><td className="small">{b.now ?? <span className="muted">—</span>}</td></tr>)}</tbody></table></div>}
+          <td className="small hide-md">{fmt(b.next_run_at)}</td><td className="small">{b.now ?? <span className="muted">—</span>}</td></tr>)}</tbody></StaticTable></div>}
       <div className="pad-x pad-b"><Explain>Страница не подключается к SMB: показаны результаты последних фоновых попыток (по расписанию или по кнопке «Получить сейчас»).</Explain></div>
     </div>
     <div className="card">

@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import type { DevSession, DevUser, DeviceCard, HostUser } from "../api";
 import { CompactList } from "./CompactList";
 import { fmt } from "../util";
@@ -38,14 +39,14 @@ export function SessionsTable({ d, max }: { d: DeviceCard; max?: number }) {
   return (
     <>
       {rows.length === 0 ? <p className="muted small">Сеансов не наблюдалось{d.observed_since ? ` с ${fmt(d.observed_since)}` : ""}: учёт сеансов начинается с обновления 0.32.0.</p> : (
-        <div className="table-scroll"><table className="table compact">
+        <div className="table-scroll"><StaticTable className="table compact">
           <thead><tr><th>Пользователь</th><th>Вход</th><th>Выход</th></tr></thead>
           <tbody>{rows.map((s, i) => <tr key={i}>
             <td><span className={`user-chip ${s.open ? "now" : ""}`}>{login(s)}</span></td>
             <td className="small">{s.start_after ? <>между {fmt(s.start_after)}<span className="sub">и {fmt(s.started_at)}</span></> : <>до {fmt(s.started_at)}<span className="sub muted">вход раньше начала наблюдений</span></>}</td>
             <td className="small">{s.open ? <><span className="badge ok">в системе</span><span className="sub muted">замечен {fmt(s.last_active_at)}</span></> : <>между {fmt(s.last_active_at)}<span className="sub">и {fmt(s.ended_at)}</span></>}</td>
           </tr>)}</tbody>
-        </table></div>)}
+        </StaticTable></div>)}
       <p className="muted small">Время — по опросам списка вошедших KSC{d.polled_at ? ` (последний ${fmt(d.polled_at)})` : ""}: точного времени входа и выхода KSC не хранит, сеанс короче интервала опроса может быть не виден.</p>
     </>
   );

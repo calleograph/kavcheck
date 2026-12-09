@@ -8,7 +8,7 @@ import { NoSource, type Ctx } from "../App";
 import { Fetched } from "../components/Common";
 import { Icon } from "../components/Icons";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
-import { Empty, PageHead, Segmented, SkelRows, Tabs } from "../components/ui";
+import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
 import { fmt, localDateBound, num } from "../util";
 
 import { DetectionAnalytics } from "./DetectionAnalytics";
@@ -134,6 +134,7 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
 
 /** Журнал событий обнаружения — непрерывный список с поиском и фильтром по результату; используется в разделе и в карточке компьютера. */
 export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat }: { ctx: Ctx; days: number; hostId?: number; group: EvFilter; threat: string; onGroup: (g: EvFilter) => void; onThreat: (t: string) => void }) {
+  const [{ sort, desc }, setSort] = useKept(`events.sort:${hostId ?? ""}`, { sort: "at", desc: true });
   const [q, setQ] = useKept(`events.q:${hostId ?? ""}`, ""); const [applied, setApplied] = useState(q);
   const [values, setValues] = useKept<Record<string, string>>(`events.filters:${hostId ?? ""}`, {});
   const [columns, setColumns] = useState(values);
@@ -141,7 +142,7 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat 
     const timer = window.setTimeout(() => { setApplied(q); setColumns(values); }, 350);
     return () => window.clearTimeout(timer);
   }, [q, values]);
-  const filters = { ...columns, event_from: localDateBound(columns.event_from), event_to: localDateBound(columns.event_to, true) };
+  const filters = { ...columns, event_from: localDateBound(columns.event_from), event_to: localDateBound(columns.event_to, true), event_sort: sort, event_desc: desc };
   const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied, filters],
     (offset, limit) => api.events.list({ ...filters, days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }, ctx.current?.id) as unknown as Promise<Chunk<SecEvent>>);
   const unsupported = (list.extra as { unsupported?: string[] } | null)?.unsupported;
@@ -181,7 +182,10 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat 
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={5} /> : (
           <table className="table virt">
-            <thead><tr><CheckAll all={sel.allOf(evIds)} some={sel.someOf(evIds)} onToggle={() => sel.toggleMany(evIds)} /><ExpandTh /><th>Время</th>{!hostId && <th>Компьютер</th>}<th>Событие</th><th>Угроза или атака</th><th>Объект</th><th className="hide-sm">Пользователь</th></tr></thead>
+            <thead><tr><CheckAll all={sel.allOf(evIds)} some={sel.someOf(evIds)} onToggle={() => sel.toggleMany(evIds)} /><ExpandTh />
+              {[["at", "Время"], ...(!hostId ? [["host", "Компьютер"]] : []), ["type", "Событие"], ["threat", "Угроза или атака"], ["object", "Объект"], ["user", "Пользователь", "hide-sm"]]
+                .map(([k, label, cls]) => <SortTh key={k} k={k} label={label} sort={sort} desc={desc} className={cls}
+                  onSort={() => setSort({ sort: k, desc: sort === k ? !desc : k === "at" })} />)}</tr></thead>
             <VirtualRows group list={list} colSpan={hostId ? 7 : 8} estimate={48} row={(e) => (
               <>
                 <tr className={sel.has(e.event_id) ? "sel" : ""}>

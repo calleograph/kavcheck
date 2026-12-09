@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "./Icons";
@@ -68,9 +69,9 @@ export function ProductVulns({ productKey, sourceId, canReport, onCheck, onHosts
         {canReport && d && d.total > 0 && <button className="btn mini primary" onClick={onCheck}><Icon name="target" size={15} />Проверить инфраструктуру ({d.total})</button>}</div>
       {err ? <div className="alert error pad"><Icon name="alert" /><div className="alert-body">{err}</div></div> : !d ? <div className="pad"><SkelRows rows={3} cols={3} /></div> : !d.total ? (
         <p className="muted small pad">Для установленных версий продукта уязвимости во внешних базах не найдены (или базы ещё не загружены: Администрирование → Источники данных → Уязвимости и EOL).</p>) : (
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Уязвимость</th><th>CVSS</th><th>Критичность</th><th>Результат</th><th>Версии на компьютерах</th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Уязвимость</th><th>CVSS</th><th>Критичность</th><th>Результат</th><th>Версии на компьютерах</th></tr></thead>
           <tbody>{d.items.map((v) => <tr key={v.key}><td><Link className="mono strong-link" to={`/vdb?tab=search&q=${encodeURIComponent(v.key)}&v=${encodeURIComponent(v.key)}`}>{v.key}</Link><span className="sub">{v.title}</span></td>
-            <td className="nowrap"><CvssCell v={v} /></td><td className="nowrap"><LevelBadge v={v} />{v.exploited && <> <Kev /></>}</td><td>{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td><td className="mono small">{v.versions.slice(0, 4).join(", ")}{v.versions.length > 4 ? "…" : ""}</td></tr>)}</tbody></table></div>)}
+            <td className="nowrap"><CvssCell v={v} /></td><td className="nowrap"><LevelBadge v={v} />{v.exploited && <> <Kev /></>}</td><td>{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td><td className="mono small">{v.versions.slice(0, 4).join(", ")}{v.versions.length > 4 ? "…" : ""}</td></tr>)}</tbody></StaticTable></div>)}
     </div>
   );
 }

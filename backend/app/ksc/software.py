@@ -11,6 +11,7 @@ from .grouping import Rule
 from .hosts import connected_bounds
 
 _SORT = {"name": "p.wstrDisplayName", "version": "p.wstrDisplayVersion", "publisher": "p.wstrPublisher", "first_seen": "p.tmFirstAppear"}
+_COUNT_SORT = {"installs": q.REGISTRY_INSTALLS, "hosts": q.REGISTRY_COMPUTERS}
 PLATFORM = {1: "Windows", 2: "Linux"}
 MAX_PRODUCTS_PER_RULE = 20_000
 
@@ -67,6 +68,14 @@ async def install_counts(client: SourceClient, product_ids: list[int], active_da
 
 async def registry_rows(client: SourceClient, *, offset: int, limit: int, sort: str, desc: bool, binary: bool = False, **filters) -> list[dict]:
     where, params = products_where(**filters)
+    if template := _COUNT_SORT.get(sort):
+        days = filters.get("active_days")
+        value = template.format(active=q._INSTALL_ACTIVE_JOIN if days else "")
+        if days:
+            params["days"] = days
+        order = f"sort_value {'DESC' if desc else 'ASC'}, p.nId"
+        sql = q.PRODUCTS_PAGE_WITH_SORT_VALUE.format(where=where, order=order, sort_value=value)
+        return await client.run(sql, {**params, "offset": offset, "limit": limit}, max_rows=limit)
     col = _SORT.get(sort, "p.wstrDisplayName")
     if binary and col != "p.tmFirstAppear":
         col = f"CONVERT(varbinary(8000), {col})"

@@ -92,7 +92,7 @@ async def build_bi(client: SourceClient | None, p: dict, ctx: Ctx) -> dict:
 
 async def _people(db, p: dict, bsid) -> dict:
     got = await R.people(db, q=p.get("q", ""), source_id=bsid, dept=p.get("dept", ""), st=p.get("state", ""),
-                         limit=LIMIT, pd=True, cols=BiPeopleColumns.model_validate(p))
+                         limit=LIMIT, pd=True, cols=BiPeopleColumns.model_validate(p), sort=p.get("bi_sort", ""), desc=p.get("bi_desc", False))
     rows = [{**x, "current": ", ".join(x["devices"]["current"]), "previous": ", ".join(x["devices"]["past"] + x["devices"]["unknown"])}
             for x in got["items"]]
     cols = [col("name", "Сотрудник"), col("email", "Рабочая почта"), col("department", "Подразделение"), col("current", "Текущие устройства"),
@@ -103,7 +103,7 @@ async def _people(db, p: dict, bsid) -> dict:
 
 async def _matches(db, p: dict, bsid) -> dict:
     got = await R.match_list(db, q=p.get("q", ""), source_id=bsid, level=p.get("level", ""), limit=LIMIT,
-                             cols=BiMatchColumns.model_validate(p), detail=False)
+                             cols=BiMatchColumns.model_validate(p), detail=False, sort=p.get("bi_sort", ""), desc=p.get("bi_desc", False))
     rows = [{**x, "match_basis": "; ".join([*x["signals"], *(i["text"] for i in x["issues"])]),
              "decision": x["decided_by"] or "автоматически"} for x in got["items"]]
     cols = [col("device", "Устройство BI"), col("device_os", "ОС"), col("bi_source", "Источник BI"), col("host_name", "Компьютер KSC"), col("ksc_source", "Источник KSC"),
@@ -119,7 +119,8 @@ async def _device_list(db, p: dict, bsid, view: str) -> tuple[list[dict], bool]:
         w.append(BiDevice.id == int(p["device_id"]))
     if p.get("person_id"):
         w.append(BiDevice.id.in_(select(BiOwner.device_id).where(BiOwner.person_id == int(p["person_id"]))))
-    ds = (await db.execute(select(BiDevice).where(*w).order_by(BiDevice.short, BiDevice.id).limit(LIMIT + 1))).scalars().all()
+    order = await R.device_order(db, p.get("bi_sort", ""), p.get("bi_desc", False))
+    ds = (await db.execute(select(BiDevice).where(*w).order_by(*order).limit(LIMIT + 1))).scalars().all()
     items = []
     for i in range(0, min(len(ds), LIMIT), 1000):
         items += await R.device_rows(db, ds[i:i + 1000], pd=True, full=True)

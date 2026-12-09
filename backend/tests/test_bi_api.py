@@ -124,14 +124,14 @@ async def test_bi_column_filters_match_api_and_report(client, app, tmp_path):
     sid, _ = await setup(client, app, tmp_path)
     await ksc(app, "KSC A", [(1, "WS-001", "Windows 10", True, True, ""), (4, "MAC-007", "", False, False, "")])
     await M.run(app.state.session_maker, uuid.UUID(sid))
-    for endpoint, view, filters, key, expected in (
-        ("people", "people", {"current_device": "WS-001", "person_name": "i.ivanov@example.local"}, "name", "Иванов Иван Иванович"),
-        ("devices", "owners", {"device_name": "WS-001", "owner_name": "i.ivanov@example.local", "os_name": "Windows"}, "id", None),
-        ("matches", "matches", {"level": "exact", "bi_device": "MAC-007", "ksc_name": "KSC A", "match_name": "exact"}, "device", "MAC-007"),
+    for endpoint, view, filters, sort, key, expected in (
+        ("people", "people", {"current_device": "WS-001", "person_name": "i.ivanov@example.local"}, "current", "name", "Иванов Иван Иванович"),
+        ("devices", "owners", {"device_name": "WS-001", "owner_name": "i.ivanov@example.local", "os_name": "Windows"}, "ksc", "id", None),
+        ("matches", "matches", {"level": "exact", "bi_device": "MAC-007", "ksc_name": "KSC A", "match_name": "exact"}, "host", "device", "MAC-007"),
     ):
-        result = await client.get(f"/api/v1/bi/{endpoint}", params={**filters, "limit": 1})
+        result = await client.get(f"/api/v1/bi/{endpoint}", params={**filters, "limit": 1, "sort": sort, "desc": True})
         assert result.status_code == 200 and result.json()["total"] == 1, (endpoint, result.text)
-        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_bi", "params": {"view": view, **filters}})
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_bi", "params": {"view": view, **filters, "bi_sort": sort, "bi_desc": True}})
         assert report.status_code == 200 and report.json()["total"] == 1, (endpoint, report.text)
         if expected is not None:
             assert result.json()["items"][0][key] == report.json()["items"][0][key] == expected

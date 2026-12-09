@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type AuditParams, type Job, type ReportParams, type SavedCheck, type VersionOp } from "../api";
@@ -164,7 +165,7 @@ function JobsTable({ jobs, canEdit, onChanged, onDelete, show }: { jobs: Job[] |
   return (
     <div className="table-scroll">
       {!jobs ? <SkelRows rows={4} cols={5} /> : (
-        <table className="table">
+        <StaticTable className="table">
           <thead><tr><th>Отчёт</th><th>Состояние</th><th className="num">Строк</th><th>Автор</th><th>Создан</th><th><span className="sr-only">Действия</span></th></tr></thead>
           <tbody>{jobs.map((j) => { const [l, c] = JOB_STATUS[j.status] ?? [j.status, ""]; return (
             <tr key={j.id}><td><Link to={`/reports/${j.id}`} className="strong-link">{j.title}</Link><span className="sub">{j.source_name} · {describe(j.params as Record<string, unknown>)}</span></td>
@@ -177,7 +178,7 @@ function JobsTable({ jobs, canEdit, onChanged, onDelete, show }: { jobs: Job[] |
                   <button className="btn mini ghost danger icon" aria-label={`Удалить отчёт ${j.title}`} onClick={() => onDelete(j)}><Icon name="trash" size={15} /></button></>}</td></tr>); })}
             {!jobs.length && <tr><td colSpan={6}><Empty icon="file" title="Отчётов ещё нет">Настройте проверку выше и нажмите «Сформировать XLSX» или запустите сохранённую проверку.</Empty></td></tr>}
           </tbody>
-        </table>)}
+        </StaticTable>)}
     </div>
   );
 }
@@ -250,14 +251,14 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
           <div className="meter"><span className="l">Не учтено неактивных</span><span className="v">{s.include_inactive ? "—" : num(s.hidden_inactive_hosts ?? 0)}</span><span className="t">{s.include_inactive ? "учтены все устройства" : `без связи дольше ${s.active_days} сут`}</span></div>
         </div>
         <div className="table-scroll">
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Программа</th><th>Условие проверки</th><th>Целевая версия</th>{multi && s.sources?.map((x) => <th key={x.source} className="num">{x.source}</th>)}<th className="num">Компьютеров</th></tr></thead>
             <tbody>{s.programs.map((p) => (
               <tr key={p.program} className={`clickable ${program === p.program ? "sel" : ""}`} onClick={() => { setProgram(program === p.program ? "" : p.program); window.requestAnimationFrame(() => document.getElementById("job-rows")?.scrollIntoView({ behavior: "smooth", block: "start" })); }}>
                 <td><b>{p.program}</b></td><td className="small">{p.condition}</td><td className="mono small">{p.target_version || "—"}</td>
                 {multi && p.by_source.map((b) => <td key={b.source} className="num">{num(b.hosts)}</td>)}<td className="num"><b>{num(p.hosts)}</b></td></tr>))}
             </tbody>
-          </table>
+          </StaticTable>
         </div>
       </>)}
       {s && quickJob && (<>

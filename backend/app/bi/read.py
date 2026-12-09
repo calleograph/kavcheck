@@ -226,7 +226,8 @@ def _time_range(column, start, end):
         yield column < end
 
 
-async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None = None, dept: str = "", st: str = "", offset: int = 0, limit: int = 50, pd: bool, cols: BiPeopleColumns | None = None) -> dict:
+async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None = None, dept: str = "", st: str = "", offset: int = 0, limit: int = 50, pd: bool,
+                 cols: BiPeopleColumns | None = None, sort: str = "", desc: bool = False) -> dict:
     """Сотрудники BI: поиск по ФИО, почте, подразделению, текущим и прежним именам устройств; отбор «текущие» / «прежние» владельцы (вместе с поиском по устройству — владельцы этого устройства)."""
     w = []
     if source_id:
@@ -246,7 +247,14 @@ async def people(db: AsyncSession, *, q: str = "", source_id: uuid.UUID | None =
                 w.append(_owns(st_name, mask))
         w.extend(_time_range(BiPerson.last_seen_at, cols.seen_from, cols.seen_to))
     total = int((await db.execute(select(func.count()).select_from(BiPerson).where(*w))).scalar_one())
-    ps = (await db.execute(select(BiPerson).where(*w).order_by(func.lower(BiPerson.full_name), BiPerson.id).offset(offset).limit(limit))).scalars().all()
+    order = {"name": func.lower(BiPerson.full_name), "dept": func.lower(BiPerson.department), "seen": BiPerson.last_seen_at}
+    if sort in ("current", "previous"):
+        is_current = state_sql() == "current"
+        order[sort] = (select(func.count()).select_from(BiOwner).join(BiDevice, BiDevice.id == BiOwner.device_id)
+                       .where(BiOwner.person_id == BiPerson.id, is_current if sort == "current" else ~is_current).scalar_subquery())
+    col = order.get(sort, order["name"])
+    ps = (await db.execute(select(BiPerson).where(*w).order_by((col.desc() if desc else col.asc()).nulls_last(), BiPerson.id)
+                           .offset(offset).limit(limit))).scalars().all()
     devs: dict[int, dict] = defaultdict(lambda: {"current": [], "past": [], "unknown": []})
     for i in range(0, len(ps), 1000):
         q2 = (select(BiOwner.person_id, BiDevice.name, BiOwner.present, BiDevice.present)
@@ -329,12 +337,33 @@ def _device_where(q: str, source_id, flt: str, os_family: str, personal: str, co
     return w
 
 
+async def device_order(db, sort, desc, can_source=lambda _s: True):
+    D, O, M = BiDevice, BiOwner, BiMatch
+    columns = {"name": func.lower(D.name), "os": func.lower(D.os)}
+    if sort == "owner":
+        name = func.lower(func.coalesce(func.nullif(BiPerson.full_name, ""), BiPerson.email))
+        columns[sort] = (select(func.min(name)).select_from(O).join(BiPerson, BiPerson.id == O.person_id)
+                         .where(O.device_id == D.id, O.present.is_(True), D.present.is_(True)).scalar_subquery())
+    elif sort == "previous":
+        columns[sort] = select(func.count()).where(O.device_id == D.id, or_(O.present.is_(False), D.present.is_(False))).scalar_subquery()
+    elif sort == "ksc":
+        sids = [sid for sid in (await db.scalars(select(KscSource.id))).all() if can_source(sid)]
+        active = [M.ksc_source_id.in_(sids), M.device_id == D.id, M.level != "history"]
+        columns[sort] = case(
+            (exists(select(1).where(*active, M.level.in_(LINKED))), 3),
+            (exists(select(1).where(*active, M.level.in_(PENDING))), 2),
+            (exists(select(1).where(*active, M.level != "rejected")), 1), else_=0)
+    col = columns.get(sort, D.short)
+    return [(col.desc() if desc else col.asc()).nulls_last(), D.id]
+
+
 async def devices(db: AsyncSession, *, q: str = "", source_id=None, flt: str = "", os_family: str = "", personal: str = "", offset: int = 0, limit: int = 50, pd: bool,
-                  can_source=lambda _s: True, cols: BiDeviceColumns | None = None) -> dict:
+                  can_source=lambda _s: True, cols: BiDeviceColumns | None = None, sort: str = "", desc: bool = False) -> dict:
     """Устройства BI с текущим (или последним известным) владельцем и состоянием сопоставления с KSC."""
     w = _device_where(q, source_id, flt, os_family, personal, cols)
     total = int((await db.execute(select(func.count()).select_from(BiDevice).where(*w))).scalar_one())
-    ds = (await db.execute(select(BiDevice).where(*w).order_by(BiDevice.short, BiDevice.id).offset(offset).limit(limit))).scalars().all()
+    order = await device_order(db, sort, desc, can_source)
+    ds = (await db.execute(select(BiDevice).where(*w).order_by(*order).offset(offset).limit(limit))).scalars().all()
     return {"total": total, "items": await device_rows(db, ds, pd=pd, can_source=can_source)}
 
 
@@ -400,7 +429,8 @@ def match_where(flt: str, source_id=None) -> list:
     return w
 
 
-async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_id=None, offset: int = 0, limit: int = 50, can_source=lambda _s: True, cols: BiMatchColumns | None = None, detail=True) -> dict:
+async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_id=None, offset: int = 0, limit: int = 50, can_source=lambda _s: True,
+                     cols: BiMatchColumns | None = None, detail=True, sort: str = "", desc: bool = False) -> dict:
     """Сопоставления для решения администратора и проверки. Порядок стабилен (имя устройства, id): порции бесконечной прокрутки без пропусков и повторов."""
     from .match import NAME_RU  # noqa: PLC0415
 
@@ -436,7 +466,8 @@ async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_i
         w.extend(_time_range(BiMatch.host_last_connected, cols.match_connected_from, cols.match_connected_to))
     base = select(BiMatch, BiDevice).join(BiDevice, BiDevice.id == BiMatch.device_id).where(*w)
     total = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one())
-    rows = (await db.execute(base.order_by(BiDevice.short, BiMatch.id).offset(offset).limit(limit))).all()
+    order = {"device": BiDevice.short, "host": func.lower(BiMatch.host_name), "level": BiMatch.level, "decision": BiMatch.decided_at}.get(sort, BiDevice.short)
+    rows = (await db.execute(base.order_by((order.desc() if desc else order.asc()).nulls_last(), BiMatch.id).offset(offset).limit(limit))).all()
     bi, ksc = await _src_names(db)
     sib: dict[int, list] = defaultdict(list)                           # другие записи KSC того же устройства (в том числе устаревшие) — для ручного решения нужны все
     if rows and detail:

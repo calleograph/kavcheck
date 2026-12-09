@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import { useEffect, useState } from "react";
 import { api, type ApiError, type HostHardware, type HwDisk } from "../api";
 import { Icon } from "./Icons";
@@ -25,8 +26,8 @@ function Disks({ title, items, note }: { title: string; items: HwDisk[]; note?: 
   if (!items.length) return null;
   return (
     <div className="card flush"><div className="card-head"><h2>{title}</h2>{note && <span className="muted small">{note}</span>}</div>
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Название</th><th className="num">Объём</th><th className="num">Свободно</th><th className="hide-sm">Серийный номер</th></tr></thead>
-        <tbody>{items.map((x, i) => <tr key={i}><td>{x.name || "—"}{x.manuf && <span className="sub small">{x.manuf}</span>}</td><td className="num">{gb(x.total_gb)}</td><td className="num">{gb(x.free_gb)}</td><td className="mono small hide-sm">{x.serial || "—"}</td></tr>)}</tbody></table></div></div>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Название</th><th className="num">Объём</th><th className="num">Свободно</th><th className="hide-sm">Серийный номер</th></tr></thead>
+        <tbody>{items.map((x, i) => <tr key={i}><td>{x.name || "—"}{x.manuf && <span className="sub small">{x.manuf}</span>}</td><td className="num" data-sort={x.total_gb}>{gb(x.total_gb)}</td><td className="num" data-sort={x.free_gb}>{gb(x.free_gb)}</td><td className="mono small hide-sm">{x.serial || "—"}</td></tr>)}</tbody></StaticTable></div></div>
   );
 }
 
@@ -52,8 +53,8 @@ export function HardwareTab({ d, err }: { d: HostHardware | null; err: string })
         </dl></div>
       <Disks title="Накопители" items={h.disks ?? []} />
       <Disks title="Логические тома и разделы" items={h.logical ?? []} note="в итог по дискам не входят — иначе объём считался бы дважды" />
-      {(h.nics?.length ?? 0) > 0 && <div className="card flush"><div className="card-head"><h2>Сетевые адаптеры</h2></div><div className="table-scroll"><table className="table compact"><thead><tr><th>Адаптер</th><th>MAC-адрес</th><th className="num">Скорость</th></tr></thead>
-        <tbody>{h.nics!.map((n, i) => <tr key={i}><td>{n.name}</td><td className="mono small">{n.mac || "—"}</td><td className="num">{n.speed_mbit ? `${num(n.speed_mbit)} Мбит/с` : "—"}</td></tr>)}</tbody></table></div></div>}
+      {(h.nics?.length ?? 0) > 0 && <div className="card flush"><div className="card-head"><h2>Сетевые адаптеры</h2></div><div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Адаптер</th><th>MAC-адрес</th><th className="num">Скорость</th></tr></thead>
+        <tbody>{h.nics!.map((n, i) => <tr key={i}><td>{n.name}</td><td className="mono small">{n.mac || "—"}</td><td className="num" data-sort={n.speed_mbit}>{n.speed_mbit ? `${num(n.speed_mbit)} Мбит/с` : "—"}</td></tr>)}</tbody></StaticTable></div></div>}
       {(h.other?.length ?? 0) > 0 && <p className="muted small">Также: {h.other!.map((o) => `${o.type}: ${o.name}`).join("; ")}.</p>}
       {d.fetched_at && <p className="muted small">Данные инвентаризации из KSC получены {fmt(d.fetched_at)}.</p>}
     </div>

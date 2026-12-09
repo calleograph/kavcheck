@@ -1,3 +1,4 @@
+import { StaticTable, useTableOrder } from "../../components/TableSort";
 import { Link } from "react-router-dom";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ApiError, type DetectionLetter, type OutboxRow, type Schedule, type SourceRef, type ZoneBrief } from "../../api";
@@ -7,7 +8,7 @@ import { FilterBar, FilterRange } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { ListFoot, useInfinite, useKept, type Chunk } from "../../components/Infinite";
-import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
+import { Empty, Segmented, SkelRows, SortTh, Tabs } from "../../components/ui";
 import { fmt, num } from "../../util";
 import { DEFAULT_ZONE_CATS, ZONE_CATEGORIES } from "../zoneCats";
 
@@ -16,6 +17,7 @@ import { AdminReportButton } from "../../components/QuickReport";
 
 const WEEKDAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const STATUS: Record<OutboxRow["status"], [string, string]> = { queued: ["в очереди", "accent"], sending: ["отправляется", "accent"], accepted: ["принято сервером", "ok"], failed: ["не отправлено", "err"], skipped: ["пропущено", "outline"] };
+const OUTBOX_HEADERS = [["created_at", "Сформировано"], ["report", "Отчёт и период"], ["recipient", "Кому"], ["status", "Статус"], ["attempts", "Попыток"]];
 
 export default function MailAdmin({ sources }: { sources: SourceRef[] }) {
   const [tab, setTab] = useState<"schedules" | "history">("schedules");
@@ -101,13 +103,13 @@ function Schedules({ sources, next }: { sources: SourceRef[]; next: string | nul
     <div className="table-scroll">{!items ? <SkelRows cols={6} /> : !items.length ? (
       <Empty icon="mail" title="Рассылок ещё нет">Выберите тип и создайте расписание.</Empty>
     ) : (
-      <table className="table"><thead><tr><th>Расписание</th><th>Область</th><th>Когда</th><th>Содержание</th><th>Следующая</th><th>Последняя</th><th /></tr></thead>
+      <StaticTable className="table"><thead><tr><th>Расписание</th><th>Область</th><th>Когда</th><th>Содержание</th><th>Следующая</th><th>Последняя</th><th /></tr></thead>
         <tbody>{items.map((s) => (
           <tr key={s.id} className={s.enabled ? "" : "dim-row"}><td><button className="link-btn strong-link" onClick={() => setEdit(s)}>{s.name}</button>{!s.enabled && <span className="badge outline"> отключено</span>}<span className="sub">{s.report_type === "detections" ? detectionTitle : s.level_ru}</span></td>
             <td className="small">{s.report_type === "detections" ? sources.filter(x => (s.filters.source_ids as string[]).includes(x.id)).map(x => x.name).join(", ") : s.all_zones ? "Все зоны" : s.zone_names.slice(0, 3).join(", ") + (s.zone_names.length > 3 ? ` и ещё ${s.zone_names.length - 3}` : "")}{s.include_unassigned ? <span className="sub">+ «Без ответственного» администратору</span> : null}</td>
             <td className="small">{s.when}</td><td className="small">{s.report_type === "detections" ? "Топ-10 ПК" : s.sections_ru.slice(0, 2).join("; ")}{s.sections_ru.length > 2 ? ` и ещё ${s.sections_ru.length - 2}` : ""}<span className="sub">{[s.attach_html && "HTML", s.attach_xlsx && "Excel", s.skip_empty && "не слать, если проблем нет"].filter(Boolean).join(", ")}</span></td>
             <td className="small nowrap">{s.enabled ? fmt(s.next_run_at) : "—"}</td><td className="small nowrap">{s.last_run_at ? fmt(s.last_run_at) : "—"}<span className="sub">{s.last_period}</span></td>
-            <td className="nowrap"><button className="btn mini" onClick={() => setRun(s)}><Icon name="play" size={14} />Отправить сейчас</button> <button className="btn mini ghost" onClick={() => toggle(s)}>{s.enabled ? "Отключить" : "Включить"}</button> <button className="btn mini ghost icon" aria-label={`Удалить ${s.name}`} onClick={() => setDel(s)}><Icon name="trash" size={15} /></button></td></tr>))}</tbody></table>)}</div>
+            <td className="nowrap"><button className="btn mini" onClick={() => setRun(s)}><Icon name="play" size={14} />Отправить сейчас</button> <button className="btn mini ghost" onClick={() => toggle(s)}>{s.enabled ? "Отключить" : "Включить"}</button> <button className="btn mini ghost icon" aria-label={`Удалить ${s.name}`} onClick={() => setDel(s)}><Icon name="trash" size={15} /></button></td></tr>))}</tbody></StaticTable>)}</div>
     {(edit === "newDetection" || (typeof edit === "object" && edit?.report_type === "detections")) && <DetectionSchedule schedule={typeof edit === "object" ? edit : null} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); show("Расписание сохранено"); }} />}
     {edit && edit !== "newDetection" && (edit === "new" || edit.report_type !== "detections") && <ScheduleEditor s={edit === "new" ? null : edit} zones={zones} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); show("Расписание сохранено"); }} />}
     {run && <RunNow s={run} zones={zones} onClose={() => setRun(null)} onDone={(m) => { setRun(null); show(m); }} />}
@@ -204,7 +206,9 @@ function History() {
   const chips = Object.entries(labels).filter(([k]) => columns[k]).map(([k, label]) => ({
     id: k, label: `${label}: ${k === "mail_kind" ? mailKinds[columns[k]] : columns[k]}`, onRemove: () => setColumn(k, ""),
   }));
-  const list = useInfinite<OutboxRow>("mail:outbox", [status, aq, tick, applied], (offset, limit) => api.admin.mail.outbox({ ...applied, status, q: aq, offset, limit }) as unknown as Promise<Chunk<OutboxRow>>, 50);
+  const { sort, desc, onSort } = useTableOrder("created_at", true);
+  const selection = { ...applied, table_sort: sort, table_desc: Number(desc) };
+  const list = useInfinite<OutboxRow>("mail:outbox", [status, aq, tick, selection], (offset, limit) => api.admin.mail.outbox({ ...selection, status, q: aq, offset, limit }) as unknown as Promise<Chunk<OutboxRow>>, 50);
   const data = list.initial ? null : { items: list.items, total: list.total, counts: (list.extra?.counts ?? {}) as Record<string, number> };
   useEffect(() => { if (!data?.items.some((r) => r.status === "queued" || r.status === "sending")) return; const t = window.setInterval(() => setTick((x) => x + 1), 5000); return () => window.clearInterval(t); }, [data]);
   const retry = async (r: OutboxRow) => { try { await api.admin.mail.retry(r.id); show("Отправка поставлена в очередь повторно"); setTick(tick + 1); } catch (e) { setErr((e as ApiError).message); } };
@@ -230,10 +234,12 @@ function History() {
         ...(status ? [{ id: "status", label: STATUS[status as OutboxRow["status"]][0], onRemove: () => setStatus("") }] : [])]}
       onReset={() => { setQ(""); setStatus(""); setColumns({}); }}
       count={{ n: data?.total ?? null, noun: ["письмо", "письма", "писем"] }} onRefresh={list.reload} refreshing={list.refreshing}
-      extra={<AdminReportButton view="mail_outbox" title="История рассылок" params={{ q: aq, status, outbox_columns: applied }} />} />
+      extra={<AdminReportButton view="mail_outbox" title="История рассылок" disabled={q !== aq || list.refreshing}
+        params={{ q: aq, status, outbox_columns: selection }} />} />
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={6} /> : !data.items.length ? <Empty icon="mail" title="Отправок пока не было">Здесь появятся плановые и ручные отправки: когда сформирован отчёт, кому направлен и принял ли его сервер почты.</Empty> : (
-      <table className="table compact"><thead><tr><th>Сформировано</th><th>Отчёт и период</th><th>Кому</th><th>Статус</th><th>Попыток</th><th /></tr></thead>
+      <table className="table compact"><thead><tr>{OUTBOX_HEADERS.map(([key, label]) =>
+        <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} />)}<th /></tr></thead>
         <tbody>{data.items.map((r) => (
           <tr key={r.id} className="row-in"><td className="nowrap small">{fmt(r.created_at)}{r.kind === "manual" && <span className="sub">вручную</span>}</td>
             <td>{r.zone_name || "—"}<span className="sub">{r.period_key.startsWith("manual") ? "вне расписания" : r.period_key}{r.stats?.problem_hosts !== undefined ? ` · проблемных: ${num(r.stats.problem_hosts)} из ${num(r.stats.total)}` : ""}</span></td>

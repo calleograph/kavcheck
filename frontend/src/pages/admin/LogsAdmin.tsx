@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type LogType, type LogsOverview } from "../../api";
@@ -52,7 +53,7 @@ export default function LogsAdmin() {
       </section>
 
       <section className="card"><h2>Журналы</h2>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Журнал</th><th className="num">Записей</th><th className="num">Объём</th><th className="num">Хранить, суток</th><th className="num">Предел, МБ</th><th>Архив</th><th className="num">Архивов</th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Журнал</th><th className="num">Записей</th><th className="num">Объём</th><th className="num">Хранить, суток</th><th className="num">Предел, МБ</th><th>Архив</th><th className="num">Архивов</th></tr></thead>
           <tbody>{d.items.map((i: LogType) => { const dk = i.key === "journal" ? "journal_days" : i.key === "audit" ? "audit_days" : "pt_events_days"; const mk = i.key === "journal" ? "journal_max_mb" : i.key === "audit" ? "audit_max_mb" : "pt_events_max_mb"; const ak = i.key === "journal" ? "journal_archive" : "pt_events_archive";
             return (<tr key={i.key} className={focus === i.key ? "on" : ""} id={`log-${i.key}`}>
               <td><b>{i.title}</b><span className="sub">{i.purpose}</span><span className="sub small">Владелец: {i.owner} · {i.location} · {i.format} · {KIND_RU[i.kind]}</span>
@@ -62,7 +63,7 @@ export default function LogsAdmin() {
               <td className="num"><input className="w-num" type="number" min={0} max={102400} value={num_(mk)} onChange={(e) => set(mk, Number(e.target.value))} aria-label={`Предел объёма: ${i.title}`} />{i.key === "audit" ? <span className="sub small">только предупреждение</span> : <span className="sub small">0 — без предела</span>}</td>
               <td>{i.mandatory ? <span className="badge ok" title="Записи аудита удаляются только после переноса в архив">всегда</span> : <label className="check"><input type="checkbox" checked={!!s[ak]} onChange={(e) => set(ak, e.target.checked)} />перед удалением</label>}</td>
               <td className="num">{i.archives}<span className="sub">{bytes(i.archive_bytes)}</span></td></tr>); })}
-            {d.external.map((x) => <tr key={x.key} className="muted"><td><b>{x.title}</b><span className="sub">{x.purpose}</span><span className="sub small">Владелец: {x.owner} · {x.location} · {x.format}</span></td><td colSpan={6} className="small">Ротация задаётся в deployment/compose.yml (max-size, max-file); из интерфейса не меняется.</td></tr>)}</tbody></table></div>
+            {d.external.map((x) => <tr key={x.key} className="muted"><td><b>{x.title}</b><span className="sub">{x.purpose}</span><span className="sub small">Владелец: {x.owner} · {x.location} · {x.format}</span></td><td colSpan={6} className="small">Ротация задаётся в deployment/compose.yml (max-size, max-file); из интерфейса не меняется.</td></tr>)}</tbody></StaticTable></div>
         <label className="field mt">Сроки по категориям журнала событий (необязательно)<input value={cats} onChange={(e) => setCats(e.target.value)} placeholder="auth=14, ksc=30" /><span className="help">Категории: auth, ksc, report, catalog, worker, admin, system. Для остальных действует общий срок.</span></label>
       </section>
 
@@ -78,9 +79,9 @@ export default function LogsAdmin() {
         <div className="row gap"><label className="check"><input type="checkbox" className="switch" checked={!!s.auto_clean} onChange={(e) => set("auto_clean", e.target.checked)} />Автоматическая очистка по сроку и объёму</label>
           <label className="check"><input type="checkbox" className="switch" checked={!!s.compress} onChange={(e) => set("compress", e.target.checked)} />Сжимать архивы (gzip)</label></div>
         <div className="form-actions"><button className="btn primary" aria-busy={busy} onClick={() => void save()}>Сохранить</button></div>
-        {d.archives.length > 0 ? <div className="table-scroll mt"><table className="table compact"><thead><tr><th>Файл</th><th>Журнал</th><th className="num">Размер</th><th>Создан</th><th /></tr></thead>
-          <tbody>{d.archives.slice(0, 100).map((a) => <tr key={a.name}><td className="mono small">{a.name}</td><td>{d.items.find((i) => i.key === a.type)?.title ?? a.type}</td><td className="num">{bytes(a.bytes)}</td><td className="nowrap small">{fmt(a.at)}</td>
-            <td className="nowrap"><a className="btn mini" href={api.admin.archiveUrl(a.name)} download>Скачать</a> <button className="btn mini" onClick={() => setDel(a.name)}>Удалить</button></td></tr>)}</tbody></table></div> : <p className="muted small mt">Архивов пока нет.</p>}
+        {d.archives.length > 0 ? <div className="table-scroll mt"><StaticTable className="table compact"><thead><tr><th>Файл</th><th>Журнал</th><th className="num">Размер</th><th>Создан</th><th /></tr></thead>
+          <tbody>{d.archives.slice(0, 100).map((a) => <tr key={a.name}><td className="mono small">{a.name}</td><td>{d.items.find((i) => i.key === a.type)?.title ?? a.type}</td><td className="num" data-sort={a.bytes}>{bytes(a.bytes)}</td><td className="nowrap small">{fmt(a.at)}</td>
+            <td className="nowrap"><a className="btn mini" href={api.admin.archiveUrl(a.name)} download>Скачать</a> <button className="btn mini" onClick={() => setDel(a.name)}>Удалить</button></td></tr>)}</tbody></StaticTable></div> : <p className="muted small mt">Архивов пока нет.</p>}
       </section>
       {del && <ConfirmDialog title="Удалить архив?" body={<>Файл {del} будет удалён без возможности восстановления.</>} confirmLabel="Удалить" onClose={() => setDel(null)} onConfirm={async () => { try { await api.admin.removeArchive(del); setDel(null); void load(); } catch (e) { setDel(null); setErr((e as ApiError).message); } }} />}
       {toast}

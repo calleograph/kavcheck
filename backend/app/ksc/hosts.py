@@ -10,7 +10,8 @@ from . import queries as q
 
 ACTIVITY = [(1, "≤1 сут"), (3, "≤3 сут"), (7, "≤7 сут"), (14, "≤14 сут"), (30, "≤30 сут")]
 PLATFORM = {1: "Windows", 2: "Linux"}
-_SORT = {"name": "h.wstrDisplayName", "last_connected": "h.tmLastNagentConnected", "os": "h.wstrOSName", "group": "g.wstrName", "ip": "h.nIp"}
+_SORT = {"name": "h.wstrDisplayName", "last_connected": "h.tmLastNagentConnected", "os": "h.wstrOSName", "group": "g.wstrName", "ip": "h.nIp",
+         "activity": "h.tmLastNagentConnected", "online": "(h.nStatus & 1)"}
 
 
 def ip_str(n) -> str:
@@ -134,6 +135,8 @@ def hosts_where(*, qtext: str = "", group_contains: str = "", os_contains: str =
 
 def hosts_order(sort: str, desc: bool) -> str:
     col = _SORT.get(sort, "h.wstrDisplayName")
+    if sort in ("activity", "last_connected", "online"):
+        return f"CASE WHEN {col} IS NULL THEN 1 ELSE 0 END, {col} {'DESC' if desc else 'ASC'}, h.nId"
     return f"{col} {'DESC' if desc else 'ASC'}, h.nId"
 
 

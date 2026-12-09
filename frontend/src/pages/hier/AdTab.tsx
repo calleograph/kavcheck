@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AdGroup, type AdGroupCard, type AdMember, type AdStatus, type AdUserCard, type AdUserGroups, type AdUserRow, type ApiError } from "../../api";
 import { Icon } from "../../components/Icons";
@@ -198,8 +199,8 @@ function UserView({ refId, open, back, onOpenPerson, onReport }: { refId: string
         </dl>
         <details className="ad-attrs"><summary>Все атрибуты AD · {card.attributes.length}{card.hidden_n ? `, скрыто секретных: ${card.hidden_n}` : ""}</summary>
           <div className="input-icon"><Icon name="search" size={15} /><input value={attrQ} onChange={(e) => setAttrQ(e.target.value)} placeholder="Фильтр по имени или значению" aria-label="Фильтр атрибутов" /></div>
-          <div className="table-scroll flat"><table className="table compact"><thead><tr><th>Атрибут</th><th>Значение</th></tr></thead>
-            <tbody>{attrs.map((a) => <tr key={a.name}><td className="mono small nowrap">{a.name}</td><td className="break">{a.values.map((v, i) => <div key={i}>{v}</div>)}{a.more > 0 && <div className="muted small">и ещё {a.more}</div>}</td></tr>)}</tbody></table></div>
+          <div className="table-scroll flat"><StaticTable className="table compact"><thead><tr><th>Атрибут</th><th>Значение</th></tr></thead>
+            <tbody>{attrs.map((a) => <tr key={a.name}><td className="mono small nowrap">{a.name}</td><td className="break">{a.values.map((v, i) => <div key={i}>{v}</div>)}{a.more > 0 && <div className="muted small">и ещё {a.more}</div>}</td></tr>)}</tbody></StaticTable></div>
           <p className="muted small">Пароли и производные от них значения не показываются и не попадают в отчёты.</p></details>
       </section>
 
@@ -264,8 +265,8 @@ function GroupView({ refId, open, back, onReport }: { refId: string; open: (s: A
           <Field label="Управляется" value={m.managed_by} /><Field label="Заметка" value={m.note} /><Field label="DistinguishedName" value={m.dn} c={c} k="dn" />
         </dl>
         <details className="ad-attrs"><summary>Все атрибуты AD · {card.attributes.length}{card.hidden_n ? `, скрыто секретных: ${card.hidden_n}` : ""}</summary>
-          <div className="table-scroll flat"><table className="table compact"><thead><tr><th>Атрибут</th><th>Значение</th></tr></thead>
-            <tbody>{card.attributes.map((a) => <tr key={a.name}><td className="mono small nowrap">{a.name}</td><td className="break">{a.values.slice(0, 20).map((v, i) => <div key={i}>{v}</div>)}{(a.values.length > 20 || a.more > 0) && <div className="muted small">… значений больше показанных</div>}</td></tr>)}</tbody></table></div></details>
+          <div className="table-scroll flat"><StaticTable className="table compact"><thead><tr><th>Атрибут</th><th>Значение</th></tr></thead>
+            <tbody>{card.attributes.map((a) => <tr key={a.name}><td className="mono small nowrap">{a.name}</td><td className="break">{a.values.slice(0, 20).map((v, i) => <div key={i}>{v}</div>)}{(a.values.length > 20 || a.more > 0) && <div className="muted small">… значений больше показанных</div>}</td></tr>)}</tbody></StaticTable></div></details>
       </section>
       <section className="ad-col ad-side card" aria-label="Участники группы">
         <div className="ad-sh"><h2>Участники{mp ? ` · ${num(mp.total)}` : ""}</h2>{onReport && <button type="button" className="btn mini ghost" onClick={() => onReport({ view: "group_members", group: refId })}><Icon name="file" size={14} />Отчёт</button>}</div>

@@ -18,7 +18,7 @@ from ..models import InvLocation, KscSource, MailOutbox, ReportSchedule, VulnTri
 from ..search import matcher
 from ..services import mail as M
 from ..services.audit import write_audit
-from ..services.logq import OutboxColumns, outbox_stmt
+from ..services.logq import OutboxColumns, outbox_order, outbox_stmt
 from ..eol import read as EOLR
 from ..zones import csv_io, detection_mail as DM, mailer
 from ..zones import dataset as D
@@ -468,7 +468,7 @@ ZoneCount = Annotated[int | None, Query(ge=0, le=2**31 - 1)]
 
 @router.get("")
 async def overview(request: Request, q_: str = Query("", alias="q", max_length=200), state: str = Query("", pattern="^(|critical|vulns|protection|ok)$"),
-                   sort: str = Query("risk", pattern="^(risk|name|hosts|problems|critical|protection)$"), desc: bool = True,
+                   sort: str = Query("risk", pattern="^(risk|name|responsible|hosts|active|online|problems|critical|other|protection|eol|state)$"), desc: bool = True,
                    responsible: str = Query("", max_length=200), total_min: ZoneCount = None, total_max: ZoneCount = None,
                    active_min: ZoneCount = None, active_max: ZoneCount = None, online_min: ZoneCount = None, online_max: ZoneCount = None,
                    critical_min: ZoneCount = None, critical_max: ZoneCount = None, other_min: ZoneCount = None, other_max: ZoneCount = None,
@@ -528,9 +528,13 @@ async def overview(request: Request, q_: str = Query("", alias="q", max_length=2
             return row.get(k, row["stats"].get(k))
         lo, hi = 0 if low is None else low, 2**31 - 1 if high is None else high
         rows = [r for r in rows if (n := value(r)) is not None and lo <= n <= hi]
-    key = {"risk": lambda r: (r["stats"]["critical"], r["problem_hosts"], r["stats"]["protection"]), "name": lambda r: r["name"].lower(), "hosts": lambda r: r["stats"]["total"],
-           "problems": lambda r: r["problem_hosts"], "critical": lambda r: r["stats"]["critical"], "protection": lambda r: r["stats"]["protection"]}[sort]
-    rows.sort(key=key, reverse=desc if sort != "name" else not desc)
+    key = {"risk": lambda r: (r["stats"]["critical"], r["problem_hosts"], r["stats"]["protection"]),
+           "name": lambda r: r["name"].casefold(), "responsible": lambda r: tuple(s.casefold() for s in r["responsible"]),
+           "hosts": lambda r: r["stats"]["total"], "active": lambda r: r["stats"]["active"], "online": lambda r: r["stats"]["online"],
+           "problems": lambda r: r["problem_hosts"], "critical": lambda r: r["stats"]["critical"], "other": lambda r: r["stats"]["other_vulns"],
+           "protection": lambda r: r["stats"]["protection"], "eol": lambda r: (r["eol"] or {}).get("hosts", 0),
+           "state": lambda r: r["problem_hosts"] / max(1, r["stats"]["active"])}[sort]
+    rows.sort(key=key, reverse=desc)
     rows.sort(key=lambda r: r["id"] == UNASSIGNED)             # «Без ответственного» — всегда последней
     tot = {} if su.is_zone else (await request.app.state.cache.get(("zone-totals", tuple(sorted(map(str, sids)))), 60, lambda: ZR.totals(db, sids)))[0]   # уникальные компьютеры по всем источникам — секунды на больших базах: раз в минуту
     states = await ZR.source_states(db, sids)
@@ -553,7 +557,7 @@ async def dashboard(zid: str, request: Request, state: str = Query("", pattern="
                     ip: str = Query("", max_length=200), os: str = Query("", max_length=200),
                     connected_from: Annotated[CalendarDate | None, Query()] = None, connected_to: Annotated[CalendarDate | None, Query()] = None,
                     vulns_min: ZoneCount = None, vulns_max: ZoneCount = None,
-                    sort: str = Query("risk", pattern="^(risk|name|ip|last_connected|vulns)$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=0, le=500),
+                    sort: str = Query("risk", pattern="^(risk|name|ip|os|last_connected|online|vulns|protection)$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=0, le=500),
                     bases_days: int = Query(3, ge=1, le=90), scan_days: int = Query(30, ge=1, le=365),
                     su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Дашборд зоны из подготовленных данных: показатели и данные диаграмм читаются готовыми (или считаются агрегатом SQL при нестандартных порогах), таблица компьютеров — страница с фильтрами
@@ -1039,7 +1043,7 @@ async def outbox(filters: Annotated[OutboxQuery, Query()], su: SessionUser = Dep
     """История и очередь рассылок с условиями рабочего списка."""
     stmt = outbox_stmt(filters.status, filters.q, filters.schedule_id, columns=filters)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = (await db.scalars(stmt.order_by(MailOutbox.created_at.desc(), MailOutbox.id).offset(filters.offset).limit(filters.limit))).all()
+    rows = (await db.scalars(stmt.order_by(*outbox_order(filters)).offset(filters.offset).limit(filters.limit))).all()
     counts = dict((await db.execute(select(MailOutbox.status, func.count()).group_by(MailOutbox.status))).all())
     return {"items": [_outbox_out(r) for r in rows], "total": total, "counts": counts}
 

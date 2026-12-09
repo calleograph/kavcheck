@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Сетевое обнаружение: подсети → задание сканера Pentest (только найти узлы и определить тип) → узлы с типом, ОС и портами → карточки для неучтённых.
  *  Запуск — роль «Безопасность» и выше, область — разрешённые сети Pentest. */
 import { useCallback, useEffect, useState } from "react";
@@ -55,14 +56,14 @@ export function Netscan({ show, report }: { show: (m: string, t?: "error") => vo
           <p className="muted small">Это оценка по сетевым признакам. MAC-адреса и отпечаток ОС сканер без расширенных сетевых привилегий не определяет — ОС берётся из ответов служб. Сканирует только сканер Pentest, нагрузка ограничена его настройками.</p></div>
       </div>
       <div className="card flush mt"><div className="card-head"><h2>Задания</h2><div className="spacer" /><button className="btn ghost mini" onClick={() => void load()}><Icon name="refresh" size={14} />Обновить</button></div>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Задание</th><th>Состояние</th><th className="hide-sm">Адресов</th><th className="hide-sm">Ответили</th><th className="hide-sm">Запустил</th><th /></tr></thead><tbody>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Задание</th><th>Состояние</th><th className="hide-sm">Адресов</th><th className="hide-sm">Ответили</th><th className="hide-sm">Запустил</th><th /></tr></thead><tbody>
           {st.jobs.map((j) => <tr key={j.id} className={j.id === jobId ? "sel" : ""}>
             <td>{j.title}{!j.title.includes(j.targets.slice(0, 40)) && <span className="sub mono">{j.targets.slice(0, 80)}</span>}</td>
             <td><span className={`badge ${TONE[j.status] ?? ""}`}>{ST_RU[j.status] ?? j.status}</span>{ACTIVE.includes(j.status) && <div className="bar inv-ns-bar" aria-label={`Выполнено ${j.pct}%`}><i style={{ width: `${j.pct}%` }} /></div>}
               {ACTIVE.includes(j.status) ? <span className="sub">{j.stage_ru}</span> : ["done", "partial"].includes(j.status) && !j.ingested ? <span className="sub">переносится в учёт…</span> : null}</td>
             <td className="hide-sm num">{num(j.targets_n)}</td><td className="hide-sm num">{num(j.hosts_up)}</td><td className="hide-sm small">{j.created_by}<span className="sub">{fmt(j.created_at)}</span></td>
             <td className="nowrap">{["done", "partial"].includes(j.status) && <button className="btn mini" onClick={() => open(j.id)}>Результаты</button>}</td></tr>)}
-          {!st.jobs.length && <tr><td colSpan={6}><Empty icon="search" title="Обнаружение ещё не запускалось">Укажите подсети выше — найденные устройства появятся здесь и в «Объектах источников».</Empty></td></tr>}</tbody></table></div></div>
+          {!st.jobs.length && <tr><td colSpan={6}><Empty icon="search" title="Обнаружение ещё не запускалось">Укажите подсети выше — найденные устройства появятся здесь и в «Объектах источников».</Empty></td></tr>}</tbody></StaticTable></div></div>
       {jobId && <Result id={jobId} canCreate={can("create")} show={show} report={report} />}
     </>
   );
@@ -84,14 +85,14 @@ function Result({ id, canCreate, show, report }: { id: string; canCreate: boolea
         <Segmented label="Тип узла" value={kind} onChange={setKind} options={[["all", `Все ${r.items.length}`], ...kinds.map(([k, n]) => [k, `${r.items.find((h) => h.kind === k)?.kind_ru ?? k} ${n}`] as [string, string])]} />
         <label className="chip-check"><input type="checkbox" checked={unreg} onChange={(e) => setUnreg(e.target.checked)} />только не в учёте</label></div>
       {!r.job.ingested && <p className="muted small inv-ns-note">Результат ещё переносится в учёт: связь с карточками появится через минуту.</p>}
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Адрес и имя</th><th>Тип</th><th className="hide-sm">ОС</th><th className="hide-sm">Открытые порты</th><th>Учёт</th></tr></thead><tbody>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Адрес и имя</th><th>Тип</th><th className="hide-sm">ОС</th><th className="hide-sm">Открытые порты</th><th>Учёт</th></tr></thead><tbody>
         {rows.map((h) => <tr key={h.ip}><td><span className="mono">{h.ip}</span>{h.name && <span className="sub">{h.name}</span>}</td><td title={h.why}>{h.kind_ru}<span className="sub muted hide-sm">{h.why}</span></td>
           <td className="hide-sm small">{h.os || <span className="muted">не определена</span>}</td>
           <td className="hide-sm small">{h.ports.length ? <span className="mono">{h.ports.map((p) => p.port).join(", ")}</span> : <span className="muted">ответил, открытых портов из списка нет</span>}</td>
           <td>{h.asset ? <Link to={`/inventory/assets/${h.asset.id}`} className="mono">{h.asset.inv_no}<span className="sub">{h.asset.name}</span></Link>
             : h.can_create && canCreate && h.object_id ? <button className="btn mini" disabled={busy === h.object_id} onClick={() => void create(h.object_id!)}>{busy === h.object_id ? <span className="spin sm" /> : <Icon name="plus" size={14} />}Создать<span className="hide-sm">&nbsp;карточку</span></button>
             : h.object_id ? <Link to={`/inventory/infra?tab=objects&q=${encodeURIComponent(h.ip)}`} className="small">сопоставить вручную</Link> : <span className="muted small">нет в учёте</span>}</td></tr>)}
-        {!rows.length && <tr><td colSpan={5}><Empty icon="check" title={r.items.length ? "По выбранному отбору узлов нет" : "Ни один адрес не ответил"} /></td></tr>}</tbody></table></div>
+        {!rows.length && <tr><td colSpan={5}><Empty icon="check" title={r.items.length ? "По выбранному отбору узлов нет" : "Ни один адрес не ответил"} /></td></tr>}</tbody></StaticTable></div>
     </div>
   );
 }

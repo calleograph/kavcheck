@@ -60,7 +60,7 @@ async def page(db, names, *, now=None, days=7, activity="active", q="", group=""
         return result
 
     order = {"name": func.lower(H.name), "group": func.lower(H.data["group"].as_string()), "os": func.lower(display),
-             "ip": H.ip_num, "last_connected": H.last_connected}.get(sort, func.lower(H.name))
+             "ip": H.ip_num, "last_connected": H.last_connected, "activity": H.last_connected, "online": H.online}.get(sort, func.lower(H.name))
     # Сортируем только ключи, большие JSON-строки читаем после пагинации.
     page_ids = select(H.source_id, H.host_id, H.gen, order.label("k")).select_from(joined if os or sort == "os" else H).where(*base, *([selected] if selected is not None else []))
     sorting = lambda k: (k.desc() if desc else k.asc()).nulls_last()

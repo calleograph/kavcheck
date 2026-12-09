@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import { useEffect, useState } from "react";
 import { api, type ApiError, type TriageBody, type TriageDecision, type TriageMeta, type TriageStatus } from "../api";
 import { fmt, fmtDate } from "../util";
@@ -78,8 +79,8 @@ export function TriageHistory({ id, onClose }: { id: string; onClose: () => void
   return (
     <Modal title="История обработки" onClose={onClose} guard={false} lede={data ? `${data.decision.vuln_key} · ${data.decision.host_name || data.decision.product}` : undefined}>
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
-      {data && <table className="table compact"><thead><tr><th>Когда</th><th>Кто</th><th>Действие</th><th>Комментарий</th></tr></thead>
-        <tbody>{data.events.map((e, i) => <tr key={i}><td className="nowrap">{fmt(e.at)}</td><td>{e.actor}</td><td>{e.from ? `${e.from} → ${e.to}` : e.to}</td><td>{e.comment}</td></tr>)}</tbody></table>}
+      {data && <StaticTable className="table compact"><thead><tr><th>Когда</th><th>Кто</th><th>Действие</th><th>Комментарий</th></tr></thead>
+        <tbody>{data.events.map((e, i) => <tr key={i}><td className="nowrap">{fmt(e.at)}</td><td>{e.actor}</td><td>{e.from ? `${e.from} → ${e.to}` : e.to}</td><td>{e.comment}</td></tr>)}</tbody></StaticTable>}
     </Modal>
   );
 }

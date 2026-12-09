@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { AdminReportButton } from "../../components/QuickReport";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ApiError, type BiImport, type BiOptions, type BiPreview, type BiProfile, type BiSourceInfo, type DiagResult } from "../../api";
@@ -215,8 +216,8 @@ function StructureDialog({ src, fields, onClose, onSaved }: { src: BiSourceInfo;
         <TagInput label="Условные имена устройств" value={prof?.generic_names ?? pv.suggested.generic_names} onChange={(v) => setProf((p) => ({ ...(p ?? {}), generic_names: v }))} placeholder="личный пк" mono={false} />
         <span className="help">Записи с такими именами (и с пробелами в имени) хранятся отдельно для каждого сотрудника и не сопоставляются с KSC по имени. Несопоставленные столбцы сохраняются как дополнительные сведения.</span>
         <details className="disclosure"><summary>Примеры строк ({pv.samples.length})</summary>
-          <div className="table-scroll"><table className="table compact"><thead><tr>{pv.headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-            <tbody>{pv.samples.map((s, i) => <tr key={i}>{pv.headers.map((h) => <td key={h} className="small">{s[h]}</td>)}</tr>)}</tbody></table></div></details>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr>{pv.headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{pv.samples.map((s, i) => <tr key={i}>{pv.headers.map((h) => <td key={h} className="small">{s[h]}</td>)}</tr>)}</tbody></StaticTable></div></details>
       </>}
     </Modal>
   );
@@ -231,14 +232,14 @@ function ImportLog({ src, onClose }: { src: BiSourceInfo; onClose: () => void })
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!items && !err && <SkelRows rows={5} cols={5} />}
       {items && !items.length && <Empty icon="journal" title="Импортов ещё не было">Запустите импорт или загрузите файл.</Empty>}
-      {items && items.length > 0 && <div className="table-scroll"><table className="table compact">
+      {items && items.length > 0 && <div className="table-scroll"><StaticTable className="table compact">
         <thead><tr><th>Начало</th><th>Файл</th><th>Итог</th><th className="num">Строк</th><th className="num">Новых</th><th className="num">Изм.</th><th className="num">Откл.</th><th className="num hide-sm">Время</th></tr></thead>
         <tbody>{items.map((i) => <tr key={i.id} className="clickable" onClick={() => api.bi.importOne(i.id).then(setOne).catch((e) => setErr((e as ApiError).message))}>
           <td className="nowrap small">{fmt(i.started_at)}<span className="sub">{({ schedule: "по расписанию", manual: "вручную", upload: "загружен" } as Record<string, string>)[i.trigger]}{i.by ? ` · ${i.by}` : ""}</span></td>
           <td className="small">{i.file_name || "—"}<span className="sub mono">{i.sha256 ? i.sha256.slice(0, 12) + "…" : ""}{i.stored ? " · копия хранится" : ""}</span></td>
           <td className="small"><span className={`badge ${ST_CLS[i.status] ?? ""}`}>{i.status_ru}</span>{i.warnings_n > 0 && <span className="sub">предупреждений: {i.warnings_n}</span>}</td>
           <td className="num">{num(i.rows_read)}</td><td className="num">{num(i.rows_new)}</td><td className="num">{num(i.rows_changed)}</td><td className="num">{num(i.rows_rejected)}</td>
-          <td className="num small hide-sm">{i.ms != null ? `${(i.ms / 1000).toFixed(1)} с` : "—"}</td></tr>)}</tbody></table></div>}
+          <td className="num small hide-sm">{i.ms != null ? `${(i.ms / 1000).toFixed(1)} с` : "—"}</td></tr>)}</tbody></StaticTable></div>}
       {one && <div className="card mt-sm">
         <div className="card-head"><h3>{one.file_name || "Импорт"} · {one.status_ru}</h3><div className="spacer" /><button className="btn mini ghost icon" aria-label="Закрыть подробности" onClick={() => setOne(null)}><Icon name="close" size={15} /></button></div>
         <p className="small">{one.message}</p>
@@ -249,7 +250,7 @@ function ImportLog({ src, onClose }: { src: BiSourceInfo; onClose: () => void })
         </dl>
         {!!one.warnings?.length && <><h4 className="h4">Предупреждения</h4><ul className="reasons small">{one.warnings.map((w, i) => <li key={i}>{w.text}</li>)}</ul></>}
         {!!one.errors?.length && <><h4 className="h4">Отклонённые строки ({num(one.rows_rejected)}{one.errors.length < one.rows_rejected ? `, показаны первые ${one.errors.length}` : ""})</h4>
-          <div className="table-scroll"><table className="table compact"><thead><tr><th className="num">Строка</th><th>Причина</th></tr></thead><tbody>{one.errors.map((e, i) => <tr key={i}><td className="num">{e.row}</td><td className="small">{e.reason}</td></tr>)}</tbody></table></div></>}
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th className="num">Строка</th><th>Причина</th></tr></thead><tbody>{one.errors.map((e, i) => <tr key={i}><td className="num">{e.row}</td><td className="small">{e.reason}</td></tr>)}</tbody></StaticTable></div></>}
       </div>}
     </Modal>
   );

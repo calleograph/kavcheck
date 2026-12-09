@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Лицензии ПО: реестр (куплено, назначено, установлено по KSC, сроки, расхождения), карточка с назначениями, фактическими установками и ключом активации (отдельное право, запись в журнал). */
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -8,7 +9,7 @@ import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
-import { BackLink, Empty, Segmented, SkelRows, TagInput } from "../../components/ui";
+import { BackLink, Empty, Segmented, SkelRows, TagInput, SortTh } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { AssetSearch, Kv, PersonPicker, RefSelect, useInv } from "./InvBits";
 import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
@@ -43,7 +44,9 @@ export default function InvLicenses({ ctx }: { ctx: Ctx }) {
   const rep = useInvReport();
   const filters = columnFilterValues(sp, LICENSE_COLUMNS, "license_type", ...LICENSE_OPTIONS.map(([key]) => key));
   const set = (key: string, value: string) => setSp((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
-  const list = useInfinite<License>("inv-licenses", [aq, state, filters], (offset, limit) => inv.licenses({ q: aq, state, ...filters, offset, limit }));
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
+  const list = useInfinite<License>("inv-licenses", [aq, state, filters, order], (offset, limit) => inv.licenses({ q: aq, state, ...filters, ...order, offset, limit }));
   const usageAt = list.extra?.usage_at;
   const chips = [...columnFilterChips(LICENSE_COLUMNS, filters, set),
     ...LICENSE_OPTIONS.flatMap(([key, label, options]) => filters[key] ? [{ id: key,
@@ -70,10 +73,11 @@ export default function InvLicenses({ ctx }: { ctx: Ctx }) {
         count={{ n: list.initial ? null : list.total, noun: ["лицензия", "лицензии", "лицензий"] }}
         extra={can("edit") && <button className="btn ghost mini" onClick={() => void recount()} title={typeof usageAt === "string" ? `Последний подсчёт: ${fmt(usageAt)}` : "Подсчёт ещё не выполнялся"}><Icon name="refresh" size={15} />Пересчитать установки</button>}
         onRefresh={list.reload} refreshing={list.refreshing}
-        report={{ onClick: () => rep.open(["licenses", "license_usage"], { q: aq, license_state: state, license_columns: filters }, "Лицензии"),
+        report={{ onClick: () => rep.open(["licenses", "license_usage"], { q: aq, license_state: state, license_columns: filters, registry_sort: order.sort, registry_desc: order.desc }, "Лицензии"),
           disabled: q !== aq || list.refreshing, title: "Отчёт по лицензиям" }} />
       {list.initial ? <div className="card"><SkelRows rows={4} cols={6} /></div> : !list.items.length ? <div className="card"><Empty icon="key" title="Лицензий нет">Добавьте купленные лицензии: количество, срок, маски названия программы — установки посчитаются по данным KSC.</Empty></div> :
-        <div className="table-scroll"><table className="table"><thead><tr><th>Продукт</th><th className="num">Куплено</th><th className="num">Назначено</th><th className="num">Установлено</th><th>Срок</th><th>Расхождения</th></tr></thead><tbody>
+        <div className="table-scroll"><table className="table"><thead><tr>{[["name", "Продукт", ""], ["qty", "Куплено", "num"], ["assigned", "Назначено", "num"], ["installs", "Установлено", "num"], ["valid", "Срок", ""], ["issues", "Расхождения", ""]].map(([key, label, cls]) =>
+            <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}</tr></thead><tbody>
           <VirtualRows list={list} colSpan={6} estimate={42} row={(l) => <tr key={l.id} onClick={() => nav(`/inventory/licenses/${l.id}`)} className="clickable">
             <td><Link to={`/inventory/licenses/${l.id}`}>{l.name}</Link><span className="sub">{[l.vendor, l.version, l.edition, l.type].filter(Boolean).join(" · ")}</span></td>
             <td className="num">{l.qty === null ? "∞" : num(l.qty)}</td><td className="num">{num(l.assigned)}</td><td className="num" title={l.usage_at ? `подсчёт ${fmt(l.usage_at)}` : "не подсчитано"}>{num(l.installs)}</td>
@@ -174,11 +178,11 @@ export function LicensePage() {
         {missing.length > 0 && can("edit") && <button className="btn mini primary" onClick={() => void inv.assign(l.id, missing.map((i) => i.asset_id!), []).then(() => { show(`Назначено: ${missing.length}`); void load(); void loadInst(); })}>Назначить всем учтённым ({missing.length})</button>}</div>
         {!inst ? <p className="muted small pad">Запрос к KSC по маскам лицензии — по нажатию кнопки.</p> : <>
           {inst.errors.length > 0 && <p className="field-err pad">{inst.errors.join("; ")}</p>}
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Компьютер</th><th>Программа</th><th className="hide-sm">Источник</th><th>Карточка</th><th>Назначение</th></tr></thead><tbody>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Компьютер</th><th>Программа</th><th className="hide-sm">Источник</th><th>Карточка</th><th>Назначение</th></tr></thead><tbody>
             {inst.items.map((i) => <tr key={`${i.source_id}:${i.host_id}`}><td>{i.name}</td><td className="small">{i.product}<span className="sub mono">{i.version}</span></td><td className="hide-sm small">{i.source}</td>
               <td>{i.asset_id ? <Link to={`/inventory/assets/${i.asset_id}`} className="mono">{i.inv_no}</Link> : <span className="muted small">нет карточки</span>}</td>
               <td>{i.assigned ? <span className="badge ok">назначена</span> : <span className="badge warn">не назначена</span>}</td></tr>)}
-            {!inst.items.length && <tr><td colSpan={5} className="muted">Установок не найдено.</td></tr>}</tbody></table></div></>}
+            {!inst.items.length && <tr><td colSpan={5} className="muted">Установок не найдено.</td></tr>}</tbody></StaticTable></div></>}
       </div>
       {edit && <LicForm init={l} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); void load(); show("Сохранено"); }} />}
       {toast}

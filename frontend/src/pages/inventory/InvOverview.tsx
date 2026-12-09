@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Главная инвентаризации: состав и состояние имущества, что требует внимания (каждое число открывает список), связь с KSC, незавершённые документы, последние изменения. */
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -111,8 +112,8 @@ export default function InvOverview({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="card flush">
         <div className="card-head"><h2>Последние изменения</h2></div>
-        {d.recent.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th>Когда</th><th>Единица</th><th>Событие</th><th className="hide-sm">Кто</th></tr></thead><tbody>
-          {d.recent.map((r, i) => <tr key={i}><td className="nowrap">{fmt(r.at)}</td><td><Link to={`/inventory/assets/${r.asset_id}`} className="mono">{r.inv_no}</Link>{r.name && <span className="sub">{r.name}</span>}</td><td>{r.title}</td><td className="hide-sm small">{r.by}</td></tr>)}</tbody></table></div>
+        {d.recent.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Когда</th><th>Единица</th><th>Событие</th><th className="hide-sm">Кто</th></tr></thead><tbody>
+          {d.recent.map((r, i) => <tr key={i}><td className="nowrap">{fmt(r.at)}</td><td><Link to={`/inventory/assets/${r.asset_id}`} className="mono">{r.inv_no}</Link>{r.name && <span className="sub">{r.name}</span>}</td><td>{r.title}</td><td className="hide-sm small">{r.by}</td></tr>)}</tbody></StaticTable></div>
           : <p className="muted small pad">Изменений пока нет.</p>}
       </div>
       {rep.node}

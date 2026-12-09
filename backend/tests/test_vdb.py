@@ -393,6 +393,10 @@ async def test_findings_new_serious_and_seen_flow(app, client):
     assert (await client.get("/api/v1/vdb/vulns", params={"affects": True})).json()["total"] == 1
     assert (await client.get("/api/v1/vdb/vulns", params={"exploited": True})).json()["total"] == 1
     assert (await client.get("/api/v1/vdb/vulns", params={"min_severity": "high"})).json()["items"][0]["key"] == "CVE-2099-1"
+    for sort, desc in (("products", False), ("sources", False), ("finding", True), ("affected", True)):
+        page = await client.get("/api/v1/vdb/vulns", params={"sort": sort, "desc": desc, "limit": 1})
+        assert page.status_code == 200 and page.json()["total"] == 2, page.text
+        assert page.json()["items"][0]["key"] == "CVE-2099-1", sort
     columns = {"software": "*chrom*", "finding": "confirmed", "installs_min": 5, "published_to": utcnow().date().isoformat()}
     search = await client.get("/api/v1/vdb/vulns", params={**columns, "limit": 1})
     assert search.status_code == 200 and search.json()["total"] == 1
@@ -579,6 +583,9 @@ async def test_plan_by_product_categories_filters_and_admin_class(app, client):
     chrome = p["items"][0]
     assert p["total"] == 1 and chrome["product_key"] == "google-chrome" and chrome["vulns"] == 3 and chrome["kev"] == 1 and chrome["critical"] == 1 and chrome["category"] == "application"
     assert chrome["versions"][0]["version"] == "115.0.5790.0" and chrome["hosts"] >= 1 and chrome["severity_ru"] == "Критическая"
+    for sort in ("category", "versions", "hosts", "eol"):
+        page = await client.get("/api/v1/vdb/plan", params={"sort": sort, "desc": True, "limit": 1})
+        assert page.status_code == 200 and page.json()["items"][0]["product_key"] == "google-chrome", page.text
     assert (await client.get("/api/v1/vdb/plan", params={"exploited": True})).json()["items"][0]["vulns"] == 1                     # фильтр KEV считает только эксплуатируемые
     assert (await client.get("/api/v1/vdb/plan", params={"category": "system"})).json()["total"] == 0
     assert (await client.get("/api/v1/vdb/plan", params={"status": "potential"})).json()["total"] == 0

@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { num, plural } from "../util";
 import { Icon, type IconName } from "./Icons";
 
 /** Заголовок сортируемого столбца: щелчок или Enter меняет порядок. */
-export function SortTh({ k, label, sort, desc, onSort, className = "" }: { k: string; label: string; sort: string; desc: boolean; onSort: (k: string) => void; className?: string }) {
+export function SortTh({ k, label, sort, desc, onSort, className = "", style, title }: { k: string; label: string; sort: string; desc: boolean; onSort: (k: string) => void; className?: string; style?: CSSProperties; title?: string }) {
   const on = sort === k;
-  return <th className={`sortable ${className}`} aria-sort={on ? (desc ? "descending" : "ascending") : undefined} onClick={() => onSort(k)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSort(k); } }}>
+  return <th scope="col" className={`sortable ${className}`} style={style} title={title} aria-sort={on ? (desc ? "descending" : "ascending") : undefined} onClick={() => onSort(k)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSort(k); } }}>
     {label}<Icon name={on ? (desc ? "chevronD" : "chevronU") : "sort"} size={13} className="sort-ic" /></th>;
 }
 
@@ -50,8 +50,14 @@ function useGlide(dep: unknown) {
   const [pos, setPos] = useState<{ x: number; w: number } | null>(null);
   useLayoutEffect(() => {
     const measure = () => {
-      const el = box.current?.querySelector<HTMLElement>("[data-on='true']");
+      const b = box.current;
+      const el = b?.querySelector<HTMLElement>("[data-on='true']");
       setPos(el ? { x: el.offsetLeft, w: el.offsetWidth } : null);
+      if (b && el) {
+        if (el.offsetLeft < b.scrollLeft) b.scrollLeft = el.offsetLeft;
+        if (el.offsetLeft + el.offsetWidth > b.scrollLeft + b.clientWidth)
+          b.scrollLeft = el.offsetLeft + el.offsetWidth - b.clientWidth + 24;
+      }
       edges();
     };
     // не поместившиеся варианты: затухание у края, где они скрыты (полоса прокрутки у .seg спрятана); выбранный вариант — в видимой части
@@ -61,8 +67,6 @@ function useGlide(dep: unknown) {
       b.dataset.more = `${b.scrollLeft > 2 ? "l" : ""}${b.scrollLeft + b.clientWidth < b.scrollWidth - 2 ? "r" : ""}`;
     };
     measure();
-    const on = box.current?.querySelector<HTMLElement>("[data-on='true']");
-    if (box.current && on && on.offsetLeft + on.offsetWidth > box.current.scrollLeft + box.current.clientWidth) box.current.scrollLeft = on.offsetLeft + on.offsetWidth - box.current.clientWidth + 24;   // только по горизонтали: страницу не прокручивать
     const ro = new ResizeObserver(measure);
     if (box.current) { ro.observe(box.current); box.current.addEventListener("scroll", edges, { passive: true }); }
     const b = box.current;
@@ -81,19 +85,31 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   );
 }
 
-export function Tabs<T extends string>({ value, items, onChange, label }: { value: T; items: { id: T; label: ReactNode; count?: number }[]; onChange: (v: T) => void; label: string }) {
+export function Tabs<T extends string>({ value, items, onChange, label, scrollable = false }: { value: T; items: { id: T; label: ReactNode; count?: number }[]; onChange: (v: T) => void; label: string; scrollable?: boolean }) {
   const { box, pos } = useGlide(value);
+  useEffect(() => {
+    const el = box.current;
+    if (!scrollable || !el) return;
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.shiftKey || e.deltaX || !e.deltaY || !e.cancelable) return;
+      const previous = el.scrollLeft;
+      el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1);
+      if (el.scrollLeft !== previous) e.preventDefault();
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [box, scrollable]);
   const onKey = (e: React.KeyboardEvent) => {
+    if (!items.length || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
     const i = items.findIndex((x) => x.id === value);
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      e.preventDefault();
-      const next = (i + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length;
-      box.current?.querySelectorAll<HTMLButtonElement>(".tab")[next]?.focus();
-      onChange(items[next].id);
-    }
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (Math.max(0, i) + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length;
+    box.current?.querySelectorAll<HTMLButtonElement>(".tab")[next]?.focus({ preventScroll: true });
+    onChange(items[next].id);
   };
   return (
-    <div className="tabs" role="tablist" aria-label={label} ref={box} onKeyDown={onKey}>
+    <div className={`tabs${scrollable ? " tabs-scrollable" : ""}`} role="tablist" aria-label={label} ref={box} onKeyDown={onKey}>
       {items.map((t) => <button key={t.id} className="tab" role="tab" aria-selected={t.id === value} tabIndex={t.id === value ? 0 : -1} data-on={t.id === value} onClick={() => onChange(t.id)}>
         {t.label}{t.count !== undefined && <span className="count">{num(t.count)}</span>}</button>)}
       {pos && <span className="tab-line" style={{ width: pos.w, transform: `translateX(${pos.x}px)` }} aria-hidden />}

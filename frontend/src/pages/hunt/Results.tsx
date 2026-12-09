@@ -76,7 +76,7 @@ export default function Results({ jobId, canReport, admin, activityDays, current
       </div>
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
-          <table className="table compact hunt-table"><thead><tr>{COLS.filter(([k]) => cols.has(k)).map(([k, l]) => (k === "basis" ? <th key={k}>{l}</th> : <SortTh key={k} k={k} label={l} sort={sort} desc={desc} onSort={sortBy} />))}</tr></thead>
+          <table className="table compact hunt-table"><thead><tr>{COLS.filter(([k]) => cols.has(k)).map(([k, l]) => <SortTh key={k} k={k} label={l} sort={sort} desc={desc} onSort={sortBy} />)}</tr></thead>
             <tbody>{list.items.map((r) => (
               <tr key={r.id} className="clickable" tabIndex={0} onClick={() => setOpen(r)} onKeyDown={(e) => { if (e.key === "Enter") setOpen(r); }}>
                 {cols.has("host") && <td><b className="nowrap">{r.host_name || <span className="muted">{r.ip ? "нет в KSC" : "—"}</span>}</b>{r.ambiguous && <span className="badge" title="Адрес совпал с несколькими устройствами KSC">неоднозначно</span>}</td>}

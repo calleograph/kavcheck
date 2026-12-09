@@ -86,7 +86,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                 product_id: int | None = Query(None, ge=1), product_name: str | None = Query(None, max_length=300), cve: str = Query("", max_length=100),
                 descr_id: int | None = Query(None, ge=1, le=2**31 - 1),
                 severity: str = Query("", pattern=r"^(|critical|high|warning)$"), patchable: bool = False,
-                sort: str = Query("risk", pattern=r"^(risk|total|critical|high|name|last_connected|patchable)$"), desc: bool = True, all_hosts: bool = False, zone: str = Query("", max_length=40),
+                sort: str = Query("risk", pattern=r"^(risk|total|critical|high|name|os|group|last_connected|patchable)$"), desc: bool = True, all_hosts: bool = False, zone: str = Query("", max_length=40),
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
                 su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
                 columns: VulnHostColumns = Depends()):
@@ -132,9 +132,10 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                "patchable": sum(i["patchable"] for i in summary_items), "activity_days": general.activity_days,
                "fetched_at": oldest(parts)}
     keyf = {"risk": lambda i: (i["critical"], i["high"], i["total"]), "total": lambda i: i["total"], "critical": lambda i: i["critical"], "high": lambda i: i["high"],
-            "patchable": lambda i: i["patchable"], "name": lambda i: i["name"].lower(),
+            "patchable": lambda i: i["patchable"], "name": lambda i: i["name"].casefold(),
+            "os": lambda i: (i.get("os") or "").casefold(), "group": lambda i: (i.get("group") or "").casefold(),
             "last_connected": lambda i: i["last_connected"] or datetime.min.replace(tzinfo=timezone.utc)}[sort]
-    items.sort(key=keyf, reverse=desc if sort != "name" else not desc)
+    items.sort(key=keyf, reverse=desc)
     page = items[offset:offset + limit]
     from .zones import zone_labels  # noqa: PLC0415
 
@@ -157,7 +158,7 @@ async def descriptions_cached(request: Request, src: KscSource, days: int | None
 
 @router.get("/list")
 async def vulnerabilities(request: Request, q_: str = Query("", alias="q", max_length=200), severity: str = Query("", pattern=r"^(|critical|high|warning)$"), patchable: bool = False,
-                          sort: str = Query("risk", pattern=r"^(risk|hosts|total|name|detected)$"), desc: bool = True, all_hosts: bool = False,
+                          sort: str = Query("risk", pattern=r"^(risk|hosts|total|name|cve|products|patchable|detected)$"), desc: bool = True, all_hosts: bool = False,
                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
                           su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
                           columns: VulnDescriptionColumns = Depends()):
@@ -179,8 +180,9 @@ async def vulnerabilities(request: Request, q_: str = Query("", alias="q", max_l
     items = V.select_descriptions(items, {**columns.model_dump(), "vuln_search": q_ or columns.vuln_search, "severity": severity, "patchable": patchable})
     rank = {"critical": 3, "high": 2, "warning": 1}
     keyf = {"risk": lambda i: (rank[i["severity"]], i["hosts"], i["total"]), "hosts": lambda i: i["hosts"], "total": lambda i: i["total"], "name": lambda i: i["kla_id"],
+            "cve": lambda i: tuple(i["cve"]), "products": lambda i: tuple(p.casefold() for p in i["products"]), "patchable": lambda i: i["patchable"],
             "detected": lambda i: i["last_detected"] or datetime.min.replace(tzinfo=timezone.utc)}[sort]
-    items = sorted(items, key=keyf, reverse=desc if sort != "name" else not desc)
+    items = sorted(items, key=keyf, reverse=desc)
     summary = {"vulns": len(items), "critical": sum(1 for i in items if i["severity"] == "critical"), "high": sum(1 for i in items if i["severity"] == "high"),
                "warning": sum(1 for i in items if i["severity"] == "warning"), "patchable": sum(1 for i in items if i["patchable"]), "activity_days": general.activity_days,
                "fetched_at": oldest(parts)}
@@ -197,7 +199,7 @@ async def vulnerability_products_cached(request: Request, src: KscSource, days: 
 
 @router.get("/products")
 async def products(request: Request, q_: str = Query("", alias="q", max_length=200), cve: str = Query("", max_length=100),
-                   severity: str = Query("", pattern=r"^(|critical|high|warning)$"), sort: str = Query("risk", pattern=r"^(risk|hosts|total|name)$"), desc: bool = True,
+                   severity: str = Query("", pattern=r"^(|critical|high|warning)$"), sort: str = Query("risk", pattern=r"^(risk|hosts|total|name|vulns|patchable)$"), desc: bool = True,
                    all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
                    su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
                    columns: VulnProductColumns = Depends()):
@@ -218,8 +220,8 @@ async def products(request: Request, q_: str = Query("", alias="q", max_length=2
     items = [scoped_row(r, src, multi) for src, rows, _at in parts for r in V.product_aggregate_rows(rows)]
     items = V.select_products(items, {**columns.model_dump(), "product_like": q_, "severity": severity})
     keyf = {"risk": lambda i: (i["critical"] > 0, i["high"] > 0, i["hosts"], i["total"]), "hosts": lambda i: i["hosts"], "total": lambda i: i["total"],
-            "name": lambda i: i["name"].lower()}[sort]
-    items.sort(key=keyf, reverse=desc if sort != "name" else not desc)
+            "name": lambda i: i["name"].casefold(), "vulns": lambda i: i["vulns"], "patchable": lambda i: i["patchable"]}[sort]
+    items.sort(key=keyf, reverse=desc)
     return {"items": items[offset:offset + limit], "total": len(items), "offset": offset, "limit": limit, "fetched_at": oldest(parts),
             "activity_days": general.activity_days, "source_errors": failures}
 

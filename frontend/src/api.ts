@@ -24,7 +24,7 @@ export interface Summary { products: number; installs_total: number; rows: numbe
 export interface CatalogState { status: "empty" | "building" | "ready" | "failed"; built_at?: string | null; started_at?: string | null; requested_at?: string | null; activity_days?: number | null; progress?: string | null; error?: string | null; stats?: { hosts: number; hosts_active: number; records: number; installs: number; products: number } | null; duration_ms?: number | null }
 export interface CatalogBranch { branch: string; hosts: number }
 export interface CatalogItem extends ScopedSource { key: string; name: string; publisher: string; publisher_key: string; origin: "builtin" | "auto" | "manual"; component: boolean; family_key: string; family_size: number; family_name?: string; platforms: string[]; hosts: number; hosts_all: number; hosts_active: number; hidden_hosts: number; installs: number; versions_count: number; latest_version: string; oldest_version: string; branches: CatalogBranch[]; first_seen: string | null; built_at: string; scheme: string; vuln_counts?: { total: number; kev: number; critical: number; confirmed: number } | null }
-export interface CatalogVersion { version: string; branch: string; scheme: string; raw: string[]; names: string[]; platform: string[]; hosts: number; hosts_all: number; installs: number; records: number }
+export interface CatalogVersion { version: string; branch: string; version_order?: number | null; branch_order?: number | null; scheme: string; raw: string[]; names: string[]; platform: string[]; hosts: number; hosts_all: number; installs: number; records: number }
 export interface CatalogOverride { id: string; kind: "merge" | "split" | "rename"; from_key: string | null; match_name: string | null; to_key: string; to_name: string | null; to_publisher: string | null; note: string | null; created_by: string | null; created_at: string }
 export interface CatalogProductFull extends Omit<CatalogItem, "branches"> { note: string | null; names: [string, number][]; transform: string | null; versions: CatalogVersion[]; branches: { branch: string; hosts: number; hosts_active: number; hosts_shown: number; installs: number; versions: string[] }[]; builtin: boolean; overrides: CatalogOverride[]; state: CatalogState }
 export interface OsRelease { name: string; version: string; build: string; platform: string; computers: number }
@@ -234,7 +234,7 @@ export interface AdState { latest: AdRun | null; viewed: AdRun | null; previous:
 export interface AdPolicy { pwd_days: Record<string, number>; inactive_days: number; new_days: number; grace_days: number; protected_users?: boolean; policy_note?: string; admin_groups?: string[]; per_dc_logon?: boolean; ldap_filter?: string }
 export interface AdAuditMember { guid: string; login: string; name: string; ou: string; enabled: boolean; locked: boolean; state: string; category: AdCategory; category_ru: string; last_logon: string | null; idle_days: number | null;
   pwd_age: number | null; pne: boolean; protected: boolean | null; created: string | null }
-export interface AdGroupMembers { group: string; members: (AdAuditMember & { added: boolean })[]; removed: AdAuditMember[] }
+export interface AdGroupMembers { group: string; members: (AdAuditMember & { added: boolean })[]; removed: AdAuditMember[]; order?: string[] }
 export type AdChangeKind = "new" | "removed" | "disabled" | "enabled" | "category" | "moved" | "priv_add" | "priv_del";
 export interface AdChange extends AdAuditMember { kind: AdChangeKind; kind_ru: string; before: string; after: string }
 export interface AdPwdOp { state: "change" | "reset" | "no_event" | "before_logs" | "no_logs" | "no_pwd"; at: string | null; kind: string | null; by: string; dc: string; reset_pending: boolean; basis: string; attempts_failed: number }
@@ -649,15 +649,17 @@ export const api = {
   events: {
     detections: (p: Record<string, string>, scope: string) => req<DetectionSummary>("GET", `/events/detections${qs(p)}`, undefined, { sourceId: scope }),
     detectionDetails: (p: { start: string; end: string; snapshot: DetectionSummary["snapshot"]; group: string; category: string;
-      host_id?: string; top_only?: boolean; offset: number; limit: number }, scope: string) =>
+      host_id?: string; top_only?: boolean; offset: number; limit: number; detection_sort?: string; detection_desc?: boolean }, scope: string) =>
       req<Page<DetectionEvent>>("POST", "/events/detections/details", p, { sourceId: scope }),
     summary: (days: number, refresh?: boolean) => req<EvSummary>("GET", `/events/summary${qs({ days, refresh })}`),
     list: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<SecEvent> & { days?: number; unsupported?: string[] }>("GET", `/events${qs(p)}`, undefined, { sourceId: scope }),
   },
   hosts: {
     hardware: (id: number, scope?: string) => req<HostHardware>("GET", `/hosts/${id}/hardware`, undefined, { sourceId: scope }),
-    vulns: (id: number, external = true, offset = 0, scope?: string) => req<HostVulnsAll>("GET", `/hosts/${id}/vulnerabilities?group=product&limit=100&offset=${offset}${external ? "" : "&external=false"}`, undefined, { sourceId: scope }),
-    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean, scope?: string) => req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external })}`, undefined, { sourceId: scope }),
+    vulns: (id: number, external = true, offset = 0, scope?: string, selection?: { q: string; verdict: string; sort: string; desc: boolean }) =>
+      req<HostVulnsAll>("GET", `/hosts/${id}/vulnerabilities${qs({ group: "product", limit: 100, offset, external, ...selection })}`, undefined, { sourceId: scope }),
+    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean, scope?: string, sort = "", desc = false) =>
+      req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external, sort, desc })}`, undefined, { sourceId: scope }),
     list: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<Host> & { hidden: number; activity_days: number; fetched_at: string | null; snapshot?: string; not_ready?: string[]; stale_sources?: string[] }>("GET", `/hosts${qs(p)}`, undefined, { sourceId: scope }),
     one: (id: number, scope?: string) => req<{ host: Host; activity_days: number; fetched_at: string; software: { install_id: number; product_id: number; name: string; version: string; publisher: string; install_date: string | null }[]; kaspersky: { product_code: string; product: string; build: string; state: string; av_bases_date: string | null; is_av: boolean; has_rtp: boolean }[] }>("GET", `/hosts/${id}`, undefined, { sourceId: scope }),
   },
@@ -831,7 +833,7 @@ export const api = {
     meta: () => req<TriageMeta>("GET", "/triage/meta"),
     set: (b: TriageBody) => req<TriageRow>("POST", "/triage", b),
     bulk: (items: TriageBody[]) => req<{ count: number }>("POST", "/triage/bulk", { items }),
-    list: (p: Record<string, string | number | undefined | null>) => req<Page<TriageRow> & { counts: Record<string, number> }>("GET", `/triage${qs(p)}`),
+    list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<TriageRow> & { counts: Record<string, number> }>("GET", `/triage${qs(p)}`),
     history: (id: string) => req<{ decision: TriageRow; events: { at: string; actor: string; action: string; from: string; to: string; comment: string }[] }>("GET", `/triage/${id}/history`),
   },
   admin: {

@@ -47,6 +47,21 @@ async def test_infrastructure_column_filters_match_reports(client, app):
         assert report.status_code == 200, report.text
         assert [row[field] for row in report.json()["items"]] == [expected]
 
+    for path, field, sort, expected in (
+        ("objects", "name", "resources", ["Example B", "Example A"]),
+        ("findings", "title", "title", ["Example B", "Example A"]),
+        ("ips", "ip", "ip", ["192.0.2.22", "192.0.2.21"]),
+    ):
+        params = {"sort": sort, "desc": True}
+        page = await client.get(f"{API}/infra/{path}", params={**params, "limit": 1})
+        assert page.status_code == 200 and page.json()["total"] == 2, page.text
+        assert [row[field] for row in page.json()["items"]] == expected[:1]
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+            "view": f"infra_{path}", f"infra_{path}_columns": params,
+        }})
+        assert report.status_code == 200, report.text
+        assert [row[field] for row in report.json()["items"]] == expected
+
 
 def test_uuid_byte_order_variants_match():
     win = "B6D43842-9000-753E-9406-B310EAFA2B1E"                                   # так видит Windows внутри гостя VMware

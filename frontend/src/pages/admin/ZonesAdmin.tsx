@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, type Composition, type Conflict, type ContactRole, type CsvPlan, type ZoneBrief, type ZoneCity, type ZoneContact, type ZoneFull, type ZoneRuleKind, type ZoneRuleT, type ZoneAccessT } from "../../api";
@@ -52,11 +53,11 @@ export default function ZonesAdmin() {
           <Empty icon="grid" title="Зон пока нет" action={<><button className="btn primary" onClick={() => setEdit("new")}><Icon name="plus" />Создать зону</button><button className="btn" onClick={() => setCsv(true)}><Icon name="upload" />Импорт из CSV</button></>}>
             Зона — это группа компьютеров, объединённая сетями или группами KSC и закреплённая за ответственными. Название, число и смысл зон выбираете вы: департаменты, филиалы, площадки, проекты. Для десятков зон удобнее загрузить CSV.</Empty>
         ) : (
-          <table className="table"><thead><tr><th>Зона</th><th className="num">Приоритет</th><th className="num">Признаков</th><th className="num">Получателей</th><th className="num hide-sm">Портал</th><th className="hide-sm">Изменена</th><th /></tr></thead>
+          <StaticTable className="table"><thead><tr><th>Зона</th><th className="num">Приоритет</th><th className="num">Признаков</th><th className="num">Получателей</th><th className="num hide-sm">Портал</th><th className="hide-sm">Изменена</th><th /></tr></thead>
             <tbody>{items.map((z) => (
               <tr key={z.id}><td><button type="button" className="link-btn strong-link" onClick={() => open(z.id)}>{z.name}</button>{!z.enabled && <span className="badge outline"> выключена</span>}<span className="sub">{z.purpose || z.description}</span></td>
                 <td className="num">{z.priority}</td><td className="num">{z.rules}</td><td className="num">{z.contacts || <span className="warn-text">0</span>}</td><td className="num hide-sm">{z.access || <span className="muted">—</span>}</td><td className="small hide-sm">{fmt(z.updated_at)}</td>
-                <td className="nowrap"><Link className="btn mini ghost" to={`/zones/${z.id}`}>Открыть</Link> <button className="btn mini" onClick={() => open(z.id)}><Icon name="edit" size={14} />Изменить</button> <button className="btn mini ghost icon" aria-label={`Удалить ${z.name}`} onClick={() => setDel(z)}><Icon name="trash" size={15} /></button></td></tr>))}</tbody></table>)}</div>)}
+                <td className="nowrap"><Link className="btn mini ghost" to={`/zones/${z.id}`}>Открыть</Link> <button className="btn mini" onClick={() => open(z.id)}><Icon name="edit" size={14} />Изменить</button> <button className="btn mini ghost icon" aria-label={`Удалить ${z.name}`} onClick={() => setDel(z)}><Icon name="trash" size={15} /></button></td></tr>))}</tbody></StaticTable>)}</div>)}
       {edit && <ZoneEditor zone={edit === "new" ? null : edit} onClose={() => setEdit(null)} onSaved={(z) => { setEdit(null); load(); show(`Зона «${z.name}» сохранена`); }} />}
       {csv && <CsvImport onClose={() => setCsv(false)} onDone={(msg) => { setCsv(false); load(); show(msg); }} />}
       {del && <ConfirmDialog title={`Удалить зону «${del.name}»?`} body={<>Будут удалены признаки, получатели, закрепления компьютеров и решения по уязвимостям, заданные для всей зоны. Расписания, где была только эта зона, отключатся. Компьютеры не удаляются — они перейдут в другие зоны или в «Без ответственного».</>}
@@ -143,13 +144,13 @@ function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose
 
         <h3>Ответственные и получатели отчётов</h3>
         <p className="muted small">Учётные записи KAV Checker не нужны — достаточно адреса. «Ответственные» устраняют проблемы; «копия» получает тот же отчёт (руководитель); «группа рассылки» — общий адрес подразделения.</p>
-        {f.contacts.length > 0 && <div className="table-scroll"><table className="table compact"><thead><tr><th>ФИО или название</th><th>Должность</th><th>Электронная почта</th><th>Роль</th><th>Рассылка</th><th /></tr></thead>
+        {f.contacts.length > 0 && <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>ФИО или название</th><th>Должность</th><th>Электронная почта</th><th>Роль</th><th>Рассылка</th><th /></tr></thead>
           <tbody>{f.contacts.map((c, i) => (
             <tr key={i}><td><input value={c.name} onChange={(e) => setC(i, { name: e.target.value })} aria-label="ФИО" /></td><td><input value={c.position} onChange={(e) => setC(i, { position: e.target.value })} aria-label="Должность" /></td>
               <td><input type="email" value={c.email} onChange={(e) => setC(i, { email: e.target.value })} aria-label="Электронная почта" /></td>
               <td><select value={c.role} onChange={(e) => setC(i, { role: e.target.value as ContactRole })} aria-label="Роль">{(Object.keys(ROLE) as ContactRole[]).map((k) => <option key={k} value={k}>{ROLE[k]}</option>)}</select></td>
               <td><label className="check"><input type="checkbox" className="switch" checked={c.enabled} onChange={(e) => setC(i, { enabled: e.target.checked })} aria-label="Отправлять этому получателю" /></label></td>
-              <td className="nowrap"><button className="btn mini" onClick={() => test(c)} disabled={!c.email.includes("@") || testing === c.email}>{testing === c.email ? <span className="spin" /> : "Тест"}</button> <button className="btn mini ghost icon" aria-label="Убрать получателя" onClick={() => set("contacts", f.contacts.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button></td></tr>))}</tbody></table></div>}
+              <td className="nowrap"><button className="btn mini" onClick={() => test(c)} disabled={!c.email.includes("@") || testing === c.email}>{testing === c.email ? <span className="spin" /> : "Тест"}</button> <button className="btn mini ghost icon" aria-label="Убрать получателя" onClick={() => set("contacts", f.contacts.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button></td></tr>))}</tbody></StaticTable></div>}
         <div className="row"><button type="button" className="btn" onClick={() => set("contacts", [...f.contacts, { name: "", position: "", email: "", role: "responsible", enabled: true }])}><Icon name="plus" />Добавить получателя</button></div>
 
         <PortalAccess value={f.access ?? []} onChange={(v) => set("access", v)} />
@@ -189,9 +190,9 @@ function CompositionView({ c }: { c: Composition }) {
     <div className="card">
       <div className="plan-sum"><div><b>{num(c.total)}</b><span>компьютеров подходит</span></div><div><b>{num(c.active)}</b><span>активных за период</span></div><div><b>{num(c.online)}</b><span>в сети сейчас</span></div><div><b className={c.shared ? "warn-text" : ""}>{num(c.shared)}</b><span>подходят и другим зонам</span></div></div>
       {c.total === 0 ? <p className="muted small">Ни один компьютер не подходит. Проверьте сети: адрес компьютера берётся из KSC (поле IP-адрес Агента).</p> : (
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Компьютер</th><th>IP</th><th>Группа KSC</th><th>Активность</th><th>Другие зоны</th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Компьютер</th><th>IP</th><th>Группа KSC</th><th>Активность</th><th>Другие зоны</th></tr></thead>
           <tbody>{c.items.map((h, i) => <tr key={i}><td>{h.name}<span className="sub">{h.source}</span></td><td className="mono small">{h.ip}</td><td className="small">{h.group}</td><td className="small">{h.active ? "активен" : <span className="warn-text">давно не подключался</span>}</td>
-            <td className="small">{h.also_in.length ? <span className="warn-text">{h.also_in.join(", ")}{h.assigned_here ? "" : " (выбрана другая)"}</span> : "—"}</td></tr>)}</tbody></table></div>)}
+            <td className="small">{h.also_in.length ? <span className="warn-text">{h.also_in.join(", ")}{h.assigned_here ? "" : " (выбрана другая)"}</span> : "—"}</td></tr>)}</tbody></StaticTable></div>)}
       {c.total > c.items.length && <p className="muted small">Показаны первые {c.items.length} из {num(c.total)}.</p>}
     </div>
   );
@@ -210,12 +211,12 @@ function Conflicts({ zones }: { zones: ZoneBrief[] }) {
     <p className="muted small">Компьютеры, которые подходят нескольким зонам. <b>Спорные</b> — приоритеты равны: компьютер показан во всех подходящих зонах и учитывается в итогах один раз. Решить спор можно приоритетом зоны, изменением сетей или закреплением компьютера за зоной.</p>
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={5} /> : !data.items.length ? <Empty icon="checkCircle" title="Пересечений нет">Каждый компьютер подходит не больше чем одной зоне.</Empty> : (
-      <table className="table compact"><thead><tr><th>Компьютер</th><th>IP</th><th>Подходящие зоны</th><th>Как решено</th><th>Закрепить за</th></tr></thead>
+      <StaticTable className="table compact"><thead><tr><th>Компьютер</th><th>IP</th><th>Подходящие зоны</th><th>Как решено</th><th>Закрепить за</th></tr></thead>
         <tbody>{data.items.map((c) => (
           <tr key={`${c.source_id}:${c.host_id}`}><td>{c.name}<span className="sub">{c.source}</span></td><td className="mono small">{c.ip}</td>
             <td>{c.zones.map((z) => <span key={z.id} className={`zone-chip ${z.chosen ? "" : "warn"}`}>{z.name}</span>)} </td>
             <td className="small">{c.via === "pin" ? <span className="ok-text">закреплён вручную</span> : c.via === "priority" ? "решено приоритетом" : <span className="warn-text">спорный: показан во всех</span>}</td>
-            <td className="nowrap">{c.zones.map((z) => <button key={z.id} className="btn mini" onClick={() => pin(c, z.id)} disabled={c.via === "pin" && z.chosen}>{z.name}</button>)} {c.via === "pin" && <button className="btn mini ghost" onClick={() => unpin(c)}>Снять</button>}</td></tr>))}</tbody></table>)}</div>
+            <td className="nowrap">{c.zones.map((z) => <button key={z.id} className="btn mini" onClick={() => pin(c, z.id)} disabled={c.via === "pin" && z.chosen}>{z.name}</button>)} {c.via === "pin" && <button className="btn mini ghost" onClick={() => unpin(c)}>Снять</button>}</td></tr>))}</tbody></StaticTable>)}</div>
     {data && data.total > data.items.length && <p className="muted small">Показаны первые {data.items.length} из {num(data.total)}.</p>}
     {toast}
   </>);
@@ -285,11 +286,11 @@ function CsvImport({ onClose, onDone }: { onClose: () => void; onDone: (msg: str
           {plan.overlaps.length > 0 && <div className="alert warn"><Icon name="alert" /><div className="alert-body"><b>Пересечения сетей между зонами: {plan.overlaps.length}.</b> Компьютеры из пересечения будут видны в обеих зонах, пока не заданы приоритеты или закрепления.
             <ul className="err-list">{plan.overlaps.slice(0, 8).map((o, i) => <li key={i}>«{o.a}» и «{o.b}»: {o.example} {o.resolved ? "(решается приоритетом)" : "(спорные: равные приоритеты)"}</li>)}</ul></div></div>}
           <h3>Что изменится</h3>
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Зона</th><th>Действие</th><th>Подробности</th></tr></thead>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Зона</th><th>Действие</th><th>Подробности</th></tr></thead>
             <tbody>{plan.zones.map((z, i) => (
               <tr key={i}><td>{z.name}</td><td><span className={`badge ${z.action === "create" ? "ok" : z.action === "delete" ? "err" : z.action === "update" ? "accent" : "outline"}`}>{({ create: "создать", update: "обновить", unchanged: "без изменений", skip: "пропустить (уже есть)", delete: "удалить" } as Record<string, string>)[z.action]}</span></td>
                 <td className="small">{[...z.fields, ...z.rules_add.map((r) => `+ ${r}`), ...z.rules_remove.map((r) => `− ${r}`), ...z.contacts_add.map((r) => `+ ${r}`), ...z.contacts_update.map((r) => `~ ${r}`), ...z.contacts_remove.map((r) => `− ${r}`)].slice(0, 8).join("; ") || "—"}
-                  {[...z.fields, ...z.rules_add, ...z.rules_remove, ...z.contacts_add, ...z.contacts_update, ...z.contacts_remove].length > 8 && <span className="muted"> …и ещё {[...z.fields, ...z.rules_add, ...z.rules_remove, ...z.contacts_add, ...z.contacts_update, ...z.contacts_remove].length - 8}</span>}</td></tr>))}</tbody></table></div>
+                  {[...z.fields, ...z.rules_add, ...z.rules_remove, ...z.contacts_add, ...z.contacts_update, ...z.contacts_remove].length > 8 && <span className="muted"> …и ещё {[...z.fields, ...z.rules_add, ...z.rules_remove, ...z.contacts_add, ...z.contacts_update, ...z.contacts_remove].length - 8}</span>}</td></tr>))}</tbody></StaticTable></div>
           {danger && <div className="alert warn"><Icon name="alert" /><div className="alert-body"><label className="check"><input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />Я просмотрел все изменения: зоны, которых нет в файле, и их признаки будут удалены</label>
             <label>Для подтверждения введите «заменить»<input value={word} onChange={(e) => setWord(e.target.value)} autoComplete="off" /></label></div></div>}
           {plan.errors.length === 0 && <p className="muted small">{plural(plan.zones.length, "зона", "зоны", "зон")} в плане. Применение выполняется одной транзакцией: при сбое не изменится ничего.</p>}

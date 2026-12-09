@@ -409,11 +409,17 @@ label.check > .switch { margin-top: 0; }
   transition: transform var(--t-slow) var(--ease-out), width var(--t-slow) var(--ease-out); }
 .tabs { position: relative; display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 12px; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
+.tabs-scrollable { scrollbar-width: thin; scrollbar-color: var(--muted) var(--sunken); }
+.tabs-scrollable::-webkit-scrollbar { display: block; height: 7px; }
+.tabs-scrollable::-webkit-scrollbar-thumb { background: var(--muted); border-radius: var(--radius-sm); }
+.tabs-scrollable::-webkit-scrollbar-track { background: var(--sunken); }
+.tabs-scrollable .tab { flex-shrink: 0; }
 .tab { position: relative; border: 0; background: transparent; padding: 7px 10px; cursor: pointer; color: var(--muted); font-weight: 500; white-space: nowrap; border-radius: var(--radius-sm) var(--radius-sm) 0 0; transition: color var(--t); }
 .tab:hover { color: var(--ink); }
 .tab[aria-selected="true"] { color: var(--ink); }
 .tab .count { margin-left: 6px; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .tab-line { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--accent); border-radius: 2px 2px 0 0; transition: transform var(--t-slow) var(--ease-io), width var(--t-slow) var(--ease-io); }
+.tabs-scrollable .tab-line { bottom: 0; }
 .source-kind-tabs .tabs { flex-wrap: wrap; margin-bottom: 0; overflow: visible; }
 .source-kind-tabs .tab { border-bottom: 2px solid transparent; }
 .source-kind-tabs .tab[aria-selected="true"] { border-color: var(--accent); }

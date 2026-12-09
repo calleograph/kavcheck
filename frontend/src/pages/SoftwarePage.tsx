@@ -118,7 +118,8 @@ function Registry({ ctx }: { ctx: Ctx }) {
               <SortTh k="name" label="Программа" sort={sort} desc={desc} onSort={onSort} />
               <SortTh k="version" label="Версия" sort={sort} desc={desc} onSort={onSort} />
               <SortTh k="publisher" label="Производитель" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-              <th className="num">Установок</th><th className="num">Компьютеров</th>
+              <SortTh k="installs" label="Установок" sort={sort} desc={desc} onSort={onSort} className="num" />
+              <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" />
               <SortTh k="first_seen" label="Впервые в сети" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /></tr></thead>
             <VirtualRows group list={list} colSpan={8} estimate={46} row={(p) => (
               <>

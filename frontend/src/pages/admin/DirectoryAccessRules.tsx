@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type AccessRuleT, type ApiError, type LdapConn, type SourceRef } from "../../api";
@@ -40,7 +41,7 @@ export default function DirectoryAccessRules({ sources, administrators = false }
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       <div className="table-scroll">
         {!rows ? (!err && <SkelRows rows={2} cols={5} />) : (
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Кому</th><th>Роль</th><th>Источники KSC</th><th>Подключение</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{rows.map((r) => (
               <tr key={r.id}><td className="mono small">{r.kind === "user" ? <span className="badge outline">учётная запись</span> : <span className="badge outline">группа</span>} {r.group_dn}{r.note && <span className="sub">{r.note}</span>}</td><td><span className={`badge ${r.role === "admin" ? "err" : r.role === "analyst" || r.role === "security" ? "accent" : ""}`}>{ROLE[r.role]}</span></td>
@@ -49,7 +50,7 @@ export default function DirectoryAccessRules({ sources, administrators = false }
                   <button className="btn mini ghost danger icon" onClick={() => setDel(r)} aria-label="Удалить правило"><Icon name="trash" size={15} /></button></td></tr>))}
               {!rows.length && <tr><td colSpan={5}><Empty icon="users" title={administrators ? "Правил для администраторов нет" : "Правил доступа нет"} /></td></tr>}
             </tbody>
-          </table>)}
+          </StaticTable>)}
       </div>
       {edit && <RuleDialog value={edit} administrators={administrators} conns={conns} sources={sources} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); void load(); }} />}
       {del && <ConfirmDialog title="Удалить правило?" confirmLabel="Удалить" body={<p>При следующем входе роль «{ROLE[del.role]}» для «{del.group_dn}» будет определяться оставшимися правилами.</p>} onClose={() => setDel(null)} onConfirm={async () => { await api.admin.ldap.deleteRule(del.id); await load(); }} />}

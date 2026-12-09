@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { req } from "../../api";
@@ -110,7 +111,7 @@ export default function InvGeoRules({ sources, onChanged }: { sources: Sources; 
       {error ? <div className="pad"><p className="field-err" role="alert">{error}</p>
         <button type="button" className="btn mini" onClick={() => { setError(""); setAttempt((n) => n + 1); }}>Повторить</button></div>
         : !rules ? <SkelRows rows={4} cols={4} /> : !rows.length ? <Empty title="Правил пока нет">Добавьте условия, чтобы предложить учётные сведения или определить сетевую площадку.</Empty>
-        : <div className="table-scroll"><table className="table compact">
+        : <div className="table-scroll"><StaticTable className="table compact">
           <thead><tr><th>Правило</th><th>Приоритет</th><th>Результат</th><th aria-label="Действия" /></tr></thead>
           <tbody>{rows.map((r) => <tr key={r.id}>
             <td><button type="button" className="link-btn" onClick={() => setEdit(r)}>{r.name}</button>
@@ -120,7 +121,7 @@ export default function InvGeoRules({ sources, onChanged }: { sources: Sources; 
               (r.location_id || r.branch_id || r.dept_id || r.resp_id || r.zone_id) && "Предложение учётных сведений"].filter(Boolean).join(" · ")}</td>
             <td><button type="button" className="btn mini icon ghost" onClick={() => setRemove(r)} aria-label={`Удалить правило «${r.name}»`}><Icon name="trash" size={15} /></button></td>
           </tr>)}</tbody>
-        </table></div>}
+        </StaticTable></div>}
       {edit && <RuleEditor key={edit === "new" ? "new" : edit.id} rule={edit === "new" ? null : edit}
         sources={sources} infraSources={infraSources} onSave={save} onClose={() => setEdit(null)} />}
       {remove && <ConfirmDialog title="Удалить правило?" body={remove.name} confirmLabel="Удалить"
@@ -246,7 +247,7 @@ function PreviewResult({ plan, onReport }: { plan: Preview; onReport: () => void
         Совпадений: <b>{num(plan.matched)}</b> · Сработает: <b>{num(plan.effective)}</b> · Противоречия: <b>{num(plan.conflicts)}</b> ·
         Можно заполнить учётные поля: <b>{num(plan.would_fill)}</b> · Устаревшие наблюдения: <b>{num(plan.stale)}</b>
       </p>
-      {plan.items.length > 0 && <div className="table-scroll"><table className="table compact">
+      {plan.items.length > 0 && <div className="table-scroll"><StaticTable className="table compact">
         <caption className="sr-only">Примеры совпадений правила</caption>
         <thead><tr><th>Карточка</th><th>Результат наблюдения</th><th>Правило</th></tr></thead>
         <tbody>{plan.items.map((r) => <tr key={r.id}>
@@ -254,7 +255,7 @@ function PreviewResult({ plan, onReport }: { plan: Preview; onReport: () => void
           <td>{STATUS[r.status] ?? r.status}{!r.fresh && <span className="sub">Устарело</span>}</td>
           <td>{r.effective ? (r.status === "conflict" ? "Требует проверки" : "Выбрано") : "Уступает другому правилу"}</td>
         </tr>)}</tbody>
-      </table></div>}
+      </StaticTable></div>}
       {plan.items.length < plan.matched && <p className="muted small">Показано {num(plan.items.length)} из {num(plan.matched)} совпадений.</p>}
     </div>
   );

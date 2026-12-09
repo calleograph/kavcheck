@@ -110,3 +110,8 @@ async def test_host_vulnerabilities_grouped_by_product_with_paginated_items(clie
     assert p1["total"] == 60 and len(p1["items"]) == 25 and len(p3["items"]) == 10                       # серверная пагинация, ничего не потеряно
     page = (await client.get("/api/v1/hosts/21/vulnerabilities", params={"group": "product", "limit": 1, "offset": 1})).json()
     assert [x["product"] for x in page["groups"]] == ["7-Zip"] and page["groups_total"] == 2
+    smallest = (await client.get("/api/v1/hosts/21/vulnerabilities", params={"group": "product", "limit": 1, "sort": "cves"})).json()
+    assert [x["product"] for x in smallest["groups"]] == ["7-Zip"] and smallest["groups_total"] == 2
+    latest = (await client.get("/api/v1/hosts/21/vulnerabilities/items", params={"product": "Google Chrome", "version": chrome["version"],
+                                                                              "limit": 1, "sort": "key", "desc": "true"})).json()
+    assert latest["total"] == 60 and latest["items"][0]["keys"] == ["CVE-2026-0059"]

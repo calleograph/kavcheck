@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from ipaddress import ip_address
 from typing import Callable
 
 from ..eol.os_labels import attach_os_labels, matching_label_ids
@@ -444,6 +445,16 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is not None and ctx.source_id is not None:
         async with ctx.sm() as db:
             await attach_os_labels(db, ctx.source_id, recs.values())
+    if host_sort := p.get("host_sort"):
+        column = "last_connected" if host_sort == "activity" else host_sort
+        keys = {}
+        for hid, row in recs.items():
+            value = row.get(column)
+            if isinstance(value, str) and value:
+                value = int(ip_address(value)) if column == "ip" else value.casefold()
+            if value is not None and value != "":
+                keys[hid] = value
+        ids = sorted(sorted(hid for hid in ids if hid in keys), key=keys.__getitem__, reverse=p.get("host_desc", False)) + sorted(hid for hid in ids if hid not in keys)
     secs = set(p.get("sections") or (["protection"] if by_filter else HOST_SECTIONS))
     if by_filter and len(ids) > 500 and secs & {"software", "vulns", "eol", "events", "hardware"}:
         raise KscError("too_many_rows", f"Под условия подходит {len(ids)} компьютеров: разделы, кроме защиты, формируются не более чем для 500 — отключите их или сузьте условия")
@@ -687,7 +698,9 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                    host_ids=[int(i) for i in p.get("host_ids") or []], hw_level=p.get("hw_level") or "", columns=p)
     counts = Counter(x for h in hosts for x in h["problems"])
     rows = []
-    for h in sorted(items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower())):
+    ordered = P.sorted_hosts(items, p["protection_sort"], p.get("protection_desc", True)) if p.get("protection_sort") else sorted(
+        items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower()))
+    for h in ordered:
         av = h["av"] or {}
         rows.append({**host_part(h, p, ctx), "problems": "; ".join(P.PROBLEMS[x][0] for x in h["problems"]) or "защита в порядке", "problems_n": len(h["problems"]), "av": av.get("product") or "нет",
                      "av_build": av.get("build") or "", "rtp": h["rtp_label"] or av.get("state_label") or "—", "bases": av.get("bases"), "last_full_scan": h["last_full_scan"], "agent": h["agent_build"],

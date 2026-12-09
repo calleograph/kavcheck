@@ -14,7 +14,7 @@ from ..auth.deps import get_db
 from ..inventory import core as C
 from ..inventory import counting as K
 from ..inventory import model as M
-from ..inventory.query import CountColumns, count_where
+from ..inventory.query import CountColumns, RegistryOrder, count_order, count_where
 from ..models import InvAsset, InvCount, InvCountItem, InvLocation, InvPerson, utcnow
 from .inv import Ix, audit, inv_ctx
 
@@ -39,7 +39,7 @@ async def count_out(db: AsyncSession, c: InvCount, with_stats: bool = False) -> 
     return out
 
 
-class CountPage(CountColumns):
+class CountPage(CountColumns, RegistryOrder):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=100, ge=1, le=500)
 
@@ -48,7 +48,7 @@ class CountPage(CountColumns):
 async def counts(filters: Annotated[CountPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     w = count_where(ix.acc, filters)
     total = await db.scalar(select(func.count()).select_from(InvCount).where(*w))
-    rows = (await db.execute(select(InvCount).where(*w).order_by(InvCount.created_at.desc(), InvCount.id.desc())
+    rows = (await db.execute(select(InvCount).where(*w).order_by(*count_order(filters.sort, filters.desc))
                              .offset(filters.offset).limit(filters.limit))).scalars().all()
     return {"items": [await count_out(db, c) for c in rows], "total": total}
 

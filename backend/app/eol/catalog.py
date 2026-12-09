@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, Field, PlainSerializer
 from sqlalchemy import case, func, select
 
-from ..models import CatalogProduct, EolFinding, EolMapping, EolProduct, EolRelease
+from ..models import CatalogProduct, EolFinding, EolMapping, EolProduct, EolRelease, KscSource
 from ..search import any_field, any_of, matcher
 from ..vdb.match import Matcher
 from . import compute as C
@@ -14,6 +14,8 @@ from . import read as R
 Text = Annotated[str, Field(max_length=200)]
 Count = Annotated[int, Field(ge=0, le=2_147_483_647)]
 Instant = Annotated[AwareDatetime, PlainSerializer(lambda dt: dt.isoformat(), return_type=str)]
+MappingSort = Literal["name", "action", "created_at"]
+CandidateSort = Literal["name", "publisher", "hosts", "source", "reason"]
 
 
 class ProductFilters(BaseModel):
@@ -83,7 +85,7 @@ async def products(db, sids, *, q="", category="", vendor="", state="", sort="na
          "link": (p.links or {}).get("html", ""), "installed_items": int(it or 0), "installed_hosts": int(h or 0), "updated_at": p.updated_at} for p, it, h, sp in rows]}
 
 
-async def mappings(db, *, cols=None, offset=0, limit=None):
+async def mappings(db, *, cols=None, offset=0, limit=None, sort="created_at", desc=True):
     M, P = EolMapping, EolProduct
     cols = cols or MappingFilters()
     names = select(CatalogProduct.key, func.max(CatalogProduct.name).label("name")).group_by(CatalogProduct.key).subquery()
@@ -96,12 +98,14 @@ async def mappings(db, *, cols=None, offset=0, limit=None):
     if cols.map_decision:
         cond.append(M.action == cols.map_decision)
     total = int((await db.execute(select(func.count()).select_from(joined).where(*cond))).scalar_one())
-    rows = (await db.execute(select(M, name, P.label).select_from(joined).where(*cond).order_by(M.created_at.desc(), M.id).offset(offset).limit(limit))).all()
+    order = {"name": func.lower(name), "action": M.action, "created_at": M.created_at}[sort]
+    rows = (await db.execute(select(M, name, P.label).select_from(joined).where(*cond)
+                             .order_by(order.desc() if desc else order.asc(), M.id).offset(offset).limit(limit))).all()
     return {"total": total, "items": [{"id": str(m.id), "catalog_key": m.catalog_key, "catalog_name": name, "eol_product": m.eol_product, "eol_label": label or "",
                                        "action": m.action, "note": m.note, "created_by": m.created_by, "created_at": m.created_at} for m, name, label in rows]}
 
 
-async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0, limit=100):
+async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0, limit=100, sort="hosts", desc=True):
     cols = cols or MatchFilters()
     if ambiguous:
         F = EolFinding
@@ -116,7 +120,9 @@ async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0,
                 cond.append(match)
         total = int((await db.execute(select(func.count()).select_from(F).where(*cond))).scalar_one())
         names = {s.id: s.name for s in sources}
-        stmt = select(F).where(*cond).order_by(F.hosts_active.desc(), F.source_id, F.subject, F.version).offset(offset).limit(limit)
+        order = {"name": func.lower(F.title), "publisher": func.lower(F.publisher), "hosts": F.hosts_active, "reason": func.lower(F.condition),
+                 "source": select(func.lower(KscSource.name)).where(KscSource.id == F.source_id).scalar_subquery()}[sort]
+        stmt = select(F).where(*cond).order_by(order.desc() if desc else order.asc(), F.source_id, F.subject, F.version).offset(offset).limit(limit)
         return {"total": total, "items": [{"catalog_key": f.subject, "name": f.title, "publisher": f.publisher, "hosts": f.hosts_active,
                                            "reason": f.condition, "source": names.get(f.source_id, "")} for f in (await db.scalars(stmt)).all()]}
 
@@ -144,5 +150,6 @@ async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0,
             prev = rows.get(p.key)
             if prev is None or p.hosts_active > prev["hosts"]:
                 rows[p.key] = {"catalog_key": p.key, "name": p.name, "publisher": p.publisher, "hosts": p.hosts_active, "source": src.name}
-    ordered = sorted(rows.values(), key=lambda r: (-r["hosts"], r["source"], r["catalog_key"]))
+    ordered = sorted(rows.values(), key=lambda r: (r["source"], r["catalog_key"]))
+    ordered.sort(key=lambda r: r["hosts"] if sort == "hosts" else r.get(sort, "").casefold(), reverse=desc)
     return {"total": len(ordered), "items": ordered[offset:offset + limit]}

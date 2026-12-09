@@ -21,7 +21,8 @@ async def build_catalog(p: dict, ctx: Ctx, sids: list) -> dict:
                     col("supported", "Поддерживается", "num"), col("installed_hosts", "Устройств в EOL-срезе", "num"), col("link", "Ссылка")]
         elif view == "mappings":
             title = "Решения по сопоставлению EOL"
-            data = await E.mappings(db, cols=E.MappingFilters.model_validate(p), limit=limit)
+            data = await E.mappings(db, cols=E.MappingFilters.model_validate(p), limit=limit,
+                                    sort=p.get("mapping_sort", "created_at"), desc=p.get("mapping_desc", True))
             cols = [col("catalog_name", "Программа каталога"), col("catalog_key", "Ключ программы"), col("decision", "Решение"),
                     col("eol_label", "Продукт EOL"), col("note", "Основание"), col("created_by", "Кто принял решение"), col("created_at", "Дата решения", "date")]
             for m in data["items"]:
@@ -29,7 +30,8 @@ async def build_catalog(p: dict, ctx: Ctx, sids: list) -> dict:
                 m["eol_label"] = m["eol_label"] or m["eol_product"]
         else:
             title = "Спорные соответствия EOL" if view == "ambiguous" else "Программы без соответствия EOL"
-            data = await E.candidates(db, sources, q=p["q"] or "", cols=E.MatchFilters.model_validate(p), ambiguous=view == "ambiguous", limit=limit)
+            data = await E.candidates(db, sources, q=p["q"] or "", cols=E.MatchFilters.model_validate(p), ambiguous=view == "ambiguous", limit=limit,
+                                      sort=p.get("candidate_sort", "hosts"), desc=p.get("candidate_desc", True))
             cols = [col("name", "Программа"), col("catalog_key", "Ключ программы"), col("publisher", "Производитель"), col("hosts", "Устройств", "num"),
                     col("source", "Источник")]
             if view == "ambiguous":

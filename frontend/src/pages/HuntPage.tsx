@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, isSecurity, type ApiError, type HuntHistoryRow, type Job } from "../api";
@@ -5,7 +6,7 @@ import type { Ctx } from "../App";
 import { Icon } from "../components/Icons";
 import { QuickReportPanel } from "../components/QuickReport";
 import { ListFoot, useInfinite, type Chunk } from "../components/Infinite";
-import { PageHead, Tabs, Empty, SkelRows } from "../components/ui";
+import { PageHead, Tabs, Empty, SkelRows, SortTh } from "../components/ui";
 import { fmt, num } from "../util";
 import { JOB_STATUS } from "./DashboardPage";
 import Results from "./hunt/Results";
@@ -45,7 +46,8 @@ export default function HuntPage({ ctx }: { ctx: Ctx }) {
 function History({ go }: { go: (t: string, e?: Record<string, string>) => void }) {
   const canRun = useCanRun();
   const [report, setReport] = useState(false);
-  const list = useInfinite<HuntHistoryRow>("hunt:history", [], (offset, limit) => api.hunt.jobs({ offset, limit }) as unknown as Promise<Chunk<HuntHistoryRow>>, 50);
+  const [{ sort, desc }, setSort] = useState({ sort: "created", desc: true });
+  const list = useInfinite<HuntHistoryRow>("hunt:history", [sort, desc], (offset, limit) => api.hunt.jobs({ offset, limit, job_sort: sort, job_desc: String(desc) }) as unknown as Promise<Chunk<HuntHistoryRow>>, 50);
   const items = list.initial ? null : list.items;
   if (list.error && list.initial) return <div className="alert error"><div className="alert-body">{list.error}</div></div>;
   if (!items) return <SkelRows rows={4} cols={5} />;
@@ -53,8 +55,11 @@ function History({ go }: { go: (t: string, e?: Record<string, string>) => void }
   return (<>
     <div className="toolbar"><span className="muted small">{num(list.total)} {list.total === 1 ? "задание" : "заданий"}</span><div className="spacer" />
       <button type="button" className="btn mini" onClick={() => setReport(true)}><Icon name="file" size={15} />Сформировать отчёт</button></div>
-    {report && <QuickReportPanel kind="quick_hunt" title="Отчёт: история целевого поиска" lede="Все задания CVE Hunt: итог, находки, ошибки" options={{ scope: false }} params={{ view: "jobs" }} activityDays={0} canReport onClose={() => setReport(false)} />}
-    <div className="table-scroll"><table className="table"><thead><tr><th>Задание</th><th>Критерии</th><th>Режим</th><th className="num">Подтверждено</th><th className="num">Вероятно</th><th className="num">Требует проверки</th><th>Состояние</th></tr></thead>
+    {report && <QuickReportPanel kind="quick_hunt" title="Отчёт: история целевого поиска" lede="Все задания CVE Hunt: итог, находки, ошибки" options={{ scope: false }} params={{ view: "jobs", job_columns: { job_sort: sort, job_desc: desc } }} activityDays={0} canReport onClose={() => setReport(false)} />}
+    <div className="table-scroll"><table className="table"><thead><tr>{[["title", "Задание"], ["criteria", "Критерии"], ["mode", "Режим"],
+      ["confirmed", "Подтверждено", "num"], ["probable", "Вероятно", "num"], ["needs_check", "Требует проверки", "num"], ["status", "Состояние"]]
+      .map(([k, label, cls]) => <SortTh key={k} k={k} label={label} sort={sort === "created" ? "" : sort} desc={desc} className={cls}
+        onSort={() => setSort({ sort: k, desc: sort === k ? !desc : !!cls })} />)}</tr></thead>
       <tbody>{items.map((j) => (
         <tr key={j.id} className="row-in"><td><button type="button" className="link-btn strong-link" onClick={() => go("results", { job: j.id })}>{j.title}</button><span className="sub small">{j.created_by} · {fmt(j.created_at)}{j.base_job_id ? " · повтор" : ""}</span></td>
           <td className="small">{j.criteria.map((c) => c.title.slice(0, 60)).join("; ")}</td><td className="small">{j.mode === "ksc" ? "KSC" : j.mode === "network" ? "Сеть" : "KSC + сеть"}</td>
@@ -70,9 +75,9 @@ function HuntReports() {
   if (!items) return <SkelRows rows={4} cols={4} />;
   if (!items.length) return <Empty icon="file" title="Отчётов целевого поиска пока нет">Откройте результаты проверки и нажмите «Сформировать отчёт»: HTML для руководства, PDF, Excel и CSV. По умолчанию в отчёт входят подтверждённые и вероятные совпадения.</Empty>;
   return (
-    <div className="table-scroll"><table className="table"><thead><tr><th>Отчёт</th><th>Состояние</th><th className="num">Строк</th><th>Создан</th><th>Файлы</th></tr></thead>
+    <div className="table-scroll"><StaticTable className="table"><thead><tr><th>Отчёт</th><th>Состояние</th><th className="num">Строк</th><th>Создан</th><th data-no-sort>Файлы</th></tr></thead>
       <tbody>{items.map((j) => { const [l, c] = JOB_STATUS[j.status] ?? [j.status, ""]; return (
-        <tr key={j.id}><td><Link to={`/reports/${j.id}`} className="strong-link">{j.title}</Link><span className="sub small">{j.created_by}</span></td><td><span className={`badge ${c}`}>{l}</span></td><td className="num">{j.rows != null ? num(j.rows) : "—"}</td><td className="small nowrap">{fmt(j.created_at)}</td>
-          <td>{j.status === "done" ? (["html", "pdf", "xlsx", "csv"] as const).map((f) => <a key={f} className="btn mini ghost" href={api.reports.downloadUrl(j.id, f)} download>{f.toUpperCase()}</a>) : "—"}</td></tr>); })}</tbody></table></div>
+        <tr key={j.id}><td><Link to={`/reports/${j.id}`} className="strong-link">{j.title}</Link><span className="sub small">{j.created_by}</span></td><td><span className={`badge ${c}`}>{l}</span></td><td className="num">{j.rows != null ? num(j.rows) : "—"}</td><td className="small nowrap" data-sort={j.created_at}>{fmt(j.created_at)}</td>
+          <td>{j.status === "done" ? (["html", "pdf", "xlsx", "csv"] as const).map((f) => <a key={f} className="btn mini ghost" href={api.reports.downloadUrl(j.id, f)} download>{f.toUpperCase()}</a>) : "—"}</td></tr>); })}</tbody></StaticTable></div>
   );
 }

@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "../../components/Markdown";
 import { api, type ApiError, type AutoUpdateSchedule, type UpdatesOverview } from "../../api";
@@ -172,8 +173,8 @@ export default function UpdatesAdmin() {
       <div className="split even">
         <div className="card flush"><div className="card-head"><h2>История</h2></div>
           {!ov.history.length ? <Empty icon="history" title="Действий ещё не было">Здесь появятся обновления, откаты и резервные копии.</Empty> : (
-            <div className="table-scroll"><table className="table compact"><thead><tr><th>Когда</th><th>Действие</th><th>Версии</th><th>Кто</th><th>Итог</th></tr></thead>
-              <tbody>{ov.history.map((h, i) => <tr key={i}><td className="nowrap">{fmtTs(h.at)}</td><td>{ACTION[h.action] ?? h.action}</td><td className="mono">{[h.from_version, h.to_version].filter(Boolean).join(" → ")}</td><td>{h.by}</td><td>{h.result === "ok" ? <span className="badge ok">успешно</span> : <span className="badge warn">{h.result === "skipped" ? "пропущено" : "ошибка"}{h.stage ? ` · ${h.stage}` : ""}</span>}</td></tr>)}</tbody></table></div>)}
+            <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Когда</th><th>Действие</th><th>Версии</th><th>Кто</th><th>Итог</th></tr></thead>
+              <tbody>{ov.history.map((h, i) => <tr key={i}><td className="nowrap">{fmtTs(h.at)}</td><td>{ACTION[h.action] ?? h.action}</td><td className="mono">{[h.from_version, h.to_version].filter(Boolean).join(" → ")}</td><td>{h.by}</td><td>{h.result === "ok" ? <span className="badge ok">успешно</span> : <span className="badge warn">{h.result === "skipped" ? "пропущено" : "ошибка"}{h.stage ? ` · ${h.stage}` : ""}</span>}</td></tr>)}</tbody></StaticTable></div>)}
         </div>
         <div className="card flush"><div className="card-head"><h2>Резервные копии</h2><span className="muted small">последние 14</span></div>
           {!ov.backups.length ? <Empty icon="save" title="Копий пока нет">Копия создаётся перед каждым обновлением и по кнопке выше.</Empty> : (

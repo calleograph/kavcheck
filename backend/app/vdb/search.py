@@ -43,7 +43,7 @@ class CatalogFilters(BaseModel):
     first_seen_from: str = Field(default="", max_length=10)
     first_seen_to: str = Field(default="", max_length=10)
     findings_order: bool = False
-    sort: Literal["priority", "published", "modified", "score", "key"] = "priority"
+    sort: Literal["priority", "published", "modified", "score", "key", "products", "sources", "finding", "affected"] = "priority"
     desc: bool = True
 
 
@@ -117,11 +117,13 @@ def catalog_query(source_id, f: CatalogFilters, *, keys=()):
     # При текстовом отборе используем сортировку найденного вместо прохода индекса порядка по всей базе.
     w = (lambda c: func.coalesce(c, c)) if q or f.software else (lambda c: c)
     d = (lambda c: w(c).desc()) if f.desc else (lambda c: w(c).asc())
-    priority = [w(V.exploited).desc(), w(V.sev_rank).desc()]
+    priority = [d(V.exploited), d(V.sev_rank)]
     if not f.findings_order:
         priority.append(w(V.published).desc())
-    order = {"priority": priority, "published": [d(V.published)], "modified": [d(V.modified)],
-             "score": [d(V.score).nulls_last()], "key": [d(V.vuln_key)]}[f.sort]
+    order = {"priority": priority, "published": [d(V.published).nulls_last()], "modified": [d(V.modified).nulls_last()],
+             "score": [d(V.score).nulls_last()], "key": [d(V.vuln_key)], "products": [d(func.nullif(V.products_text, "")).nulls_last()],
+             "sources": [d(V.sources)], "finding": [d(F.status).nulls_last(), d(F.installs).nulls_last()],
+             "affected": [d(func.lower(F.products[0]["name"].as_string())).nulls_last(), d(F.installs).nulls_last()]}[f.sort]
     if f.findings_order:
         order.append(F.first_seen_at.desc())
     return stmt.order_by(*order, V.vuln_key)

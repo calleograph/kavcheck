@@ -28,6 +28,19 @@ GROUP_TYPES = {g: [k for k, t in TYPES.items() if t[2] == g] for g in GROUPS}   
 PERIODS = {1: "hour", 7: "day", 30: "day", 90: "day"}
 COLUMN_LABELS = {"event_from": "Время с (UTC)", "event_to": "Время до (исключая, UTC)", "computer": "Компьютер",
                  "event_type": "Событие", "threat_text": "Угроза или атака", "object_text": "Объект / источник атаки", "user_text": "Пользователь"}
+_SORT_COLUMNS = {
+    "at": "e.tmRiseTime", "host": "h.wstrDisplayName", "threat": q.EV_THREAT_NAME,
+    "type": "CASE e.strEventType " + " ".join(f"WHEN '{code}' THEN N'{label}'" for code, label, _ in TYPES.values()) + " END",
+    "object": f"CASE WHEN {q.EV_ATTACK} THEN {q.EV_ATTACKER} ELSE e.wstrPar2 END",
+    "user": f"CASE WHEN {q.EV_ATTACK} THEN NULL ELSE e.wstrPar7 END",
+}
+
+
+def event_order(columns: dict | None) -> str:
+    columns = columns or {}
+    value = _SORT_COLUMNS.get(columns.get("event_sort"), _SORT_COLUMNS["at"])
+    direction = "DESC" if columns.get("event_desc", True) else "ASC"
+    return f"{value} {direction}"
 
 
 def _attacker(v) -> str:
@@ -143,7 +156,7 @@ def where(*, days: int, types: list[str], host_id: int | None, qtext: str, threa
 async def page(client: SourceClient, *, days: int, types: list[str], host_id: int | None = None, qtext: str = "", threat: str = "", event_ids: list[int] | None = None,
                offset: int, limit: int, columns: dict | None = None) -> dict:
     w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids, columns=columns)
-    rows = await client.run(q.EVENTS_PAGE.format(where=w), {**params, "offset": offset, "limit": limit}, max_rows=limit)
+    rows = await client.run(q.EVENTS_PAGE.format(where=w, order=event_order(columns)), {**params, "offset": offset, "limit": limit}, max_rows=limit)
     cnt = await client.run(q.EVENTS_COUNT.format(where=w), params, max_rows=1)
     return {"items": [event_row(r) for r in rows], "total": int(cnt[0]["n"]) if cnt else 0, "offset": offset, "limit": limit, "days": days}
 
@@ -152,5 +165,5 @@ async def all_rows(client: SourceClient, *, days: int, types: list[str], host_id
                    max_rows: int, columns: dict | None = None) -> list[dict]:
     """Все события выборки одним запросом (для отчётов). Больше max_rows — ошибка «слишком много строк», как у остальных отчётов."""
     w, params = where(days=days, types=types, host_id=host_id, qtext=qtext, threat=threat, event_ids=event_ids, columns=columns)
-    rows = await client.run(q.EVENTS_ALL.format(where=w), {**params, "cap": max_rows + 1}, max_rows=max_rows)
+    rows = await client.run(q.EVENTS_ALL.format(where=w, order=event_order(columns)), {**params, "cap": max_rows + 1}, max_rows=max_rows)
     return [event_row(r) for r in rows]

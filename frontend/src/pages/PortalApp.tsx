@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { lazy, useCallback, useEffect, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type Job, type Me } from "../api";
@@ -101,14 +102,14 @@ function PortalReports({ email }: { email: string }) {
         : <div className="alert info" role="status"><Icon name="info" /><div className="alert-body">В вашей учётной записи каталога не указана почта, поэтому отправка себе недоступна: скачивайте отчёты в браузере или попросите администратора каталога заполнить адрес.</div></div>}
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!items ? <SkelRows rows={4} cols={2} /> : !items.length ? <Empty icon="file" title="Отчётов пока нет" action={<button className="btn" onClick={() => navigate("/")}>К моим зонам</button>}>Сформируйте отчёт на странице своей зоны.</Empty> : (
-        <div className="table-scroll"><table className="table">
+        <div className="table-scroll"><StaticTable className="table">
           <thead><tr><th>Отчёт и файлы</th><th>Состояние</th></tr></thead>
           <tbody>{items.map((j) => <tr key={j.id} aria-current={jobId === j.id ? "true" : undefined}>
             <td>{j.title || "Отчёт по зоне"}<span className="sub">{fmt(j.finished_at ?? j.created_at)}{j.summary?.hosts != null ? `; компьютеров: ${num(Number(j.summary.hosts))}` : ""}</span>
               {j.status === "done" && <div className="row portal-files">{FMT.map(([k, l]) => <a key={k} className="btn" href={api.reports.downloadUrl(j.id, k as "xlsx")} download><Icon name="download" size={14} />{l}</a>)}
                 <button className="btn" onClick={() => mail(j)} aria-busy={busy === j.id} disabled={!!busy || !email}><Icon name="mail" size={14} />Себе на почту</button></div>}</td>
             <td>{j.status === "done" ? <span className="badge ok">готов</span> : j.status === "failed" ? <span className="badge err" title={j.error ?? ""}>ошибка</span> : <span className="badge">{j.progress || "формируется…"}</span>}</td></tr>)}</tbody>
-        </table></div>)}
+        </StaticTable></div>)}
       {toast}
     </section>
   );

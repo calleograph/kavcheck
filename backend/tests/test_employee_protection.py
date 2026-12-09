@@ -59,6 +59,13 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
                                  "devices": 3, "corporate": 2, "personal": 1}
     employees = (await client.get(f"{URL}/employees")).json()
     assert {p["id"]: p["status"] for p in employees["items"]} == {a: "partial", b: "protected", c: "no_devices", d: "no_av"}
+    table_order = {"table_sort": "device_count", "table_desc": True}
+    first_page = (await client.get(f"{URL}/employees", params={**table_order, "limit": 1})).json()
+    assert first_page["total"] == 4 and [row["id"] for row in first_page["items"]] == [a]
+    ordered = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "employees", **table_order}})
+    assert ordered.status_code == 200 and [row["id"] for row in ordered.json()["items"]] == [a, b, d, c]
+    related = (await client.get(f"{URL}/devices", params={"table_sort": "employees", "table_desc": True, "limit": 1})).json()
+    assert related["total"] == 3 and related["items"][0]["id"] == "second:1"
     pending = next(p for p in employees["items"] if p["id"] == c)
     assert pending["reason"] == "workplace_review" and pending["pending_device_count"] == 1
     devices = (await client.get(f"{URL}/devices", params={"employee_id": a, "os": "Linux", "limit": 1})).json()
@@ -94,6 +101,13 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
 
     workplaces = (await client.get(f"{URL}/workplaces", params={"confidence": "possible"})).json()
     assert workplaces["total"] == 1 and workplaces["items"][0]["employee"]["id"] == c
+    order = {"table_sort": "workplace_device", "table_desc": True}
+    page = (await client.get(f"{URL}/workplaces", params={**order, "limit": 1})).json()
+    assert page["total"] == 5 and page["items"][0]["device"]["name"] == "unprotected-example"
+    ordered = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "workplaces", **order}})
+    assert ordered.status_code == 200 and ordered.json()["items"][0]["device"] == page["items"][0]["device"]["name"]
+    confidence = (await client.get(f"{URL}/workplaces", params={"table_sort": "workplace_confidence", "limit": 1})).json()
+    assert confidence["items"][0]["employee"]["id"] == c
     chosen = f"{c}|first:1"
     preview = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "workplaces", "pairs": [chosen]}})
     assert preview.status_code == 200, preview.text

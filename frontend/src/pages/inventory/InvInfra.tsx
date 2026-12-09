@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Серверная и сетевая инфраструктура: обзор (показатели открывают списки), объекты источников и сопоставление с учётом, расхождения с решениями,
  *  состояние синхронизации, IP-адреса, стойки. Внешние системы только читаются. */
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -9,7 +10,7 @@ import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { CheckAll, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
-import { Empty, Segmented, SkelRows, Tabs } from "../../components/ui";
+import { Empty, Segmented, SkelRows, SortTh, Tabs } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { AssetSearch, LocationPicker, PersonPicker, useInv } from "./InvBits";
 import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
@@ -41,6 +42,12 @@ function useInfraFilterParam() {
   const set = (key: string, value: string) => setSp((p) => { if (value) p.set(key, value); else p.delete(key); return p; }, { replace: true });
   const reset = () => setSp({ tab: sp.get("tab") ?? "overview" }, { replace: true });
   return { sp, set, reset };
+}
+
+function useOrder() {
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
+  return { order, onSort };
 }
 
 function useAppliedFilters<T extends object>(filters: T) {
@@ -114,10 +121,10 @@ function Overview({ go, show, report }: { go: (t: Tab, x?: Record<string, string
       </div>
       {d.sources.length > 0 && <div className="card flush"><div className="card-head row wrap"><h2>Синхронизация источников</h2><div className="spacer" />{d.source_errors > 0 && <span className="badge err">с ошибкой: {d.source_errors}</span>}
         <ReportButton onClick={report} title="Отчёт по синхронизации источников" />{isAdmin && <Link className="btn mini ghost" to={SOURCES_URL}>Управление источниками</Link>}</div>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Источник</th><th>Тип</th><th>Последняя успешная синхронизация</th><th>Получено</th><th>Состояние</th>{can("edit") && !isAdmin && <th>Действие</th>}</tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Источник</th><th>Тип</th><th>Последняя успешная синхронизация</th><th>Получено</th><th>Состояние</th>{can("edit") && !isAdmin && <th>Действие</th>}</tr></thead>
           <tbody>{d.sources.map((s) => <tr key={s.id}><td>{s.name}</td><td className="small">{s.kind_ru}</td><td className="nowrap">{fmt(s.last_ok_at)}</td><td className="num">{num((s.last_stats.received as number | undefined) ?? null)}</td>
             <td>{!s.enabled ? <span className="badge">выключен</span> : s.last_error ? <span className="badge err" title={s.last_error}>ошибка</span> : s.last_ok_at ? <span className="badge ok">в порядке</span> : <span className="badge">ожидает</span>}</td>
-            {can("edit") && !isAdmin && <td>{s.network && <button className="btn mini" disabled={s.requested || !s.enabled} onClick={() => sync(s.id)}>{s.requested ? "Запрошено…" : "Синхронизировать"}</button>}</td>}</tr>)}</tbody></table></div></div>}
+            {can("edit") && !isAdmin && <td>{s.network && <button className="btn mini" disabled={s.requested || !s.enabled} onClick={() => sync(s.id)}>{s.requested ? "Запрошено…" : "Синхронизировать"}</button>}</td>}</tr>)}</tbody></StaticTable></div></div>}
     </div>
   );
 }
@@ -127,7 +134,8 @@ function Findings({ show, rep }: { show: (t: string, tone?: "ok" | "error") => v
   const { sp, set, reset } = useInfraFilterParam();
   const q = sp.get("q") ?? "", status = sp.get("status") ?? "open", code = sp.get("code") ?? "";
   const columns = columnFilterValues(sp, FINDING_COLUMNS, "severity");
-  const filters = { q, status, code, ...columns };
+  const { order, onSort } = useOrder();
+  const filters = { q, status, code, ...columns, ...order };
   const { params, pending } = useAppliedFilters(filters);
   const list = useInfinite<InfraFinding>("infra-findings", [params], (offset, limit) => inv.infraFindings({ ...params, offset, limit }));
   const codes = list.extra?.codes as Record<string, string> | undefined;
@@ -154,7 +162,11 @@ function Findings({ show, rep }: { show: (t: string, tone?: "ok" | "error") => v
         report={{ onClick: () => rep(["infra_findings"], { infra_findings_columns: params }, "Расхождения"), disabled: pending || list.refreshing, title: "Отчёт по расхождениям" }} />
       {list.initial ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !list.items.length ? <div className="card"><Empty icon="check" title="Расхождений нет">Сверка выполняется после каждой синхронизации источников.</Empty></div> :
         <div className="table-scroll"><table className="table"><thead><tr>{can("edit") && <CheckAll all={sel.allOf(list.items.map((x) => x.id))} some={sel.someOf(list.items.map((x) => x.id))} onToggle={() => sel.toggleMany(list.items.map((x) => x.id))} />}
-          <th>Расхождение</th><th>Объект</th><th className="hide-sm">Обнаружено · ожидалось</th><th className="hide-md">Рекомендация</th><th>Статус</th></tr></thead>
+          <SortTh k="title" label="Расхождение" {...order} onSort={onSort} />
+          <SortTh k="asset" label="Объект" {...order} onSort={onSort} />
+          <SortTh k="values" label="Обнаружено · ожидалось" {...order} onSort={onSort} className="hide-sm" />
+          <SortTh k="action" label="Рекомендация" {...order} onSort={onSort} className="hide-md" />
+          <SortTh k="status" label="Статус" {...order} onSort={onSort} /></tr></thead>
           <tbody><VirtualRows list={list} colSpan={can("edit") ? 6 : 5} estimate={54} row={(f) => <tr key={f.id} className={sel.has(f.id) ? "sel" : ""}>
             {can("edit") && <td className="check"><input type="checkbox" aria-label={`Выбрать: ${f.title}`} checked={sel.has(f.id)} onChange={() => sel.toggle(f.id)} /></td>}
             <td><span className={`badge ${SEV[f.severity]}`}>{{ high: "высокая", medium: "средняя", low: "низкая" }[f.severity]}</span> {f.title}<span className="sub">{f.source}{f.source && " · "}с {fmtDate(f.first_seen)}</span></td>
@@ -191,7 +203,8 @@ function Objects({ show, rep }: { show: (t: string, tone?: "ok" | "error") => vo
   const kind = sp.get("kind") ?? "", match = sp.get("match") ?? "", q = sp.get("q") ?? "";
   const present = (sp.get("present") ?? "1") as "all" | "1" | "0";
   const columns = columnFilterValues(sp, OBJECT_COLUMNS, "source", "power_off", "unavailable");
-  const filters = { kind, match, q, ...columns, ...(present === "all" ? {} : { present: present === "1" }) };
+  const { order, onSort } = useOrder();
+  const filters = { kind, match, q, ...columns, ...order, ...(present === "all" ? {} : { present: present === "1" }) };
   const { params, pending } = useAppliedFilters(filters);
   const list = useInfinite<InfraObject>("infra-objects", [params], (offset, limit) => inv.infraObjects({ ...params, offset, limit }));
   const kinds = list.extra?.kinds as Record<string, string> | undefined;
@@ -216,7 +229,12 @@ function Objects({ show, rep }: { show: (t: string, tone?: "ok" | "error") => vo
         count={{ n: list.initial ? null : list.total, noun: ["объект", "объекта", "объектов"] }} onRefresh={list.reload} refreshing={list.refreshing}
         report={{ onClick: () => rep(["infra_objects"], { infra_objects_columns: params }, "Объекты источников"), disabled: pending || list.refreshing }} />
       {list.initial ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !list.items.length ? <div className="card"><Empty icon="database" title="Объектов нет">Проверьте фильтры и состояние синхронизации источников. {isAdmin && <Link to={SOURCES_URL}>Управление источниками</Link>}</Empty></div> :
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Объект</th><th>Вид</th><th className="hide-sm">Источник</th><th className="hide-sm">Адреса</th><th className="hide-md">Ресурсы</th><th>Учёт</th></tr></thead>
+        <div className="table-scroll"><table className="table compact"><thead><tr><SortTh k="name" label="Объект" {...order} onSort={onSort} />
+          <SortTh k="kind" label="Вид" {...order} onSort={onSort} />
+          <SortTh k="source" label="Источник" {...order} onSort={onSort} className="hide-sm" />
+          <SortTh k="ips" label="Адреса" {...order} onSort={onSort} className="hide-sm" />
+          <SortTh k="resources" label="Ресурсы" {...order} onSort={onSort} className="hide-md" />
+          <SortTh k="asset" label="Учёт" {...order} onSort={onSort} /></tr></thead>
           <tbody><VirtualRows list={list} colSpan={6} estimate={48} row={(o) => <tr key={o.id} className={o.present ? "clickable" : "clickable muted"} onClick={() => setOpen(o)}>
             <td><button type="button" className="link-btn" onClick={() => setOpen(o)}>{o.name || o.ext_id}</button>{!o.present && <span className="badge">нет в источнике</span>}<span className="sub mono">{o.fqdn}</span></td>
             <td className="small">{o.kind_ru}</td><td className="hide-sm small">{o.source}</td><td className="hide-sm mono small">{o.ips.slice(0, 3).join(", ")}</td>
@@ -258,7 +276,8 @@ function Ips({ rep }: { rep: OpenReport }) {
   const { sp, set, reset } = useInfraFilterParam();
   const q = sp.get("q") ?? "", dup = sp.get("dup") === "1";
   const columns = columnFilterValues(sp, IP_COLUMNS, "registered");
-  const filters = { q, dup, ...columns };
+  const { order, onSort } = useOrder();
+  const filters = { q, dup, ...columns, ...order };
   const { params, pending } = useAppliedFilters(filters);
   const list = useInfinite<IpRow>("infra-ips", [params], (offset, limit) => inv.infraIps({ ...params, offset, limit }), 250);
   const prefixes = list.extra?.prefixes as InfraObject[] | undefined, vlans = list.extra?.vlans as InfraObject[] | undefined;
@@ -275,7 +294,10 @@ function Ips({ rep }: { rep: OpenReport }) {
         count={{ n: list.initial ? null : list.total, noun: ["адрес", "адреса", "адресов"] }} onRefresh={list.reload} refreshing={list.refreshing}
         report={{ onClick: () => rep(["infra_ips"], { infra_ips_columns: params }, "IP-адреса"), disabled: pending || list.refreshing }} />
       {list.initial ? <div className="card"><SkelRows rows={4} cols={4} /></div> : <div className="split">
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>IP-адрес</th><th>Учёт</th><th className="hide-sm">Объекты</th><th className="hide-md">Источники</th></tr></thead>
+        <div className="table-scroll"><table className="table compact"><thead><tr><SortTh k="ip" label="IP-адрес" {...order} onSort={onSort} />
+          <SortTh k="account" label="Учёт" {...order} onSort={onSort} />
+          <SortTh k="objects" label="Объекты" {...order} onSort={onSort} className="hide-sm" />
+          <SortTh k="sources" label="Источники" {...order} onSort={onSort} className="hide-md" /></tr></thead>
           <tbody><VirtualRows list={list} colSpan={4} estimate={38} row={(i) => <tr key={i.ip} className={i.dup ? "row-bad" : ""}><td className="mono">{i.ip}{i.dup && <span className="badge err">повтор</span>}</td>
             <td>{i.assets.map((a) => <Link key={a.id} to={`/inventory/assets/${a.id}?tab=infra`} className="block mono small">{a.inv_no} {a.name}</Link>)}</td><td className="hide-sm small">{i.objects.join(", ")}</td><td className="hide-md small">{i.sources.join(", ")}</td></tr>} />
             {!list.items.length && <tr><td colSpan={4}><Empty icon="search" title="Адресов нет" /></td></tr>}</tbody></table></div>

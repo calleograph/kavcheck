@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isSecurity, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview } from "../api";
@@ -236,15 +237,15 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
               {lic.share !== null && <div className="lic-bar" role="img" aria-label={`Использовано ${lic.share}% лицензий`}><i style={{ width: `${Math.min(100, lic.share)}%` }} className={lic.share >= 95 ? "bad" : lic.share >= 85 ? "warn" : ""} /></div>}
               <details className="ov-more">
                 <summary>Лицензии по продуктам и источникам ({d!.licenses.groups.length})</summary>
-                <div className="table-scroll"><table className="table compact">
+                <div className="table-scroll"><StaticTable className="table compact">
                   <thead><tr><th>Продукт</th><th className="num">Лимит</th><th className="num">Занято</th><th>Срок</th><th>Источник</th></tr></thead>
                   <tbody>{d!.licenses.groups.map((g) => (
-                    <tr key={g.key}><td>{g.product}{g.shared && <span className="badge accent" title="Общий пул: лимит учтён один раз, использование — сумма по серверам">общий пул</span>}{g.origin.includes("manual") && <span className="badge" title="Внесено администратором вручную">вручную</span>}
+                    <tr key={g.key}><td data-sort={g.product}>{g.product}{g.shared && <span className="badge accent" title="Общий пул: лимит учтён один раз, использование — сумма по серверам">общий пул</span>}{g.origin.includes("manual") && <span className="badge" title="Внесено администратором вручную">вручную</span>}
                       {g.notes.map((n) => <span key={n} className="sub">{n}</span>)}</td>
                       <td className="num">{g.limit === null ? "—" : num(g.limit)}</td><td className="num">{g.used === null ? "—" : num(g.used)}</td>
-                      <td className={`small ${g.state === "expired" ? "bad-text" : g.state === "expiring" ? "warn-text" : ""}`}>{g.expires_at ? fmtDate(g.expires_at) : "—"}<span className="sub">{STATE_RU[g.state]}</span></td>
+                      <td data-sort={g.expires_at} className={`small ${g.state === "expired" ? "bad-text" : g.state === "expiring" ? "warn-text" : ""}`}>{g.expires_at ? fmtDate(g.expires_at) : "—"}<span className="sub">{STATE_RU[g.state]}</span></td>
                       <td className="small">{g.sources.map((s) => s.name).join(", ")}</td></tr>))}</tbody>
-                </table></div>
+                </StaticTable></div>
               </details>
             </>)}
         </section>
@@ -289,12 +290,12 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
               <p><b>Сервер / станция</b> — по названию ОС. Linux приходит в KSC как «Linux» без редакции, поэтому такие компьютеры показаны отдельно («тип не определён»).</p>
               <p><b>Связь и защита</b> — независимые признаки. «Нет связи» — активные за период компьютеры, которых KSC сейчас не видит; это не значит, что защита остановлена. «Защита не работает» — KSC сообщает остановку, приостановку или сбой (у компьютера не на связи учитываются только приостановка и сбой). Если отчёт компьютера без связи похож на остановку — это «Состояние неизвестно»: так выглядит и обычное выключение. «Устаревшие базы» считаются по фактической дате баз. «Без защиты» — KSC сообщает отсутствие антивируса.</p>
               <p><b>Лицензии</b>: ключи не хранятся; один ключ на нескольких KSC (общий пул) считается один раз — лимит общий, использование суммируется. «Лимит действующих лицензий» — только лицензии, действующие сегодня (включая бессрочные); истёкшие остаются в списке, но в сумму не входят, лицензии без указанного срока показаны отдельно. «Свободно» считается, только если использование известно по всем действующим. Объединить лицензии вручную может администратор.</p>
-              {d && <table className="table compact"><caption className="sr-only">Признаки по периодам</caption><thead><tr><th>Период</th><th className="num">Подключались</th><th className="num">Видны в сети</th><th className="num">Защита установлена</th><th className="num">Защита работает</th></tr></thead>
-                <tbody>{d.periods.map((p) => <tr key={p.days}><td>{p.days} сут</td><td className="num">{num(p.connected)}</td><td className="num">{num(p.visible)}</td><td className="num">{num(p.av_installed)}</td><td className="num">{num(p.av_running)}</td></tr>)}</tbody></table>}
+              {d && <StaticTable className="table compact"><caption className="sr-only">Признаки по периодам</caption><thead><tr><th>Период</th><th className="num">Подключались</th><th className="num">Видны в сети</th><th className="num">Защита установлена</th><th className="num">Защита работает</th></tr></thead>
+                <tbody>{d.periods.map((p) => <tr key={p.days}><td>{p.days} сут</td><td className="num">{num(p.connected)}</td><td className="num">{num(p.visible)}</td><td className="num">{num(p.av_installed)}</td><td className="num">{num(p.av_running)}</td></tr>)}</tbody></StaticTable>}
             </div>
           </details>
         </header>
-        <div className="table-scroll"><table className="table compact ov-table">
+        <div className="table-scroll"><StaticTable className="table compact ov-table">
           <thead><tr><th>Источник</th><th className="num">Всего</th><th className="num">Активные</th><th className="num">Серверы</th><th className="num">Станции</th><th className="num">Защищены</th><th className="num">Без защиты</th><th>Лицензии</th><th>Синхронизация</th></tr></thead>
           <tbody>{!d ? <tr><td colSpan={9}><span className="skel skel-text" style={{ width: "60%" }} /></td></tr> : d.sources.map((s) => {
             const l = s.license;
@@ -307,7 +308,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
                 <td className="small">{l && l.limit !== null ? <>{l.used === null ? "—" : num(l.used)} / {num(l.limit)}{l.free !== null && <span className="sub">свободно {num(l.free)}</span>}</> : <span className="muted">нет данных</span>}</td>
                 <td className="small nowrap">{s.synced_at ? fmt(s.synced_at) : <span className="muted">—</span>}{s.snapshot && <span className="sub">срез, источник вне выбора</span>}</td>
               </tr>); })}</tbody>
-        </table></div>
+        </StaticTable></div>
         {okSources.length > 0 && <p className="ov-foot">Лицензии по источникам показаны раздельно; в карточке «Лицензирование» общие пулы суммируются без двойного счёта.</p>}
       </section>
 

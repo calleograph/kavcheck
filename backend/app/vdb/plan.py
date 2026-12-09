@@ -29,7 +29,7 @@ class PlanFilters(BaseModel):
     kev_max: int | None = Field(default=None, ge=0)
     hosts_min: int | None = Field(default=None, ge=0)
     hosts_max: int | None = Field(default=None, ge=0)
-    sort: Literal["risk", "vulns", "kev", "name"] = "risk"
+    sort: Literal["risk", "vulns", "kev", "name", "category", "versions", "hosts", "eol"] = "risk"
     desc: bool = True
 
 
@@ -105,7 +105,18 @@ async def plan_page(db, sid, f: PlanFilters, *, offset=0, limit=50, detailed=Fal
         return {"items": [], "total": total, "vulns": vulns}
     d = (lambda c: c.desc()) if f.desc else (lambda c: c.asc())
     order = {"risk": [d(selected.c.max_sev), d(selected.c.kev), d(selected.c.vulns)], "vulns": [d(selected.c.vulns)],
-             "kev": [d(selected.c.kev), d(selected.c.vulns)], "name": [d(func.lower(selected.c.name))]}[f.sort]
+             "kev": [d(selected.c.kev), d(selected.c.vulns)], "name": [d(func.lower(selected.c.name))],
+             "category": [d(case(CATEGORY_RU, value=selected.c.category))]}.get(f.sort, [])
+    if f.sort in ("versions", "hosts"):
+        counts = _version_rows(db, sid, cond).cte("plan_sort_versions")
+        stat = func.count() if f.sort == "versions" else func.sum(counts.c.hosts)
+        value = select(stat).where(counts.c.product_key == selected.c.product_key).scalar_subquery()
+        order = [d(func.coalesce(value, 0))]
+    elif f.sort == "eol":
+        rank = case(EOL_RANK, value=E.status, else_=0)
+        value = (select(func.max(rank)).where(E.source_id == sid, E.kind == "app", E.subject == selected.c.product_key,
+                                             E.status.in_(PROBLEM_EOL)).scalar_subquery())
+        order = [d(func.coalesce(value, 0))]
     rows = (await db.execute(select(selected).order_by(*order, selected.c.product_key).offset(offset).limit(limit))).all()
     keys = [r.product_key for r in rows]
     versions = {k: [] for k in keys}

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import get_db
 from ..db import xact_lock
 from ..infra import connectors as K
-from ..infra.filters import FINDINGS_ORDER, FindingColumns, IpColumns, ObjectColumns, findings_where, ip_rows, objects_where
+from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_order, findings_where, ip_rows, objects_order, objects_where
 from ..infra import netscan as NS
 from ..infra import sync as S
 from ..inventory import core as C
@@ -236,7 +236,7 @@ async def objects(filters: Annotated[ObjectPage, Query()], ix: Ix = Depends(inv_
     w = objects_where(filters, ix.acc)
     offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(InfraObject).where(*w))).scalar_one()
-    rows = list((await db.execute(select(InfraObject).where(*w).order_by(InfraObject.present.desc(), InfraObject.name, InfraObject.id).offset(offset).limit(limit))).scalars())
+    rows = list((await db.execute(select(InfraObject).where(*w).order_by(*objects_order(filters)).offset(offset).limit(limit))).scalars())
     srcs = {s.id: s for s in (await db.execute(select(InfraSource))).scalars()}
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({o.asset_id for o in rows} - {None})))).scalars()} if rows else {}
     return {"items": [obj_out(o, srcs.get(o.source_id), assets.get(o.asset_id)) for o in rows], "total": total, "offset": offset, "limit": limit, "kinds": K.OBJ_RU,
@@ -306,7 +306,7 @@ async def findings(filters: Annotated[FindingPage, Query()], ix: Ix = Depends(in
     w = findings_where(filters, ix.acc)
     offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(InfraFinding).where(*w))).scalar_one()
-    rows = list((await db.execute(select(InfraFinding).where(*w).order_by(*FINDINGS_ORDER).offset(offset).limit(limit))).scalars())
+    rows = list((await db.execute(select(InfraFinding).where(*w).order_by(*findings_order(filters)).offset(offset).limit(limit))).scalars())
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({f.asset_id for f in rows} - {None})))).scalars()} if rows else {}
     return {"items": [find_out(f, assets) for f in rows], "total": total, "codes": {k: v[0] for k, v in S.CODES.items()}, "statuses": S.STATUS_RU}
 

@@ -79,6 +79,11 @@ async def test_pages_snapshots_rights_and_late_result(app, client, monkeypatch):
         assert len(history) == 2 and all(not r["result_event"] for r in history)
         current = [r async for r in R.details(db, [a.id], START, END, group="Личные")]
         assert len(current) == 1 and current[0]["result_event"] == "GNRL_EV_OBJECT_CURED" and current[0]["device"] == "fixture-pc"
+        order = {"snapshot": newer["snapshot"], "detection_sort": "action", "detection_desc": True}
+        detail_page = await R.detail_page(db, ids, START, END, category="", group="", offset=1, limit=1, **order)
+        exported = [row async for row in R.details(db, ids, START, END, **order)]
+        assert exported[0]["action"] == "Cured"
+        assert detail_page["total"] == len(exported) and detail_page["items"] == exported[1:2]
         empty = await R.summary(db, [a.id], START - timedelta(days=10), START - timedelta(days=8))
         assert empty["complete"] and empty["total"] == 0
         wrong = await R.summary(db, ids, START, END + timedelta(minutes=30))

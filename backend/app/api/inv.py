@@ -25,7 +25,7 @@ from ..inventory import core as C
 from ..inventory import autofill, cities, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
-from ..inventory.query import Filters, document_where, where_of
+from ..inventory.query import Filters, asset_order, document_where, where_of
 from ..models import (InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
 from ..search import column_like
 from ..services.audit import write_audit
@@ -128,10 +128,6 @@ async def overview(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)
 
 
 # ------------------------------------------------------------------------------------------------ реестр
-SORT = {"inv_no": InvAsset.inv_no, "name": InvAsset.name, "hostname": InvAsset.hostname, "serial": InvAsset.serial, "updated": InvAsset.updated_at, "created": InvAsset.created_at,
-        "warranty": InvAsset.warranty_until, "cost": InvAsset.cost, "purchase": InvAsset.purchase_date, "cls": InvAsset.cls, "status": InvAsset.st_cls}
-
-
 def filters_from(request: Request) -> Filters:
     qp = request.query_params
     data: dict = {}
@@ -154,10 +150,10 @@ def filters_from(request: Request) -> Filters:
 async def page(db: AsyncSession, ix: Ix, f: Filters, sort: str, desc: bool, offset: int, limit: int) -> dict:
     w = await where_of(db, f, ix.acc, ix.cfg)
     total = (await db.execute(select(func.count()).select_from(InvAsset).where(*w))).scalar_one()
-    col = SORT.get(sort, InvAsset.inv_no)
+    order = await asset_order(db, sort, desc, ix.acc)
     sources = None if ix.acc.ksc_source_ids is None else [uuid.UUID(s) for s in ix.acc.ksc_source_ids]
     page_rows = (await db.execute(select(InvAsset, InvAssetCity.city).outerjoin(InvAssetCity, cities.selection(sources))
-                                 .where(*w).order_by(col.desc().nulls_last() if desc else col.asc().nulls_last(), InvAsset.id)
+                                 .where(*w).order_by(*order)
                                  .offset(offset).limit(limit))).all()
     rows = [a for a, _ in page_rows]
     n = await C.names_for(db, rows)
@@ -171,7 +167,7 @@ async def owner_hints(db, ix, rows):
 
 
 @router.get("/assets")
-async def assets(request: Request, sort: str = Query("inv_no", max_length=20), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+async def assets(request: Request, sort: str = Query("inv_no", max_length=42), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
                  ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     return await page(db, ix, filters_from(request), sort, desc, offset, limit)
 
@@ -631,7 +627,8 @@ async def link(aid: int, body: LinkBody, ix: Ix = Depends(inv_ctx), db: AsyncSes
 
 @router.get("/ksc/hosts")
 async def ksc_hosts(source: str = Query("", max_length=2000), q: str = Query("", max_length=200), unlinked: bool = True, days: int | None = Query(None, ge=1, le=3650),
-                    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+                    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), sort: str = Query("", max_length=20), desc: bool = False,
+                    ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Компьютеры источников из подготовленных данных (KSC не опрашивается): для создания карточек и ручного сопоставления.
     source — один или несколько источников через запятую (пусто — все доступные); unlinked — только без учётной карточки; days — только выходившие на связь за столько суток."""
     want = [x.strip() for x in source.split(",") if x.strip()]
@@ -658,7 +655,14 @@ async def ksc_hosts(source: str = Query("", max_length=2000), q: str = Query("",
         old = (await db.execute(select(func.count()).select_from(ZcHost).where(*w, or_(ZcHost.last_connected.is_(None), ~fresh)))).scalar_one()
         w.append(fresh)
     total = (await db.execute(select(func.count()).select_from(ZcHost).where(*w))).scalar_one()
-    rows = (await db.execute(select(ZcHost).where(*w).order_by(ZcHost.name, ZcHost.source_id).offset(offset).limit(limit))).scalars().all()
+    sort_column = {
+        "name": ZcHost.name,
+        "source": select(KscSource.name).where(KscSource.id == ZcHost.source_id).scalar_subquery(),
+        "os": ZcHost.os,
+        "group": ZcHost.data["group"].as_string(),
+    }.get(sort, ZcHost.name)
+    order = (sort_column.desc() if desc else sort_column.asc()).nulls_last()
+    rows = (await db.execute(select(ZcHost).where(*w).order_by(order, ZcHost.source_id, ZcHost.host_id).offset(offset).limit(limit))).scalars().all()
     linked = {(str(a), h): i for a, h, i in (await db.execute(select(InvAsset.ksc_source_id, InvAsset.ksc_host_id, InvAsset.id).where(InvAsset.ksc_host_id.in_([r.host_id for r in rows])))).all()} if rows else {}
     return {"items": [{"source_id": str(r.source_id), "source": srcs[r.source_id].name, "host_id": r.host_id, "name": r.name, "os": r.os, "ip": (r.data or {}).get("ip", ""),
                        "group": (r.data or {}).get("group", ""), "last_connected": C._iso(r.last_connected), "active": r.active, "asset_id": linked.get((str(r.source_id), r.host_id))} for r in rows],

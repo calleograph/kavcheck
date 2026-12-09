@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useState, type ReactNode } from "react";
 import type { ApiError } from "../../api";
 import { Modal } from "../../components/Dialogs";
@@ -165,11 +166,11 @@ export function InvBulkEdit({ selection, count, mode, onClose, onDone, onReport 
       </div></div>}
       {!!plan?.owner_sample?.length && !result && <>
         {(plan.would_change ?? 0) > plan.owner_sample.length && <p className="muted small">Первые {num(plan.owner_sample.length)} из {num(plan.would_change ?? 0)} назначений.</p>}
-        <div className="table-scroll"><table className="table compact">
+        <div className="table-scroll"><StaticTable className="table compact">
           <thead><tr><th>Инв. номер</th><th>Будущий владелец</th>{mode === "owner_candidates" && <th>Основание</th>}</tr></thead>
           <tbody>{plan.owner_sample.map((item) => <tr key={item.id}><td className="mono">{item.inv_no}</td><td>{item.owner}</td>
             {mode === "owner_candidates" && <td>{item.basis}</td>}</tr>)}</tbody>
-        </table></div>
+        </StaticTable></div>
       </>}
       {result && <p role="status">Изменено карточек: {num(result.changed ?? 0)}.</p>}
       {(result ?? plan) && <BulkErrors result={(result ?? plan)!} />}

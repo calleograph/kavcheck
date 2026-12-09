@@ -48,6 +48,8 @@ class GeoPage(G.GeoFilters):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=100, ge=1, le=500)
     overview: bool = True
+    sort: str = Field(default="inv_no", max_length=20)
+    desc: bool = False
 
 
 @router.get("")
@@ -59,7 +61,7 @@ async def geography(request: Request, filters: Annotated[GeoPage, Query()], ctx:
              .outerjoin(InvAssetCity, cities.selection(source_ids)).where(*w))
     total = (await db.scalar(scope.with_only_columns(func.count(), maintain_column_froms=True))) or 0
     page = (await db.execute(scope.with_only_columns(InvAsset, InvGeo, InvAssetCity, maintain_column_froms=True)
-                             .order_by(InvAsset.inv_no, InvAsset.id).offset(filters.offset).limit(filters.limit))).all()
+                             .order_by(*G.geography_order(filters.sort, filters.desc, now)).offset(filters.offset).limit(filters.limit))).all()
     names = await C.names_for(db, [a for a, _, _ in page], props=False)
     items = [{"id": a.id, "inv_no": a.inv_no, "name": a.name or a.hostname, "account_location": names.loc(a.location_id),
               "proposal_fields": G.empty_proposal_labels(a, g, now), "account_city": cities.output(city),

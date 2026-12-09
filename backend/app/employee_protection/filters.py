@@ -8,6 +8,9 @@ Freshness = Literal["", "fresh", "stale", "unknown"]
 
 
 class Filters(BaseModel):
+    table_sort: Literal["name", "department", "login", "device_count", "status", "last_seen", "employees", "assignment",
+                        "os", "av_product", "last_connected", "workplace_device", "workplace_confidence"] = "name"
+    table_desc: bool = False
     q: str = Field(default="", max_length=200)
     organization: str = Field(default="", max_length=300)
     department: str = Field(default="", max_length=300)
@@ -56,6 +59,8 @@ Count = Annotated[int, Field(ge=0, le=2**31 - 1)]
 
 
 class DiagnosticColumns(BaseModel):
+    diagnostic_sort: Literal["source_name", "polled_at", "observed", "eligible", "status"] = "source_name"
+    diagnostic_desc: bool = False
     diagnosis: Mask = ""
     diagnosis_state: str = Field(default="", max_length=40)
     polled_from: Stamp = ""

@@ -21,6 +21,8 @@ class LogColumns(BaseModel):
 
 
 class JournalColumns(LogColumns):
+    table_sort: Literal["", "at", "level", "category", "event", "user", "source", "message", "duration_ms"] = ""
+    table_desc: bool = True
     event_q: str = Field(default="", max_length=200)
     user_q: str = Field(default="", max_length=200)
     source_q: str = Field(default="", max_length=200)
@@ -28,6 +30,8 @@ class JournalColumns(LogColumns):
 
 
 class AuditColumns(LogColumns):
+    table_sort: Literal["", "at", "actor", "action", "target", "details", "result", "ip", "duration_ms"] = ""
+    table_desc: bool = True
     actor_q: str = Field(default="", max_length=200)
     target_q: str = Field(default="", max_length=200)
     details_q: str = Field(default="", max_length=200)
@@ -90,6 +94,8 @@ MailDay = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(l
 
 
 class OutboxColumns(BaseModel):
+    table_sort: Literal["", "created_at", "report", "recipient", "status", "attempts"] = ""
+    table_desc: bool = True
     created_from: MailDay | None = None
     created_to: MailDay | None = None
     report_text: str = Field(default="", max_length=200)
@@ -100,6 +106,30 @@ class OutboxColumns(BaseModel):
     attempts_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
     mail_kind: Literal["", "schedule", "manual", "test"] = ""
 
+
+def journal_order(columns: JournalColumns) -> tuple:
+    if not columns.table_sort:
+        return (EventLog.id.desc(),)
+    column = getattr(EventLog, columns.table_sort)
+    return ((column.desc() if columns.table_desc else column.asc()).nulls_last(), EventLog.id.desc())
+
+
+def audit_order(columns: AuditColumns) -> tuple:
+    key = columns.table_sort
+    if not key:
+        return (AuditLog.id.desc(),)
+    values = (AuditLog.target_type, AuditLog.target_id) if key == "target" else (
+        cast(AuditLog.details, String) if key == "details" else getattr(AuditLog, key),)
+    return tuple((v.desc() if columns.table_desc else v.asc()).nulls_last() for v in values) + (AuditLog.id.desc(),)
+
+
+def outbox_order(columns: OutboxColumns) -> tuple:
+    key = columns.table_sort
+    if not key:
+        return (MailOutbox.created_at.desc(), MailOutbox.id)
+    values = (MailOutbox.zone_name, MailOutbox.period_key) if key == "report" else (
+        cast(MailOutbox.to_addrs, String) if key == "recipient" else getattr(MailOutbox, key),)
+    return tuple((v.desc() if columns.table_desc else v.asc()).nulls_last() for v in values) + (MailOutbox.id,)
 
 
 def outbox_stmt(status: str = "", q: str = "", schedule_id=None, *, columns: OutboxColumns | None = None) -> Select:

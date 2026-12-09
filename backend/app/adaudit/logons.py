@@ -14,6 +14,7 @@ PRECISION_RU = {"event": "Событие Windows", "compacted": "Сохранё�
                 "interval": "Между опросами KSC", "observed": "Первое наблюдение, вход неизвестен",
                 "attribute": "Значение lastLogon контроллера", "replicated": "Приблизительно, атрибут репликации"}
 AD_KINDS = ("ad_dc", "ad_llt")
+SORTS = ("at", "login", "computer", "domain", "source", "logon_type", "ip")
 
 
 def _text(expr):
@@ -177,10 +178,16 @@ def statement(db, run, source_ids, *, filters: LogonColumns, include_inactive=Fa
     return query.where(*scope)
 
 
-async def page(db, stmt, *, offset=0, limit=50, count=True):
+async def page(db, stmt, *, offset=0, limit=50, count=True, sort="at", desc=True):
     sub = stmt.subquery()
+    cols = sub.c
+    fields = {"at": cols.at, "logon_type": cols.logon_type}
+    for field in ("login", "computer", "domain", "source", "ip"):
+        fields[field] = func.nullif(func.lower(cols[field]), "")
+    value = fields.get(sort, cols.at)
+    order = (value.desc() if desc else value.asc()).nulls_last()
     n = (await db.execute(select(func.count()).select_from(sub))).scalar_one() if count else None
-    rows = (await db.execute(select(sub).order_by(sub.c.at.desc(), sub.c.id).offset(offset).limit(limit))).mappings()
+    rows = (await db.execute(select(sub).order_by(order, cols.at.desc(), cols.id).offset(offset).limit(limit))).mappings()
     items = [{**row, "at": row["at"].isoformat(), "since": row["since"].isoformat() if row["since"] else None} for row in rows]
     return items, n
 

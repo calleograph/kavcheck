@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { Fragment, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, isSecurity, type ApiError, type EolFinding, type EolMapping, type EolProductCard, type EolProductRow, type EolSummary } from "../api";
@@ -115,6 +116,7 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
   const reset = () => { setQ(""); setKind(""); setStatus(""); setSev(""); setPub(""); setValues({}); setSrcId(""); setAll(false); setZone(""); };
   const reportParams = (): Record<string, unknown> => ({ ...columns, zone, q: applied || undefined, publisher: pub || undefined, severity: sev || undefined,
     include_inactive: all || undefined, hosts_min: columns.hosts_min || undefined, hosts_max: columns.hosts_max || undefined,
+    finding_sort: sort, finding_desc: desc,
     kinds: kind ? [kind] : undefined, statuses: status ? [status] : ["eol", "extended", "upcoming", "undetermined"] });
   const hostsOf = (f: EolFinding) => (all ? f.hosts : f.hosts_active);
   return (
@@ -155,7 +157,7 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
           <table className="table">
             <thead><tr><ExpandTh /><SortTh k="severity" label="Критичность" sort={sort} desc={desc} onSort={onSort} /><SortTh k="title" label="Программа или ОС" sort={sort} desc={desc} onSort={onSort} />
               <SortTh k="release" label="Продукт EOL" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="eol_from" label="Поддержка" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="hosts" label="Устройств" sort={sort} desc={desc} onSort={onSort} className="num" />{multi && <th className="hide-sm">Источник</th>}</tr></thead>
+              <SortTh k="hosts" label="Устройств" sort={sort} desc={desc} onSort={onSort} className="num" />{multi && <SortTh k="source" label="Источник" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />}</tr></thead>
             <tbody>
               {list.items.map((f) => {
                 const k = keyOf(f);
@@ -272,12 +274,12 @@ function ProductModal({ name, onClose }: { name: string; onClose: () => void }) 
         <p className="small"><a href={d.links.html || `https://endoflife.date/${d.name}`} target="_blank" rel="noopener noreferrer">endoflife.date/{d.name}<Icon name="external" size={12} /></a>
           {d.links.releasePolicy && <> · <a href={d.links.releasePolicy} target="_blank" rel="noopener noreferrer">политика поддержки производителя<Icon name="external" size={12} /></a></>}</p>
         {Object.values(d.labels).some(Boolean) && <p className="muted small">Как производитель называет этапы: {Object.entries(d.labels).filter(([, v]) => v).map(([k, v]) => `${({ eoas: "конец активной поддержки", eol: "конец стандартной", eoes: "конец расширенной", discontinued: "снят с продажи" } as Record<string, string>)[k] ?? k} — «${v}»`).join("; ")}.</p>}
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Ветка</th><th>Состояние</th><th>Стандартная поддержка до</th><th className="hide-sm">Расширенная до</th><th className="hide-sm">Последняя версия</th><th className="num">У нас</th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Ветка</th><th>Состояние</th><th>Стандартная поддержка до</th><th className="hide-sm">Расширенная до</th><th className="hide-sm">Последняя версия</th><th className="num">У нас</th></tr></thead>
           <tbody>{d.releases.map((r) => (
-            <tr key={r.name}><td><b className="mono">{r.name}</b>{r.label && r.label !== r.name && <span className="sub small">{r.label}</span>}{r.lts && <span className="badge accent">LTS</span>}</td>
+            <tr key={r.name}><td data-sort={r.name}><b className="mono">{r.name}</b>{r.label && r.label !== r.name && <span className="sub small">{r.label}</span>}{r.lts && <span className="badge accent">LTS</span>}</td>
               <td>{r.status === "supported" ? <span className="badge ok">Поддерживается</span> : <EolBadge s={(r.status as "eol") || "unknown"} short />}{r.condition && r.status !== "eol" && r.status !== "supported" && <span className="sub small">{r.condition}</span>}</td>
               <td className="nowrap small">{r.eol_from ? fmtDate(r.eol_from) : "—"}</td><td className="nowrap small hide-sm">{r.eoes_from ? fmtDate(r.eoes_from) : "—"}</td><td className="small mono hide-sm">{r.latest ?? "—"}</td>
-              <td className="num">{r.installed_hosts ? <b>{num(r.installed_hosts)}</b> : <span className="muted">—</span>}</td></tr>))}</tbody></table></div>
+              <td className="num" data-sort={r.installed_hosts}>{r.installed_hosts ? <b>{num(r.installed_hosts)}</b> : <span className="muted">—</span>}</td></tr>))}</tbody></StaticTable></div>
         <p className="muted small">«EOL» присваивается, только когда закончилась стандартная поддержка безопасности. Расширенная поддержка (платная или по договору) показывается отдельно и не считается подтверждённой.</p>
       </>}
     </Modal>
@@ -310,11 +312,17 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
   const missingCols = useColumnFilters("eol_unmatched", EOL_MATCH_COLUMNS);
   const ambiguousCols = useColumnFilters("eol_ambiguous", EOL_AMBIGUOUS_COLUMNS);
   const matchCols = view === "ambiguous" ? ambiguousCols : missingCols;
-  const matchParams = { ...matchCols.values, q: applied };
+  const [mapOrder, setMapOrder] = useKept("eol.maps.order", { sort: "created_at", desc: true });
+  const [candidateOrder, setCandidateOrder] = useKept("eol.match.order", { sort: "hosts", desc: true });
+  const matchParams = { ...matchCols.values, q: applied, ...candidateOrder };
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const maps = useInfinite<EolMapping>("eol:mappings", [mapCols.key], (offset, limit) => api.eol.mappings({ ...mapCols.values, offset, limit }));
+  const maps = useInfinite<EolMapping>("eol:mappings", [mapCols.key, mapOrder], (offset, limit) => api.eol.mappings({ ...mapCols.values, ...mapOrder, offset, limit }));
   const candidates = useInfinite<Awaited<ReturnType<typeof api.eol.unmatched>>["items"][number]>("eol:candidates",
-    [view, applied, matchCols.key, ctx.all, ctx.current?.id], (offset, limit) => api.eol.unmatched({ ...matchParams, view, offset, limit }));
+    [view, applied, matchCols.key, candidateOrder, ctx.all, ctx.current?.id], (offset, limit) => api.eol.unmatched({ ...matchParams, view, offset, limit }));
+  const mappingHead = (k: string, label: string, className = "") => <SortTh k={k} label={label} {...mapOrder} className={className}
+    onSort={() => setMapOrder({ sort: k, desc: mapOrder.sort === k && !mapOrder.desc })} />;
+  const candidateHead = (k: string, label: string, className = "") => <SortTh k={k} label={label} {...candidateOrder} className={className}
+    onSort={() => setCandidateOrder({ sort: k, desc: candidateOrder.sort === k && !candidateOrder.desc })} />;
   const reload = () => { maps.reload(); candidates.reload(); onChanged(); };
   const del = async (m: EolMapping) => { try { await api.eol.delMapping(m.id); show("Решение удалено"); reload(); } catch (e) { show((e as ApiError).message, "error"); } };
   const exclude = async (key: string) => { try { await api.eol.setMapping({ catalog_key: key, action: "exclude", note: "Исключено из проверки EOL" }); show("Программа исключена из проверки EOL"); reload(); } catch (e) { show((e as ApiError).message, "error"); } };
@@ -325,7 +333,8 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
       <FilterBar more={mapCols.controls} moreActive={mapCols.chips.length} chips={mapCols.chips} onReset={() => setSp((p) => { mapCols.clear(p); return p; })}
         count={{ n: maps.initial ? null : maps.total, noun: ["решение", "решения", "решений"] }} onRefresh={() => maps.reload()} refreshing={maps.refreshing}
         report={canEdit ? { disabled: maps.initial || maps.refreshing || mapCols.editing, onClick: () => setReport("mappings") } : null} />
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Программа каталога</th><th>Решение</th><th className="hide-sm">Кто и когда</th><th><span className="sr-only">Действия</span></th></tr></thead>
+      <div className="table-scroll"><table className="table compact"><thead><tr>{mappingHead("name", "Программа каталога")}{mappingHead("action", "Решение")}
+        {mappingHead("created_at", "Кто и когда", "hide-sm")}<th><span className="sr-only">Действия</span></th></tr></thead>
         <tbody>{maps.items.map((m) => <tr key={m.id}><td><strong>{m.catalog_name}</strong><span className="sub mono small">{m.catalog_key}</span></td>
           <td>{m.action === "exclude" ? <span className="badge">Не проверять EOL</span> : <>соответствует <b>{m.eol_label || m.eol_product}</b></>}{m.note && <span className="sub small">{m.note}</span>}</td>
           <td className="small hide-sm">{m.created_by} · {fmtDate(m.created_at)}</td><td className="actions">{canEdit && <button type="button" className="btn mini ghost" onClick={() => void del(m)}>Удалить</button>}</td></tr>)}
@@ -337,8 +346,9 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
         more={matchCols.controls} moreActive={matchCols.chips.length} chips={matchCols.chips} onReset={() => { setQ(""); setSp((p) => { matchCols.clear(p); return p; }); }}
         count={{ n: candidates.initial ? null : candidates.total, noun: ["программа", "программы", "программ"] }} onRefresh={() => candidates.reload()} refreshing={candidates.refreshing}
         report={canEdit ? { disabled: candidates.initial || candidates.refreshing || matchCols.editing || q !== applied, onClick: () => setReport(view) } : null} />
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Программа</th><th className="hide-sm">Производитель</th><th className="num">Устройств</th><th className="hide-sm">Источник</th>
-        {view === "ambiguous" && <th>Причина</th>}<th><span className="sr-only">Действия</span></th></tr></thead>
+      <div className="table-scroll"><table className="table compact"><thead><tr>{candidateHead("name", "Программа")}{candidateHead("publisher", "Производитель", "hide-sm")}
+        {candidateHead("hosts", "Устройств", "num")}{candidateHead("source", "Источник", "hide-sm")}
+        {view === "ambiguous" && candidateHead("reason", "Причина")}<th><span className="sr-only">Действия</span></th></tr></thead>
         <tbody>{candidates.items.map((u, i) => <tr key={`${u.source}:${u.catalog_key}:${i}`}><td><strong>{u.name}</strong><span className="sub mono small">{u.catalog_key}</span></td>
           <td className="small hide-sm">{u.publisher || "—"}</td><td className="num">{num(u.hosts)}</td><td className="small hide-sm">{u.source}</td>
           {view === "ambiguous" && <td className="small">{u.reason}</td>}
@@ -347,7 +357,8 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
       <ListFoot list={candidates} />
       {pick && <PickProduct item={pick} onClose={() => setPick(null)} onDone={() => { setPick(null); show("Соответствие сохранено, пересчёт запущен"); reload(); }} />}
       {report && <QuickReportPanel kind="quick_eol" title={report === "mappings" ? "Решения по сопоставлению EOL" : report === "ambiguous" ? "Спорные соответствия EOL" : "Программы без соответствия EOL"}
-        options={{ scope: false }} params={{ ...(report === "mappings" ? mapCols.values : matchParams), catalog_view: report }}
+        options={{ scope: false }} params={{ ...(report === "mappings" ? { ...mapCols.values, mapping_sort: mapOrder.sort, mapping_desc: mapOrder.desc }
+          : { ...matchCols.values, q: applied, candidate_sort: candidateOrder.sort, candidate_desc: candidateOrder.desc }), catalog_view: report }}
         activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setReport(null)} />}
       {toast}
     </>

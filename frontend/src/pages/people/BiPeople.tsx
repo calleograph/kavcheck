@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type BiDeviceCard, type BiDeviceRow, type BiPersonCard, type BiPersonRow, type BiState } from "../../api";
@@ -9,7 +10,7 @@ import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept } from "../../components/Infinite";
 import { BiDeviceView, personLink } from "../../components/OwnerBlock";
 import { QuickReportPanel } from "../../components/QuickReport";
-import { Empty, Segmented, SkelRows } from "../../components/ui";
+import { Empty, Segmented, SkelRows, SortTh } from "../../components/ui";
 import { fmtDate, num, plural } from "../../util";
 
 type Summary = Awaited<ReturnType<typeof api.bi.summary>>;
@@ -45,8 +46,13 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
   const deviceCols = useColumnFilters("bi_devices", DEVICE_FILTERS);
   const columns = view === "people" ? peopleCols : deviceCols;
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
-  const people = useInfinite<BiPersonRow>("bi:people", [view, applied, st, src, dept, peopleCols.key], (offset, limit) => (view === "people" ? api.bi.people({ ...peopleCols.values, q: applied, state: st, source_id: src, dept, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
-  const devices = useInfinite<BiDeviceRow>("bi:devices", [view, applied, flt, src, os, personal, deviceCols.key], (offset, limit) => (view === "devices" ? api.bi.devices({ ...deviceCols.values, q: applied, filter: flt, source_id: src, os, personal, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
+  const [peopleOrder, setPeopleOrder] = useKept("bi.people.order", { sort: "", desc: false });
+  const [deviceOrder, setDeviceOrder] = useKept("bi.device.order", { sort: "", desc: false });
+  const order = view === "people" ? peopleOrder : deviceOrder;
+  const setOrder = view === "people" ? setPeopleOrder : setDeviceOrder;
+  const onSort = (sort: string) => setOrder({ sort, desc: order.sort === sort && !order.desc });
+  const people = useInfinite<BiPersonRow>("bi:people", [view, applied, st, src, dept, peopleCols.key, peopleOrder], (offset, limit) => (view === "people" ? api.bi.people({ ...peopleCols.values, ...peopleOrder, q: applied, state: st, source_id: src, dept, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
+  const devices = useInfinite<BiDeviceRow>("bi:devices", [view, applied, flt, src, os, personal, deviceCols.key, deviceOrder], (offset, limit) => (view === "devices" ? api.bi.devices({ ...deviceCols.values, ...deviceOrder, q: applied, filter: flt, source_id: src, os, personal, offset, limit }) : Promise.resolve({ items: [], total: 0 })), 50);
   const list = view === "people" ? people : devices;
   const person = sp.get("person"); const bidev = sp.get("bidev");
   const close = (k: string) => setSp((p) => { p.delete(k); return p; });
@@ -79,7 +85,9 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
     <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
       {list.initial ? <SkelRows cols={5} /> : view === "people" ? (
         <table className="table">
-          <thead><tr><th>Сотрудник</th><th className="hide-sm">Подразделение</th><th>Устройства сейчас</th><th className="hide-sm">Прежние устройства</th><th className="hide-md">Последняя выгрузка</th></tr></thead>
+          <thead><tr>{[["name", "Сотрудник", ""], ["dept", "Подразделение", "hide-sm"], ["current", "Устройства сейчас", ""],
+            ["previous", "Прежние устройства", "hide-sm"], ["seen", "Последняя выгрузка", "hide-md"]].map(([key, label, cls]) =>
+            <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}</tr></thead>
           <tbody>
             <VirtualRows list={people} colSpan={5} row={(p) => <tr key={p.id} className="clickable" onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) open("person", p.id); }}>
               <td><button type="button" className="link-btn strong-link" onClick={() => open("person", p.id)}>{p.name}</button><span className="sub small">{p.email}</span>{!p.present && <span className="badge">нет в последней выгрузке</span>}</td>
@@ -91,7 +99,9 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
           </tbody>
         </table>) : (
         <table className="table">
-          <thead><tr><th>Устройство</th><th>Владелец</th><th className="hide-sm">Прежние</th><th className="hide-md">ОС и тип</th><th>KSC</th></tr></thead>
+          <thead><tr>{[["name", "Устройство", ""], ["owner", "Владелец", ""], ["previous", "Прежние", "hide-sm"],
+            ["os", "ОС и тип", "hide-md"], ["ksc", "KSC", ""]].map(([key, label, cls]) =>
+            <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}</tr></thead>
           <tbody>
             <VirtualRows list={devices} colSpan={5} row={(d) => <tr key={d.id} className="clickable" onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) open("bidev", d.id); }}>
               <td><button type="button" className="link-btn strong-link" onClick={() => open("bidev", d.id)}>{d.name}</button>{d.generic && <span className="badge outline">условное имя</span>}{!d.present && <span className="badge">нет в последней выгрузке</span>}
@@ -108,7 +118,7 @@ export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary 
     </div>
     {view === "people" ? <ListFoot list={people} /> : <ListFoot list={devices} />}
     {report && <QuickReportPanel kind="quick_bi" title="Отчёт по данным BI" lede="Отчёт строится по фильтрам этой страницы; вид можно сменить" options={{ scope: false, bi: true }}
-      params={{ ...columns.values, view: view === "devices" ? (FLT_VIEW[flt] ?? "owners") : "people", dept: view === "people" ? dept : undefined, state: view === "people" ? st : undefined, q: applied || undefined, source_id: src || undefined, filter: view === "devices" && !FLT_VIEW[flt] ? flt || undefined : undefined, os: view === "devices" ? os || undefined : undefined, personal: view === "devices" ? personal || undefined : undefined }}
+      params={{ ...columns.values, bi_sort: order.sort, bi_desc: order.desc, view: view === "devices" ? (FLT_VIEW[flt] ?? "owners") : "people", dept: view === "people" ? dept : undefined, state: view === "people" ? st : undefined, q: applied || undefined, source_id: src || undefined, filter: view === "devices" && !FLT_VIEW[flt] ? flt || undefined : undefined, os: view === "devices" ? os || undefined : undefined, personal: view === "devices" ? personal || undefined : undefined }}
       activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     {person && <PersonModal id={Number(person)} onClose={() => close("person")} onDevice={(id) => open("bidev", id)} activityDays={ctx.me.activity_days} />}
     {bidev && <DeviceModal id={Number(bidev)} onClose={() => close("bidev")} activityDays={ctx.me.activity_days} />}
@@ -120,11 +130,11 @@ function PersonModal({ id, onClose, onDevice, activityDays }: { id: number; onCl
   useEffect(() => { setP(null); api.bi.person(id).then(setP).catch((e) => setErr((e as ApiError).message)); }, [id]);
   const group = (k: BiState, title: string) => (p && p.devices[k].length > 0 ? <>
     <h3 className="h3">{title} ({p.devices[k].length})</h3>
-    <div className="table-scroll"><table className="table compact"><thead><tr><th>Устройство</th><th>В выгрузках</th><th>Компьютер KSC</th></tr></thead>
+    <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Устройство</th><th>В выгрузках</th><th>Компьютер KSC</th></tr></thead>
       <tbody>{p.devices[k].map((d) => <tr key={d.device_id}><td><button type="button" className="link-btn strong-link" onClick={() => onDevice(d.device_id)}>{d.name}</button><span className="sub small">{d.os || "ОС не указана"}{d.personal ? " · личное" : ""}{d.others_now > 0 ? ` · сейчас за устройством ${d.state === "current" ? "также " : ""}${d.others_now} ${plural(d.others_now, "другой сотрудник", "других сотрудника", "других сотрудников")}` : ""}</span></td>
-        <td className="small nowrap">{fmtDate(d.first_seen_at)} — {fmtDate(d.last_seen_at)}<span className="sub">{d.confidence_ru}</span></td>
+        <td className="small nowrap" data-sort={d.last_seen_at}>{fmtDate(d.first_seen_at)} — {fmtDate(d.last_seen_at)}<span className="sub">{d.confidence_ru}</span></td>
         <td className="small">{d.ksc.some((m) => m.level === "auto" || m.level === "confirmed") ? d.ksc.map((m) => <span key={`${m.ksc_source_id}:${m.host_id}`} className="block">{m.host_name}<span className="sub">{m.level_ru} · {m.ksc_source}</span></span>)
-          : d.ksc.length ? <span className="warn-text">требует решения<span className="sub">{d.ksc[0].level_ru}</span></span> : <span className="muted">не найдено в KSC</span>}</td></tr>)}</tbody></table></div></> : null);
+          : d.ksc.length ? <span className="warn-text">требует решения<span className="sub">{d.ksc[0].level_ru}</span></span> : <span className="muted">не найдено в KSC</span>}</td></tr>)}</tbody></StaticTable></div></> : null);
   return (
     <Modal side wide title={p?.name ?? "Сотрудник"} onClose={onClose} lede={p ? [p.department, p.email, p.source].filter(Boolean).join(" · ") : undefined}
       footer={p ? <button type="button" className="btn" onClick={() => setReport(true)}><Icon name="file" />Отчёт: история устройств сотрудника</button> : undefined}>

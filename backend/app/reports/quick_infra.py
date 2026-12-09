@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from ..infra import connectors as K
 from ..infra import sync as S
-from ..infra.filters import FINDINGS_ORDER, FindingColumns, IpColumns, ObjectColumns, findings_where, ip_rows, objects_where
+from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_order, findings_where, ip_rows, objects_order, objects_where
 from ..inventory import core as C
 from ..inventory import model as M
 from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvDoc, InvDocItem, InvHistory, InvLocation, utcnow
@@ -67,7 +67,7 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
     elif view == "infra_objects":
         filters = ObjectColumns.model_validate(p.get("infra_objects_columns") or {})
         q = select(InfraObject, InvAsset.inv_no).outerjoin(InvAsset, InvAsset.id == InfraObject.asset_id).where(*objects_where(filters, acc))
-        data = (await db.execute(q.order_by(InfraObject.present.desc(), InfraObject.name, InfraObject.id).limit(ctx.max_rows))).all()
+        data = (await db.execute(q.order_by(*objects_order(filters)).limit(ctx.max_rows))).all()
         rows = [{"name": o.name or o.ext_id, "fqdn": o.fqdn, "kind": K.OBJ_RU.get(o.kind, o.kind), "source": srcs[o.source_id].name,
                  "present": "да" if o.present else "нет", "ips": ", ".join(o.ips or []), "cpu": (o.attrs or {}).get("cpu"), "ram": (o.attrs or {}).get("ram_mb"),
                  "power": (o.attrs or {}).get("power", ""), "available": {True: "да", False: "нет"}.get((o.attrs or {}).get("available"), ""),
@@ -119,7 +119,7 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
         metrics = [metric("racks", "Стоек", len(racks)), metric("free", "Свободных юнитов", sum(s["free"] for s in summ))]
     elif view == "infra_findings":
         filters = FindingColumns.model_validate(p.get("infra_findings_columns") or {"status": p.get("status") or "open", "code": p.get("code", ""), "q": p.get("q", "")})
-        fs = list((await db.execute(select(InfraFinding).where(*findings_where(filters, acc)).order_by(*FINDINGS_ORDER).limit(ctx.max_rows))).scalars())
+        fs = list((await db.execute(select(InfraFinding).where(*findings_where(filters, acc)).order_by(*findings_order(filters)).limit(ctx.max_rows))).scalars())
         assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({f.asset_id for f in fs} - {None})))).scalars()} if fs else {}
         rows = [{"title": f.title, "status": S.STATUS_RU.get(f.status, f.status), "severity": {"high": "Высокая", "medium": "Средняя", "low": "Низкая"}.get(f.severity, f.severity),
                  "asset": f"{assets[f.asset_id].inv_no} {assets[f.asset_id].hostname or assets[f.asset_id].name}" if f.asset_id in assets else "", "found": f.found, "expected": f.expected,

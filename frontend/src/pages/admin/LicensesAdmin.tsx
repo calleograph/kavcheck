@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { AdminReportButton } from "../../components/QuickReport";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ApiError, type OvLicenseGroup, type OvLicenses, type SourceRef } from "../../api";
@@ -36,19 +37,19 @@ export default function LicensesAdmin({ sources }: { sources: SourceRef[] }) {
         <p className="muted small">Данные читает фоновая служба раз в 6 часов. Лицензионные ключи не хранятся: один и тот же ключ на нескольких KSC узнаётся по отпечатку и считается один раз. Если KSC не отдаёт сведения или определяет их неверно, внесите лимит, использование и срок вручную — запись будет подписана «вручную» и не заменится чтением. Лицензии, которые используются совместно, можно объединить в общий пул.</p>
         {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
         {!data ? <SkelRows rows={4} cols={6} /> : data.groups.length === 0 ? <Empty icon="key" title="Лицензий нет">KSC не передал сведения о лицензиях. Внесите их вручную или посмотрите диагностику ниже.</Empty> : (
-          <div className="table-scroll"><table className="table compact">
+          <div className="table-scroll"><StaticTable className="table compact">
             <thead><tr><th>Продукт</th><th className="num">Лимит</th><th className="num">Использовано</th><th>Срок</th><th>Источник</th><th>Пул</th><th /></tr></thead>
-            <tbody>{data.groups.map((g) => g.sources.map((s, i) => (
+            <tbody>{data.groups.map((g) => g.sources.map((s) => (
               <tr key={g.key + s.lic_key}>
-                {i === 0 && <td rowSpan={g.sources.length}><b>{g.product}</b>{g.kind && <span className="sub">{g.kind}</span>}{g.shared && <span className="badge accent">общий пул</span>}{g.notes.map((n) => <span key={n} className="sub warn-text">{n}</span>)}</td>}
+                <td data-sort={g.product}><b>{g.product}</b>{g.kind && <span className="sub">{g.kind}</span>}{g.shared && <span className="badge accent">общий пул</span>}{g.notes.map((n) => <span key={n} className="sub warn-text">{n}</span>)}</td>
                 <td className="num">{s.limit === null ? "—" : num(s.limit)}</td><td className="num">{s.used === null ? <span className="muted">нет данных</span> : num(s.used)}</td>
-                {i === 0 && <td rowSpan={g.sources.length} className={`small ${g.state === "expired" ? "bad-text" : g.state === "expiring" ? "warn-text" : ""}`}>{g.expires_at ? fmtDate(g.expires_at) : "—"}<span className="sub">{STATE_RU[g.state]}</span></td>}
-                <td className="small">{s.name}{s.origin === "manual" && <span className="badge">вручную</span>}<span className="sub">{s.updated_at ? fmt(s.updated_at) : ""}</span></td>
+                <td data-sort={g.expires_at} className={`small ${g.state === "expired" ? "bad-text" : g.state === "expiring" ? "warn-text" : ""}`}>{g.expires_at ? fmtDate(g.expires_at) : "—"}<span className="sub">{STATE_RU[g.state]}</span></td>
+                <td data-sort={s.name} className="small">{s.name}{s.origin === "manual" && <span className="badge">вручную</span>}<span className="sub">{s.updated_at ? fmt(s.updated_at) : ""}</span></td>
                 <td className="small">{g.basis === "admin" ? g.pool : g.basis === "fp" ? "один ключ" : "—"}</td>
                 <td className="row-actions">
                   <button className="btn mini ghost" onClick={() => setPool({ source_id: s.id, lic_key: s.lic_key, name: g.product, value: g.basis === "admin" ? g.pool : "" })}>Пул</button>
                   {s.origin === "manual" && <button className="btn mini ghost danger" aria-label="Удалить запись" onClick={() => setDel({ source_id: s.id, lic_key: s.lic_key, product: g.product })}><Icon name="trash" size={15} /></button>}
-                </td></tr>)))}</tbody></table></div>)}
+                </td></tr>)))}</tbody></StaticTable></div>)}
         {data && <p className="ov-foot">Итого без двойного счёта: лимит {data.totals.limit === null ? "нет данных" : num(data.totals.limit)}, использовано {data.totals.used === null ? "нет данных" : num(data.totals.used)}{data.totals.complete ? "" : " (учтены только известные значения)"}.</p>}
       </div>
       <div className="card">

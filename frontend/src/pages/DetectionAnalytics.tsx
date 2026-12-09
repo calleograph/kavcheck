@@ -10,7 +10,8 @@ import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { ListFoot, useInfinite, useKept, usePanel, VirtualRows } from "../components/Infinite";
 import { buildQuickReport, downloadReport, QuickReportPanel } from "../components/QuickReport";
-import { Empty, SkelRows, ToTop } from "../components/ui";
+import { StaticTable } from "../components/TableSort";
+import { Empty, SkelRows, SortTh, ToTop } from "../components/ui";
 import { maskSecrets, num, plural } from "../util";
 
 const PERIODS = [
@@ -39,6 +40,9 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
   const scroll = useRef<HTMLDivElement>(null);
   const exp = useExpanded();
   const [report, setReport] = useState(false);
+  const [{ sort, desc }, setOrder] = useState({ sort: "at", desc: true });
+  const sortBy = (key: string) => setOrder({ sort: key, desc: key === sort ? !desc : key === "at" });
+  const order = { detection_sort: sort, detection_desc: desc };
   const [fields, setFields] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, string>>({});
   const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
@@ -50,8 +54,8 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
     id: key, label: `${label}: ${fields[key]}`, onRemove: () => setField(key, ""),
   }));
   const closeReport = useCallback(() => setReport(false), []);
-  const list = useInfinite<DetectionEvent & { id: string }>(listKey, [selection, applied], async (offset, limit) => {
-    const page = await api.events.detectionDetails({ ...ranking, ...applied, start, end, snapshot, group, category, ...target, offset, limit }, scope);
+  const list = useInfinite<DetectionEvent & { id: string }>(listKey, [selection, applied, sort, desc], async (offset, limit) => {
+    const page = await api.events.detectionDetails({ ...ranking, ...applied, ...order, start, end, snapshot, group, category, ...target, offset, limit }, scope);
     return { ...page, items: page.items.map((event) => ({ ...event, id: `${event.source_id}:${event.host_id}:${event.event_id}:${event.found_at}` })) };
   }, 50);
   return <>
@@ -65,7 +69,10 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
         count={{ n: list.initial ? (chips.length ? null : count) : list.total, noun: ["срабатывание", "срабатывания", "срабатываний"] }}
         report={canReport ? { onClick: () => setReport(true), disabled: list.initial || list.refreshing, title: "Сформировать отчёт по срабатываниям из этого списка" } : null} />
       {list.initial ? <SkelRows rows={6} cols={4} /> : list.items.length ? <div className="table-scroll"><table className="table compact virt detection-events">
-        <thead><tr><ExpandTh /><th scope="col" className="event-time">Время · МСК</th>{!host && <th scope="col" className="event-device">Устройство</th>}<th scope="col">Обнаружение</th><th scope="col" className="event-action">Действие</th></tr></thead>
+        <thead><tr><ExpandTh /><SortTh k="at" label="Время · МСК" className="event-time" sort={sort} desc={desc} onSort={sortBy} />
+          {!host && <SortTh k="device" label="Устройство" className="event-device" sort={sort} desc={desc} onSort={sortBy} />}
+          <SortTh k="threat" label="Обнаружение" sort={sort} desc={desc} onSort={sortBy} />
+          <SortTh k="action" label="Действие" className="event-action" sort={sort} desc={desc} onSort={sortBy} /></tr></thead>
         <VirtualRows group list={list} colSpan={host ? 4 : 5} estimate={56} scrollEl={scroll} row={(event) => <>
           <tr><ExpandCell id={event.id} open={exp.has(event.id)} onToggle={() => exp.toggle(event.id)} label={maskSecrets(event.threat) || stamp(event.found_at)} />
             <td className="small"><time dateTime={event.found_at}>{stamp(event.found_at)}</time></td>
@@ -92,7 +99,7 @@ function DetectionDetails({ selection, listKey, canReport, onClose }: { selectio
       {list.items.length > 0 && <ListFoot list={list} scrollEl={scroll} />}
       <ToTop target={scroll} after={700} />
     </Modal>
-    {report && <QuickReportPanel kind="quick_detections" title={title} lede={lede} params={{ ...ranking, ...applied, start, end, snapshot, category, ksc_group: group, ...target }}
+    {report && <QuickReportPanel kind="quick_detections" title={title} lede={lede} params={{ ...ranking, ...applied, ...order, start, end, snapshot, category, ksc_group: group, ...target }}
       sourceIds={sourceIds} activityDays={0} options={{ scope: false }} canReport={canReport} onClose={closeReport} />}
   </>;
 }
@@ -229,13 +236,13 @@ export function DetectionAnalytics({ ctx }: { ctx: Ctx }) {
         </div>
         <div className="card flush detection-top"><div className="card-head"><h2>Топ-10 ПК</h2>
           <span className="muted small"><CountButton n={totalTop} label="Открыть срабатывания всех ПК из топ-10" onClick={() => showDetails()} /> {plural(totalTop, "срабатывание", "срабатывания", "срабатываний")}</span></div>
-          {data.top.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th scope="col" className="num">Место</th><th scope="col">Устройство</th><th scope="col" className="num">Количество</th></tr></thead>
+          {data.top.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th scope="col" className="num">Место</th><th scope="col">Устройство</th><th scope="col" className="num">Количество</th></tr></thead>
             <tbody>{data.top.map((h, i) => <tr key={`${h.source_id}:${h.host_key ?? h.host_id}`}>
-              <td className="num muted">{i + 1}</td><td><DeviceLink sourceId={h.source_id} hostId={h.host_key ?? h.host_id} name={h.device || `ID ${h.host_key ?? h.host_id}`} />
-                <span className="sub">{h.source_name}</span></td><td className="num" title={`${pct.format(h.count / data.total)} срабатываний выборки`}>
+              <td className="num muted">{i + 1}</td><td data-sort={h.device || String(h.host_id)}><DeviceLink sourceId={h.source_id} hostId={h.host_key ?? h.host_id} name={h.device || `ID ${h.host_key ?? h.host_id}`} />
+                <span className="sub">{h.source_name}</span></td><td className="num" data-sort={h.count} title={`${pct.format(h.count / data.total)} срабатываний выборки`}>
                   <CountButton n={h.count} label={`Открыть срабатывания ${h.device || `ID ${h.host_key ?? h.host_id}`}`} onClick={() => showDetails(h)} />
                   <span className="hb-track" aria-hidden><i className="tone-protection" style={{ width: `${h.count / data.top[0].count * 100}%` }} /></span></td>
-            </tr>)}</tbody></table></div> :
+            </tr>)}</tbody></StaticTable></div> :
             <Empty icon={data.complete ? "checkCircle" : "clock"} title={data.complete ? "Срабатываний нет" : "Нет сохранённых обнаружений"}>
               {data.complete ? "За выбранный период и область ни одного обнаружения." : "Сбор не подтверждает отсутствие срабатываний."}</Empty>}
         </div>

@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { useEffect, useMemo, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useSearchParams } from "react-router-dom";
@@ -156,8 +157,8 @@ function SearchView({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={7} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(keys)} some={sel.someOf(keys)} onToggle={() => sel.toggleMany(keys)} /><ExpandTh /><SortTh k="key" label="Уязвимость" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="score" label="CVSS" sort={sort} desc={desc} onSort={onSort} /><SortTh k="priority" label="Критичность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th className="hide-sm hide-lg">Продукты</th><th className="hide-md">Источники</th>
-              <SortTh k="published" label="Опубликована" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><th className="hide-sm">Наша инфраструктура</th><th className="hide-sm"><span className="sr-only">Действия</span></th></tr></thead>
+              <SortTh k="score" label="CVSS" sort={sort} desc={desc} onSort={onSort} /><SortTh k="priority" label="Критичность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="products" label="Продукты" sort={sort} desc={desc} onSort={onSort} className="hide-sm hide-lg" /><SortTh k="sources" label="Источники" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
+              <SortTh k="published" label="Опубликована" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="finding" label="Наша инфраструктура" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th className="hide-sm"><span className="sr-only">Действия</span></th></tr></thead>
             <VirtualRows group list={list} colSpan={10} estimate={64} row={(v) => (
               <>
                 <tr className={`clickable ${sel.has(v.key) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button, a")) setSp((p) => { p.set("v", v.key); return p; }); }}>
@@ -203,10 +204,10 @@ function InfraTable({ ctx, infra }: { ctx: Ctx; infra: { catalog: boolean; match
   if (!infra.catalog) return <p className="muted small">Каталог программ «{ctx.current?.name}» ещё не построен: сопоставление невозможно.</p>;
   if (!m.length) return <p className="muted small">Совпадений с установленным ПО не найдено: продукты из описания не встречаются в каталоге «{ctx.current?.name}» или их версии вне затронутых.</p>;
   return (
-    <div className="table-scroll"><table className="table compact">
+    <div className="table-scroll"><StaticTable className="table compact">
       <thead><tr><th>Программа</th><th>Версия</th><th>Результат</th><th className="num">Компьютеров</th></tr></thead>
       <tbody>{m.map((x, i) => <tr key={i}><td><Link to={`/software/p/${encodeURIComponent(x.product_key)}`}>{x.product}</Link></td><td className="mono nowrap">{x.version || "—"}</td>
-        <td><StatusBadge s={x.status} label={x.status_ru} /><span className="sub small">{x.basis}</span></td><td className="num">{num(x.hosts)}</td></tr>)}</tbody></table></div>);
+        <td data-sort={x.status_ru}><StatusBadge s={x.status} label={x.status_ru} /><span className="sub small">{x.basis}</span></td><td className="num">{num(x.hosts)}</td></tr>)}</tbody></StaticTable></div>);
 }
 
 /** Одна уязвимость по идентификатору — везде сразу: локальная база, первоисточники (CVE.org, NVD, OSV) «здесь и сейчас» и применимость к нашему контуру.
@@ -244,9 +245,9 @@ function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen:
           <p className="muted small">{r.local ? "" : "Запись ещё не загружена в локальную базу (она обновляется по расписанию; NVD — за выбранное число лет). "}Сведения получены из первоисточников {fmt(lv.checked_at)}, в локальную базу не записываются.
             {lv.sources.some((s) => s.source === "nvd" && s.status && /received|awaiting|undergoing/i.test(s.status)) && " NVD ещё не проанализировал запись (нет CPE и своей оценки): продукты и версии взяты из записи поставщика в CVE.org."}</p>
           {aff && <details className="disclosure" open={!r.local}><summary>Затронутые продукты по данным {aff.title} ({aff.affected_total})</summary>
-            <div className="table-scroll"><table className="table compact"><thead><tr><th>Производитель и продукт</th><th>Версии</th></tr></thead>
+            <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Производитель и продукт</th><th>Версии</th></tr></thead>
               <tbody>{aff.affected.map((a, i) => <tr key={i}><td>{[a.vendor, a.product].filter(Boolean).join(" ")}{a.ecosystem && <span className="sub mono small">{a.ecosystem}</span>}</td>
-                <td className="mono small">{rangeText(a)}{a.fixed && <span className="sub">исправлено в {a.fixed}</span>}</td></tr>)}</tbody></table></div></details>}
+                <td className="mono small">{rangeText(a)}{a.fixed && <span className="sub">исправлено в {a.fixed}</span>}</td></tr>)}</tbody></StaticTable></div></details>}
         </>}
         {!lv && !r.local && <p className="muted small">Уязвимость не найдена ни в локальной базе, ни во внешних.</p>}
         <h3 className="vdb-h">Применимость к нашему контуру («{ctx.current?.name}»)</h3>
@@ -260,9 +261,11 @@ function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen:
 /** Уязвимости, которые обнаружил сам Kaspersky Security Center на компьютерах выбранного источника: совпадения по KLA, CVE и программе — те же данные, что в разделе «Уязвимости». */
 function KscHits({ q }: { q: string }) {
   const [r, setR] = useState<{ items: VulnDescr[]; total: number } | null>(null); const [err, setErr] = useState(false);
+  const [{ sort, desc }, setOrder] = useState({ sort: "risk", desc: true });
+  const sortBy = (key: string) => setOrder({ sort: key, desc: key === sort ? !desc : key === "hosts" });
   useEffect(() => { let alive = true; setR(null); setErr(false);
-    api.vulns.list({ q, limit: 5, sort: "risk" }).then((x) => { if (alive) setR(x.unsupported ? null : { items: x.items, total: x.total }); }).catch(() => { if (alive) setErr(true); });
-    return () => { alive = false; }; }, [q]);
+    api.vulns.list({ q, limit: 5, sort, desc }).then((x) => { if (alive) setR(x.unsupported ? null : { items: x.items, total: x.total }); }).catch(() => { if (alive) setErr(true); });
+    return () => { alive = false; }; }, [q, sort, desc]);
   const to = `/vulnerabilities?q=${encodeURIComponent(q)}`;
   if (err) return <p className="muted small ksc-hits-line">Kaspersky Security Center: уязвимости, обнаруженные на компьютерах, сейчас недоступны (источник KSC не ответил).</p>;
   if (!r) return null;
@@ -271,7 +274,8 @@ function KscHits({ q }: { q: string }) {
     <section className="card ksc-hits" aria-label="Обнаружено Kaspersky">
       <div className="lookup-head"><h2>Обнаружено Kaspersky на компьютерах</h2><span className="badge accent">{num(r.total)}</span><div className="spacer" /><Link className="btn mini" to={to}>Все в разделе «Уязвимости»</Link></div>
       <div className="table-scroll"><table className="table compact">
-        <thead><tr><th>Уязвимость (KSC)</th><th>CVE</th><th>Программы</th><th className="num">Компьютеров</th></tr></thead>
+        <thead><tr><SortTh k="name" label="Уязвимость (KSC)" sort={sort} desc={desc} onSort={sortBy} /><SortTh k="cve" label="CVE" sort={sort} desc={desc} onSort={sortBy} />
+          <SortTh k="products" label="Программы" sort={sort} desc={desc} onSort={sortBy} /><SortTh k="hosts" label="Компьютеров" className="num" sort={sort} desc={desc} onSort={sortBy} /></tr></thead>
         <tbody>{r.items.map((v) => <tr key={v.descr_id}>
           <td><Link className="mono" to={`/vulnerabilities?q=${encodeURIComponent(v.kla_id || (v.cve[0] ?? ""))}`}>{v.kla_id || "—"}</Link><span className="sub"><span className={`badge ${v.severity === "critical" ? "err" : v.severity === "high" ? "warn" : ""}`}>{v.severity_label || v.severity}</span></span></td>
           <td className="mono small"><CompactList items={v.cve} label="CVE" /></td><td className="small"><CompactList items={v.products} sep="; " label="программы" /></td><td className="num">{num(v.hosts)}</td></tr>)}</tbody></table></div>
@@ -299,10 +303,10 @@ function CvssBlock({ c }: { c: VdbCard }) {
       </dl>
       <p className="muted small">Основная оценка выбирается так: CVSS 3.x и 4.0 важнее 2.0; оценка аналитиков NVD или БДУ важнее оценки поставщика (CNA) и вычисленной по вектору; из равных — более новая методика, затем источник (NVD, БДУ, OSV).</p>
       {others.length > 0 && <details className="disclosure"><summary>Другие оценки ({others.length})</summary>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>CVSS</th><th>Балл</th><th>Уровень</th><th>Кто выставил</th><th>Обновлено</th></tr></thead>
-          <tbody>{others.map((s: VdbScore, i) => <tr key={i}><td className="mono">{s.version}</td><td className="mono"><b>{s.score.toFixed(1)}</b></td><td>{s.severity_ru}</td>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>CVSS</th><th>Балл</th><th>Уровень</th><th>Кто выставил</th><th>Обновлено</th></tr></thead>
+          <tbody>{others.map((s: VdbScore, i) => <tr key={i}><td className="mono">{s.version}</td><td className="mono" data-sort={s.score}><b>{s.score.toFixed(1)}</b></td><td data-sort={s.score}>{s.severity_ru}</td>
             <td className="small">{s.source_title} — {s.origin_label}{KIND_RU[s.kind] && s.source !== "osv" ? <span className="sub">{KIND_RU[s.kind]}</span> : null}{s.url && <a className="sub" href={s.url} target="_blank" rel="noopener noreferrer">первоисточник</a>}</td>
-            <td className="nowrap small">{fmtDate(s.updated)}</td></tr>)}</tbody></table></div></details>}
+            <td className="nowrap small" data-sort={s.updated}>{fmtDate(s.updated)}</td></tr>)}</tbody></StaticTable></div></details>}
     </div>
   );
 }
@@ -339,9 +343,9 @@ export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: str
               <p className="muted small">Опубликована {fmtDate(r.published)} · изменена {fmtDate(r.modified)}{r.status ? ` · статус: ${r.status}` : ""}{r.vector ? ` · ${r.vector}` : ""}</p>
               {r.description && <p>{r.description}</p>}
               {r.fix_text && <p><b>Устранение:</b> {r.fix_text}</p>}
-              {r.affected.length > 0 && <div className="table-scroll"><table className="table compact"><thead><tr><th>Производитель и продукт</th><th>Версии</th><th>Среда</th></tr></thead>
+              {r.affected.length > 0 && <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Производитель и продукт</th><th>Версии</th><th>Среда</th></tr></thead>
                 <tbody>{r.affected.map((a, i) => <tr key={i}><td>{[a.vendor, a.product].filter(Boolean).join(" ")}{a.ecosystem && <span className="sub mono small">{a.ecosystem}</span>}</td><td className="mono small">{rangeText(a)}{a.fixed && <span className="sub">исправлено в {a.fixed}</span>}</td>
-                  <td className="small">{a.conditional ? "зависит от среды" : a.platform || "—"}</td></tr>)}</tbody></table></div>}
+                  <td className="small">{a.conditional ? "зависит от среды" : a.platform || "—"}</td></tr>)}</tbody></StaticTable></div>}
               {r.affected_total > r.affected.length && <p className="muted small">Показано {r.affected.length} из {r.affected_total} записей.</p>}
               {r.refs.length > 0 && <p className="small vdb-refs">{r.refs.slice(0, 8).map((x) => <a key={x.url} href={x.url} target="_blank" rel="noopener noreferrer">{x.url.replace(/^https?:\/\//, "").slice(0, 60)}<Icon name="external" size={12} className="ext" /></a>)}</p>}
             </div>
@@ -439,7 +443,7 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
-            <thead><tr><CheckAll all={sel.allOf(keys)} some={sel.someOf(keys)} onToggle={() => sel.toggleMany(keys)} /><th>Уязвимость</th><SortTh k="score" label="CVSS" sort={sort} desc={desc} onSort={onSort} /><SortTh k="priority" label="Критичность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th className="hide-sm">Результат</th><th className="hide-sm hide-lg">Затронутое ПО</th><th className="hide-sm"><span className="sr-only">Действия</span></th></tr></thead>
+            <thead><tr><CheckAll all={sel.allOf(keys)} some={sel.someOf(keys)} onToggle={() => sel.toggleMany(keys)} /><SortTh k="key" label="Уязвимость" sort={sort} desc={desc} onSort={onSort} /><SortTh k="score" label="CVSS" sort={sort} desc={desc} onSort={onSort} /><SortTh k="priority" label="Критичность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="finding" label="Результат" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="affected" label="Затронутое ПО" sort={sort} desc={desc} onSort={onSort} className="hide-sm hide-lg" /><th className="hide-sm"><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={7} estimate={64} row={(v) => (
                 <tr className={`clickable ${sel.has(v.key) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button, a")) setSp((p) => { p.set("v", v.key); return p; }); }}>
@@ -498,8 +502,8 @@ function PlanView({ ctx, filters, canEdit, onOpen, onReport }: { ctx: Ctx; filte
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt vdb-plan">
-            <thead><tr><SortTh k="name" label="Продукт" sort={sort} desc={desc} onSort={onSort} /><th>Категория</th><SortTh k="risk" label="Критичность" sort={sort} desc={desc} onSort={onSort} /><SortTh k="vulns" label="Уязвимостей" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="kev" label="KEV" sort={sort} desc={desc} onSort={onSort} className="num" />
-              <th>Затронутые версии</th><th className="num" title="По каталогу, до проверки">Компьютеров</th><th>EOL</th></tr></thead>
+            <thead><tr><SortTh k="name" label="Продукт" sort={sort} desc={desc} onSort={onSort} /><SortTh k="category" label="Категория" sort={sort} desc={desc} onSort={onSort} /><SortTh k="risk" label="Критичность" sort={sort} desc={desc} onSort={onSort} /><SortTh k="vulns" label="Уязвимостей" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="kev" label="KEV" sort={sort} desc={desc} onSort={onSort} className="num" />
+              <SortTh k="versions" label="Затронутые версии" sort={sort} desc={desc} onSort={onSort} /><SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="eol" label="EOL" sort={sort} desc={desc} onSort={onSort} /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={64} row={(r) => (
                 <tr>
@@ -534,14 +538,14 @@ function SourcesView({ ctx }: { ctx: Ctx }) {
       {stale.length > 0 && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Данные давно не обновлялись: {stale.map((s) => s.title).join(", ")}.</div></div>}
       <div className="table-scroll">
         {!d ? <SkelRows rows={4} cols={5} /> : (
-          <table className="table"><thead><tr><th>Источник</th><th>Состояние</th><th>Последняя загрузка</th><th className="num">Записей</th><th className="hide-sm">Длительность</th></tr></thead>
+          <StaticTable className="table"><thead><tr><th>Источник</th><th>Состояние</th><th>Последняя загрузка</th><th className="num">Записей</th><th className="hide-sm">Длительность</th></tr></thead>
             <tbody>{d.items.map((s) => (
               <tr key={s.key}><td><b>{s.title}</b><span className="sub small"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.url.replace("https://", "")}</a></span></td>
                 <td>{!s.enabled ? <span className="badge">выключен</span> : s.status === "ok" ? <span className="badge ok">загружен</span> : s.status === "running" ? <span className="badge accent">{s.progress ?? "идёт загрузка"}</span> : s.status === "error" ? <span className="badge err" title={s.last_error ?? ""}>ошибка</span> : <span className="badge warn">не загружался</span>}
                   {s.last_error && s.enabled && <span className="sub small err-text">{s.last_error.slice(0, 140)}</span>}</td>
-                <td className="small nowrap">{s.last_ok_at ? <Fetched at={s.last_ok_at} prefix="" /> : "—"}</td><td className="num">{num(s.records)}</td>
-                <td className="small hide-sm">{s.last_duration_ms != null ? `${(s.last_duration_ms / 1000).toFixed(1)} с` : "—"}</td></tr>))}
-              {!d.items.length && <tr><td colSpan={5}><Empty icon="database" title="Источники не найдены">Миграции базы не применены?</Empty></td></tr>}</tbody></table>)}
+                <td className="small nowrap" data-sort={s.last_ok_at}>{s.last_ok_at ? <Fetched at={s.last_ok_at} prefix="" /> : "—"}</td><td className="num">{num(s.records)}</td>
+                <td className="small hide-sm" data-sort={s.last_duration_ms}>{s.last_duration_ms != null ? `${(s.last_duration_ms / 1000).toFixed(1)} с` : "—"}</td></tr>))}
+              {!d.items.length && <tr><td colSpan={5}><Empty icon="database" title="Источники не найдены">Миграции базы не применены?</Empty></td></tr>}</tbody></StaticTable>)}
       </div>
       {d && <p className="muted small mt-sm">Уязвимостей в локальной базе: <b>{num(d.vulns)}</b>. Время — {fmt(new Date().toISOString())}.</p>}
     </>

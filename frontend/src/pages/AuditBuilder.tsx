@@ -1,3 +1,4 @@
+import { StaticTable, sortLocalRows, useTableOrder } from "../components/TableSort";
 import { ZoneField } from "../components/ZoneBits";
 import { FormEvent, Fragment, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -8,7 +9,7 @@ import { Icon } from "../components/Icons";
 import { QuickReportPanel } from "../components/QuickReport";
 import { ProductPicker, type PickedProduct } from "../components/ProductPicker";
 import { useToast } from "../components/Toast";
-import { Empty, TagInput } from "../components/ui";
+import { Empty, SortTh, TagInput } from "../components/ui";
 import { VirtualRows, useStaticList } from "../components/Infinite";
 import { fmt, num } from "../util";
 
@@ -212,9 +213,16 @@ export function AuditResult({ id, result, multi, onXlsx }: { id?: string; result
   const s = result.summary;
   const [program, setProgram] = useState<string | null>(null);
   const [found, setFound] = useState<string | null>(null);
-  const rows = useMemo(() => (program ? result.items.filter((r) => r.program === program) : result.items), [program, result.items]);
-  const list = useStaticList(`audit:${program ?? ""}:${result.total}:${s.fetched_at}`, rows);
+  const { sort, desc, onSort } = useTableOrder("");
+  const complete = result.total <= result.items.length;
+  const rows = useMemo(() => {
+    const selected = program ? result.items.filter((r) => r.program === program) : result.items;
+    return complete && sort ? sortLocalRows(selected, (row) => row[sort as keyof AuditResultRow], desc) : selected;
+  }, [complete, sort, desc, program, result.items]);
+  const list = useStaticList(`audit:${program ?? ""}:${result.total}:${s.fetched_at}:${sort}:${desc}`, rows);
   const byProduct = result.items.some((r) => r.product && r.product !== r.program);
+  const headers = [...(multi ? [["source", "Источник"]] : []), ["program", "Программа"], ...(byProduct ? [["product", "Продукт"]] : []),
+    ["app_version", "Установлена"], ["target_version", "Целевая версия"], ["name", "Компьютер"], ["ip", "IP-адрес"], ["os", "ОС", "hide-sm"], ["last_connected", "Подключение к KSC"]];
   const pick = (p: string) => { setProgram(program === p ? null : p); window.requestAnimationFrame(() => document.getElementById("audit-rows")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
   return (
     <div className="audit-result" id={id} aria-live="polite">
@@ -229,14 +237,14 @@ export function AuditResult({ id, result, multi, onXlsx }: { id?: string; result
       {s.notes?.map((n) => <div key={n} className="alert warn"><Icon name="info" /><div className="alert-body">{n}</div></div>)}
       {s.programs.filter((p) => p.explain).map((p) => <div key={p.program} className="alert info"><Icon name="info" /><div className="alert-body"><b>{p.program}:</b> {p.explain}</div></div>)}
       <div className="table-scroll">
-        <table className="table">
+        <StaticTable className="table">
           <thead><tr><th>Программа</th><th>Условие проверки</th><th>Целевая версия</th><th>Найдено записей реестра</th>{multi && s.sources.map((x) => <th key={x.source} className="num">{x.source}</th>)}<th className="num">Компьютеров</th></tr></thead>
           <tbody>{s.programs.map((p) => {
             const f = p.found ?? []; const ok = f.filter((x) => x.matched).length;
             return (<Fragment key={p.program}>
               <tr className={`clickable ${program === p.program ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("button")) pick(p.program); }}>
                 <td><b>{p.program}</b></td><td className="small">{p.condition}</td><td className="mono small">{p.target_version || "—"}</td>
-                <td className="small">{f.length ? <button type="button" className="link-btn" aria-expanded={found === p.program} onClick={() => setFound(found === p.program ? null : p.program)}>
+                <td className="small" data-sort={f.length}>{f.length ? <button type="button" className="link-btn" aria-expanded={found === p.program} onClick={() => setFound(found === p.program ? null : p.program)}>
                   {num(f.length)}, подходят {num(ok)}</button> : <span className="muted">—</span>}</td>
                 {multi && p.by_source.map((b) => <td key={b.source} className="num">{num(b.hosts)}</td>)}
                 <td className="num"><b className={p.hosts ? "bad-text" : "ok-text"}>{num(p.hosts)}</b></td></tr>
@@ -246,7 +254,7 @@ export function AuditResult({ id, result, multi, onXlsx }: { id?: string; result
               </td></tr>}
             </Fragment>);
           })}</tbody>
-        </table>
+        </StaticTable>
       </div>
       <div className="section-head" id="audit-rows"><h2>{program ? `Компьютеры: ${program}` : "Компьютеры, где нужно обновление"}</h2><span className="count">{num(program ? rows.length : result.total)}</span>
         {program && <button type="button" className="link-btn" onClick={() => setProgram(null)}>все программы</button>}<div className="spacer" />
@@ -255,7 +263,9 @@ export function AuditResult({ id, result, multi, onXlsx }: { id?: string; result
       <p className="muted small">Компьютеры, где версия соответствует условию проверки, — это не подтверждённые уязвимости; уязвимости, найденные KSC, — в разделе «Уязвимости».</p>
       <div className="table-scroll">
         <table className="table compact virt">
-          <thead><tr>{multi && <th>Источник</th>}<th>Программа</th>{byProduct && <th>Продукт</th>}<th>Установлена</th><th>Целевая версия</th><th>Компьютер</th><th>IP-адрес</th><th className="hide-sm">ОС</th><th>Подключение к KSC</th></tr></thead>
+          <thead><tr>{headers.map(([key, label, cls]) => complete
+            ? <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} />
+            : <th key={key} className={cls}>{label}</th>)}</tr></thead>
           <tbody>
             <VirtualRows list={list} colSpan={8 + (multi ? 1 : 0) + (byProduct ? 1 : 0)} estimate={40} row={(r) => (
               <tr>{multi && <td className="small">{r.source}</td>}<td>{r.program}{r.app_name !== r.program && <span className="sub">{r.app_name}</span>}</td>

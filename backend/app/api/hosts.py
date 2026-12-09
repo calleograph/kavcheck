@@ -187,6 +187,8 @@ async def _host_vuln_rows(request: Request, db: AsyncSession, src: KscSource, ho
 
 @router.get("/{host_id}/vulnerabilities")
 async def host_vulnerabilities(host_id: int, request: Request, external: bool = True, group: str = Query("", pattern="^(|product)$"), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                               q: str = Query("", max_length=200), verdict: str = Query("", pattern="^(|confirmed_ksc|external_only)$"),
+                               sort: str = Query("", pattern="^(|product|severity|cves|kev|eol|sample|sources)$"), desc: bool = False,
                                su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
     """Уязвимости компьютера: подтверждённые KSC и найденные по внешним базам (NVD, CISA KEV, OSV, БДУ), без дублей; у каждой строки — источники обнаружения и достоверность.
     `group=product` — компактно: одна строка на установленный продукт и версию (критичность, число уникальных CVE, KEV, EOL, первые три идентификатора), страницами; полный список группы — `/vulnerabilities/items`.
@@ -204,20 +206,21 @@ async def host_vulnerabilities(host_id: int, request: Request, external: bool = 
             eol = await EOLR.host_items(db, src.id, host_id)
         except Exception:  # noqa: BLE001 — EOL ещё не рассчитан: колонка остаётся пустой
             eol = []
-        gs = HV.groups(rows, eol)
+        gs = HV.select_groups(HV.groups(rows, eol), q, verdict, sort, desc)
         return {**base, "groups": gs[offset:offset + limit], "groups_total": len(gs)}
     return {**base, "items": rows[:1000]}
 
 
 @router.get("/{host_id}/vulnerabilities/items")
 async def host_vulnerability_items(host_id: int, request: Request, product: str = Query("", max_length=300), version: str = Query("", max_length=200), external: bool = True,
+                                   sort: str = Query("", pattern="^(|severity|key|sources|verdict)$"), desc: bool = False,
                                    offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=200), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
                                    db: AsyncSession = Depends(get_db)):
     """Полный список уязвимостей одного продукта и версии на компьютере (по раскрытию строки), серверная пагинация."""
     from ..services import hostvulns as HV  # noqa: PLC0415
 
     rows, _notes, _info = await _host_vuln_rows(request, db, src, host_id, external)
-    sel = HV.group_rows(rows, "" if product == "—" else product, version)
+    sel = HV.order_items(HV.group_rows(rows, "" if product == "—" else product, version), sort, desc)
     return {"items": sel[offset:offset + limit], "total": len(sel), "offset": offset}
 
 

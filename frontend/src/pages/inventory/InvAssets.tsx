@@ -126,7 +126,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const ids = whole ? [] : [...marks];
   const hasSelection = whole || ids.length > 0;
   const bulkFilters = filtersForBulk(params);
-  const reportParams = { ...bulkFilters, ...(ids.length ? { ids } : whole ? { exclude_ids: [...marks] } : {}) };
+  const reportParams = { ...bulkFilters, asset_sort: sort, asset_desc: desc, ...(ids.length ? { ids } : whole ? { exclude_ids: [...marks] } : {}) };
   const ownerBulk = (mode: BulkMode, all = false) => setBulk({ mode, count: all ? list.total : count,
     selection: { filters: { ...bulkFilters, ...(!all && !whole ? { ids } : {}) }, exclude_ids: !all && whole ? [...marks] : [] } });
   const ownerRow = (id: number) => setBulk({ mode: "owner_from_user", count: 1, selection: { filters: { ...bulkFilters, ids: [id] }, exclude_ids: [] } });
@@ -203,9 +203,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <table className="table virt inv-table">
             <thead><tr><CheckAll all={pageIds.length > 0 && pageIds.every(isSelected)} some={pageIds.some(isSelected)} onToggle={() => toggle(pageIds)} label="Отметить текущую страницу" disabled={!selectable || !pageIds.length} />
               <SortTh k="inv_no" label="Инв. номер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="name" label="Наименование" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Местоположение</th><th>Ответственный</th><th className="hide-sm">Пользователь</th>
+              <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="location" label="Местоположение" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
+              <SortTh k="resp" label="Ответственный" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="user" label="Пользователь" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="serial" label="Серийный номер" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="warranty" label="Гарантия" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
-              {listProps.map((p) => <th key={p.code} className="hide-md">{p.name}</th>)}
+              {listProps.map((p) => <SortTh key={p.code} k={`p.${p.code}`} label={p.name} sort={sort} desc={desc} onSort={onSort} className="hide-md" />)}
               {ownerQueue && can("people") && <th>Назначение владельца</th>}</tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={9 + listProps.length + Number(ownerQueue && can("people"))} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
@@ -271,12 +274,14 @@ function KscImport({ ctx, onClose, onDone }: { ctx: Ctx; onClose: () => void; on
   const key = (h: { source_id: string; host_id: number }) => `${h.source_id}:${h.host_id}`;
   const [pick, setPick] = useState<string[]>([]); const [loc, setLoc] = useState<number | null>(null); const [st, setSt] = useState<number | null>(null);
   const [busy, setBusy] = useState(""); const [err, setErr] = useState(""); const [note, setNote] = useState("");
+  const [order, setOrder] = useState({ sort: "name", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
   const params = (limit: number) => ({ source: srcs.join(","), q, days: days || undefined, limit });
   const load = () => {
     if (!srcs.length) { setItems([]); setTotal(0); setHidden(null); return; }
-    inv.kscHosts(params(500)).then((r) => { setItems(r.items); setTotal(r.total); setHidden(r.hidden_old ?? null); setNote(r.note ?? ""); setErr(""); }).catch((e) => setErr((e as ApiError).message));
+    inv.kscHosts({ ...params(500), ...order }).then((r) => { setItems(r.items); setTotal(r.total); setHidden(r.hidden_old ?? null); setNote(r.note ?? ""); setErr(""); }).catch((e) => setErr((e as ApiError).message));
   };
-  useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [srcs, q, days]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = window.setTimeout(load, 250); return () => window.clearTimeout(t); }, [srcs, q, days, order]); // eslint-disable-line react-hooks/exhaustive-deps
   const toggleSrc = (id: string) => { setSrcs(srcs.includes(id) ? srcs.filter((x) => x !== id) : [...srcs, id]); setPick([]); };
   const run = async (all: boolean) => {
     setErr(""); let created = 0;
@@ -318,7 +323,10 @@ function KscImport({ ctx, onClose, onDone }: { ctx: Ctx; onClose: () => void; on
           <button className="btn primary" disabled={!!busy || !total || !srcs.length} onClick={() => (total > 200 ? setAsk(true) : void run(true))}>Создать для всех ({num(total)})</button></div>
         {busy && <p className="muted small"><span className="spin sm" /> {busy}</p>}
         {err && <p className="field-err">{err}</p>}
-        <div className="table-scroll inv-ksc-list"><table className="table compact"><thead><tr><th className="check"><input type="checkbox" aria-label="Выбрать все" checked={items.length > 0 && items.every((h) => pick.includes(key(h)))} onChange={(e) => setPick(e.target.checked ? items.map(key) : [])} /></th><th>Компьютер</th>{many && <th className="hide-sm">Источник</th>}<th className="hide-sm">ОС</th><th className="hide-sm">Группа KSC</th></tr></thead>
+        <div className="table-scroll inv-ksc-list"><table className="table compact"><thead><tr><th className="check"><input type="checkbox" aria-label="Выбрать все" checked={items.length > 0 && items.every((h) => pick.includes(key(h)))} onChange={(e) => setPick(e.target.checked ? items.map(key) : [])} /></th><SortTh k="name" label="Компьютер" {...order} onSort={onSort} />
+          {many && <SortTh k="source" label="Источник" {...order} onSort={onSort} className="hide-sm" />}
+          <SortTh k="os" label="ОС" {...order} onSort={onSort} className="hide-sm" />
+          <SortTh k="group" label="Группа KSC" {...order} onSort={onSort} className="hide-sm" /></tr></thead>
           <tbody>{items.map((h) => <tr key={key(h)}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={pick.includes(key(h))} onChange={() => setPick(pick.includes(key(h)) ? pick.filter((x) => x !== key(h)) : [...pick, key(h)])} /></td>
             <td>{h.name}<span className="sub mono">{h.ip}</span>{!h.active && <span className="badge">давно без связи</span>}</td>{many && <td className="hide-sm small">{h.source}</td>}<td className="hide-sm small">{h.os}</td><td className="hide-sm small">{h.group}</td></tr>)}
             {!items.length && <tr><td colSpan={many ? 5 : 4}>{srcs.length ? <Empty icon="check" title="Компьютеров без карточки нет">{hidden ? "С учётом фильтра «Были на связи». " : ""}Карточки без пары можно связать вручную в карточке оборудования.</Empty> : <Empty icon="info" title="Выберите хотя бы один источник" />}</td></tr>}</tbody></table></div>

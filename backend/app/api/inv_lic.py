@@ -15,7 +15,7 @@ from ..auth.deps import get_db
 from ..inventory import core as C
 from ..inventory import model as M
 from ..inventory import service as S
-from ..inventory.query import LicenseColumns, license_assignments, license_state, license_where
+from ..inventory.query import LicenseColumns, RegistryOrder, license_assignments, license_order, license_state, license_where
 from ..models import InvAsset, InvFile, InvLicAssign, InvLicense, InvPerson, InvRef, KscSource
 from ..search import mssql_like
 from .inv import Ix, audit, inv_ctx
@@ -39,7 +39,7 @@ async def _ctx(db: AsyncSession, lics: list[InvLicense]) -> tuple[dict, dict, di
     return refs, people, assigned
 
 
-class LicensePage(LicenseColumns):
+class LicensePage(LicenseColumns, RegistryOrder):
     q: str = Field(default="", max_length=200)
     state: Literal["", "soon", "expired", "issues", "inactive"] = ""
     offset: int = Field(default=0, ge=0)
@@ -48,9 +48,11 @@ class LicensePage(LicenseColumns):
 
 @router.get("/licenses")
 async def licenses(request: Request, filters: Annotated[LicensePage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    w = license_where(filters.q, filters.state, date.today(), ix.cfg.license_days, filters)
+    today = date.today()
+    w = license_where(filters.q, filters.state, today, ix.cfg.license_days, filters)
     total = await db.scalar(select(func.count()).select_from(InvLicense).where(*w))
-    rows = (await db.execute(select(InvLicense).where(*w).order_by(InvLicense.name, InvLicense.id).offset(filters.offset).limit(filters.limit))).scalars().all()
+    rows = (await db.execute(select(InvLicense).where(*w).order_by(*license_order(filters.sort, filters.desc, today, ix.cfg.license_days))
+                             .offset(filters.offset).limit(filters.limit))).scalars().all()
     refs, people, assigned = await _ctx(db, list(rows))
     items = [lic_out(lc, refs, people, assigned.get(lc.id, 0), ix.cfg) for lc in rows]
     st = await S.get_state(request.app.state.session_maker)

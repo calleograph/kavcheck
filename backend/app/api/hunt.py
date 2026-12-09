@@ -18,6 +18,7 @@ from ..hunt import service as HS
 from ..models import CatalogProduct, HuntHit, KscSource, PtHost, PtJob, VdbVuln, utcnow
 from ..pentest import read as R
 from ..pentest import service as S
+from ..pentest.columns import JobColumns
 from ..search import any_of, column_like
 from ..services.audit import write_audit
 
@@ -158,14 +159,16 @@ async def create(body: HuntIn, request: Request, su: SessionUser = Depends(requi
 
 
 @router.get("/jobs")
-async def jobs(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), q: str = Query("", max_length=200), su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
+async def jobs(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), q: str = Query("", max_length=200), su: SessionUser = Depends(require_analyst),
+               db: AsyncSession = Depends(get_db), columns: JobColumns = Depends()):
     w = [PtJob.profile == "hunt"]
     if q:
         cond = any_of(q, PtJob.title, PtJob.created_by)
         if cond is not None:
             w.append(cond)
     total = int((await db.execute(select(func.count()).select_from(PtJob).where(*w))).scalar_one())
-    rows = (await db.execute(select(PtJob).where(*w).order_by(PtJob.created_at.desc(), PtJob.id.desc()).offset(offset).limit(limit))).scalars().all()
+    rows = (await db.execute(select(PtJob).where(*w).order_by(*R.job_order(columns, sqlite=db.get_bind().dialect.name == "sqlite"))
+                             .offset(offset).limit(limit))).scalars().all()
     counts: dict = {}
     if rows:
         for jid, st, n in (await db.execute(select(HuntHit.job_id, HuntHit.status, func.count()).where(HuntHit.job_id.in_([r.id for r in rows])).group_by(HuntHit.job_id, HuntHit.status))).all():
@@ -191,7 +194,7 @@ async def get_job(job_id: uuid.UUID, su: SessionUser = Depends(require_analyst),
 
 @router.get("/jobs/{job_id}/results")
 async def results(job_id: uuid.UUID, status: str = Query("confirmed,probable,needs_check", max_length=80), q: str = Query("", max_length=200), basis: str = Query("", max_length=40), crit: str = Query("", max_length=80),
-                  zone: str = Query("", max_length=120), sort: str = Query("status", pattern="^(status|host|ip|user|zone|product|version)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                  zone: str = Query("", max_length=120), sort: str = Query("status", pattern="^(status|host|ip|user|zone|product|version|basis)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
                   su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
     await _job(db, job_id)
     r = await RS.page(db, job_id, status=status, q=q, basis=basis, crit=crit, zone=zone, sort=sort, desc=desc, offset=offset, limit=limit)

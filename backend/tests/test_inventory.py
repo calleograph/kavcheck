@@ -809,6 +809,11 @@ async def test_column_filters_count_before_paging_and_match_inventory_reports(cl
         "warranty_until": sample_day, "location_id": s["room"]["id"], "user_id": s["p1"]["id"], "props": {prop_number: 1.5, prop_options: ["A1"]},
     }})).json()
     props_url = {f"p.{prop_number}": "1.5", f"p.{prop_options}": "A1"}
+    for sort in (f"p.{prop_number}", "location", "user"):
+        page = await client.get(f"{API}/assets", params={"sort": sort, "limit": 1})
+        assert page.status_code == 200 and page.json()["items"][0]["id"] == asset["id"], page.text
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "registry", "asset_sort": sort}})
+        assert report.status_code == 200 and report.json()["items"][0]["inv_no"] == asset["inv_no"], report.text
     assert (await client.get(f"{API}/assets", params=props_url)).json()["total"] == 1
     assert (await client.get(f"{API}/assets", params={f"p.{prop_options}": "A"})).json()["total"] == 0
     doc = (await client.post(f"{API}/docs", json={"kind": "work", "date": sample_day, "resp_id": s["p1"]["id"],
@@ -824,14 +829,15 @@ async def test_column_filters_count_before_paging_and_match_inventory_reports(cl
         ("people", "people", "name", s["p1"]["name"], {"dept": "учёта", "linked_role": "user", "linked_min": 1}, "people_columns"),
         ("licenses", "license_usage", "name", "Пример лицензии", {"qty_min": 2, "qty_max": 2, "assigned_min": 1, "valid_from": sample_day}, "license_columns"),
     ):
-        page = await client.get(f"{API}/{path}", params={**filters, "limit": 1})
+        sort = {"assets": "location", "docs": "party", "counts": "location", "people": "linked", "licenses": "issues"}[path]
+        page = await client.get(f"{API}/{path}", params={**filters, "limit": 1, "sort": sort})
         assert page.status_code == 200, page.text
         assert page.json()["total"] == 1
         assert [row[field] for row in page.json()["items"]] == [expected]
         beyond = await client.get(f"{API}/{path}", params={**filters, "limit": 1, "offset": 1})
         assert (beyond.json()["total"], beyond.json()["items"]) == (1, [])
         params = {report_filters: filters} if report_filters else filters
-        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": view, **params}})
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": view, "registry_sort": sort, **params}})
         assert report.status_code == 200, report.text
         assert [row[field] for row in report.json()["items"]] == [expected]
 

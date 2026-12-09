@@ -17,7 +17,8 @@ async def build_hosts_all(p: dict, ctx: Ctx) -> dict:
     names = {}
     params = {"days": p.get("active_days") or ctx.activity_days, "activity": "all" if p.get("include_inactive") else "inactive" if p.get("inactive_only") else "active",
               "q": p.get("q") or "", "group": p.get("group_contains") or "", "os": p.get("os_contains") or "", "zone": p.get("zone") or "", "host_refs": p.get("host_refs") or [],
-              "ip": p.get("ip") or "", "connected_from": p.get("connected_from"), "connected_to": p.get("connected_to"), "online_state": p.get("online_state") or ""}
+              "ip": p.get("ip") or "", "connected_from": p.get("connected_from"), "connected_to": p.get("connected_to"), "online_state": p.get("online_state") or "",
+              "sort": p.get("host_sort") or "name", "desc": p.get("host_desc", False)}
     async with ctx.sm() as db:
         names = {sid: name for sid, name in (await db.execute(select(KscSource.id, KscSource.name).where(KscSource.id.in_(ctx.source_ids or [])))).all()}
         out = await page(db, names, **params, now=ctx.now, limit=50 if ctx.light else 500)

@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type BiDeviceCard, type BiHostBlock, type BiOwnerBrief, type BiOwnerRow } from "../api";
@@ -74,13 +75,13 @@ export function BiDeviceView({ d, canPeople, showKsc = true }: { d: BiDeviceCard
       </div>
       {d.versions.length > 0 && <details className="disclosure">
         <summary>Сведения выгрузок ({d.versions.length})</summary>
-        <div className="table-scroll"><table className="table compact">
+        <div className="table-scroll"><StaticTable className="table compact">
           <thead><tr><th>Период в выгрузках</th><th>Выгрузка-основание</th><th>Сведения</th></tr></thead>
           <tbody>{d.versions.map((v, i) => <tr key={i}><td className="nowrap small">{fmtDate(v.first_seen_at)} — {fmtDate(v.last_seen_at)}</td>
             <td className="small">{v.first_import ? `${v.first_import.file}, строка ${v.row}` : "—"}</td>
             <td className="small">{Object.entries(v.attrs).filter(([k]) => k !== "extra").map(([k, val]) => <span key={k} className="block"><span className="muted">{ATTR_RU[k] ?? k}: </span>{fmtVal(val)}{v.flags.includes(`future:${k}`) && <span className="badge warn">дата из будущего</span>}</span>)}
               {v.attrs.extra && typeof v.attrs.extra === "object" ? Object.entries(v.attrs.extra as Record<string, string>).map(([k, val]) => <span key={k} className="block"><span className="muted">{k}: </span>{val}</span>) : null}</td></tr>)}</tbody>
-        </table></div>
+        </StaticTable></div>
       </details>}
     </div>
   );

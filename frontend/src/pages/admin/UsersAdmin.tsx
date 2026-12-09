@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { AdminReportButton } from "../../components/QuickReport";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -35,10 +36,10 @@ function RolesAndPolicy() {
     <div className="split even section-gap">
       <div className="card flush">
         <div className="card-head"><h2>Права ролей</h2></div>
-        <div className="table-scroll flat"><table className="table compact rights">
+        <div className="table-scroll flat"><StaticTable className="table compact rights">
           <thead><tr><th>Что доступно</th><th className="ta-c">Просмотр</th><th className="ta-c">Аналитик</th><th className="ta-c">Администратор</th></tr></thead>
-          <tbody>{RIGHTS.map(([t, v, a, ad]) => <tr key={t}><td>{t}</td>{[v, a, ad].map((x, i) => <td key={i} className="ta-c">{x ? <Icon name="check" size={16} className="ok-text" /> : <span className="faint">—</span>}</td>)}</tr>)}</tbody>
-        </table></div>
+          <tbody>{RIGHTS.map(([t, v, a, ad]) => <tr key={t}><td>{t}</td>{[v, a, ad].map((x, i) => <td key={i} className="ta-c" data-sort={x}>{x ? <Icon name="check" size={16} className="ok-text" /> : <span className="faint">—</span>}</td>)}</tr>)}</tbody>
+        </StaticTable></div>
         <p className="muted small pad">Для доменных учётных записей роль и доступ к KSC назначаются по правилам каталога при входе.</p>
       </div>
       <div className="card">
@@ -196,7 +197,7 @@ function UserAccounts({ ctx, administrators = false }: { ctx: Ctx; administrator
       {err && !edit && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="table-scroll">
         {!rows ? <SkelRows cols={6} /> : (
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Пользователь</th><th className="hide-sm">Вход</th><th>Роль</th><th className="hide-sm">Источники</th><th className="hide-sm">2FA</th><th className="hide-sm">Последний вход</th><th className="hide-sm">Статус</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{rows.map((u) => { const [rl, rc] = ROLE[u.role]; return (
               <tr key={u.id}><td><b>{u.display_name}</b><span className="sub mono">{u.username}{u.email ? `, ${u.email}` : ""}</span>{!u.is_active && <span className="badge warn only-sm">отключён</span>}</td><td className="hide-sm">{u.auth_source === "local" ? "Локальный" : "Домен (LDAPS)"}</td><td><span className={`badge ${rc}`}>{rl}</span></td>
@@ -207,7 +208,7 @@ function UserAccounts({ ctx, administrators = false }: { ctx: Ctx; administrator
                   <button className="btn mini ghost icon" aria-label={`Изменить ${u.username}`} onClick={() => { setErr(""); setEdit({ ...u }); }}><Icon name="edit" size={15} /></button>{u.id !== ctx.me.user.id && <button className="btn mini ghost danger icon" aria-label={`Удалить ${u.username}`} onClick={() => setDel(u)}><Icon name="trash" size={15} /></button>}</td></tr>); })}
               {!rows.length && <tr><td colSpan={8}><Empty icon="users" title={administrators ? "Администраторы не найдены" : "Никого не найдено"}>{q && "Измените поиск."}</Empty></td></tr>}
             </tbody>
-          </table>)}
+          </StaticTable>)}
       </div>
       {edit && (
         <Modal title={edit.isNew ? (administrators ? "Новый локальный администратор" : "Новый локальный пользователь") : edit.display_name || edit.username || "Пользователь"} onClose={() => setEdit(null)}

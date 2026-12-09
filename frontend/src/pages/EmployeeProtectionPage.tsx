@@ -7,7 +7,7 @@ import { CountButton, FilterBar, FilterRange, ReportButton } from "../components
 import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
 import { ListFoot, VirtualRows, useInfinite, useKept, usePanel, type Chunk } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
-import { BackLink, Empty, PageHead, SkelRows, Spectrum, Tabs } from "../components/ui";
+import { BackLink, Empty, PageHead, SkelRows, SortTh, Spectrum, Tabs } from "../components/ui";
 import { ASSIGNMENT_BASIS, WorkplaceReview } from "../components/WorkplaceReview";
 import { workplaceDeviceHref, workplaceHref } from "../components/WorkplaceLink";
 import { fmt, fmtDate, localDateBound, num } from "../util";
@@ -33,6 +33,7 @@ for (const [key, name] of Object.entries(DATE_COLUMNS)) {
   COLUMN_LABELS[`${key}_to`] = `${name} по`;
 }
 type Filters = Partial<Record<string, string>>;
+type TableOrder = { sort: string; desc: boolean; onSort: (k: string) => void };
 const OPTIONAL: Field[] = ["organization", "division", "zone", "kind", "ownership", "assignment", "os", "device_status", "freshness"];
 const FILTER_KEYS = [...Object.keys(FILTER_FIELDS), ...Object.keys(COLUMN_LABELS), "metric", "employee_id", "device_id"];
 const METRICS: Record<Metric, string> = {
@@ -139,13 +140,15 @@ function Breakdown({ title, label, rows, onTotal, onCovered }: {
   </section>;
 }
 
-function EmployeeTable({ filters, userId, revision, labels, onDevices }: { filters: Filters; userId: string; revision: string; labels: Labels; onDevices: (p: Panel) => void }) {
+function EmployeeTable({ filters, userId, revision, labels, onDevices, order }: { filters: Filters; userId: string; revision: string; labels: Labels; onDevices: (p: Panel) => void; order: TableOrder }) {
   const list = useInfinite<Employee>(`employee-protection-employees:${userId}`, [filters, revision], (offset, limit) =>
     req<Chunk<Employee>>("GET", `${PATH}/employees${qs({ ...filters, offset, limit })}`), 50);
   return <>
     {list.initial ? <SkelRows /> : list.items.length > 0 ?
       <div className="table-scroll"><table className="table compact virt"><thead><tr>
-        <th>Сотрудник</th><th>Оргструктура</th><th>Учётная запись</th><th className="num">Все известные устройства</th><th>Состояние защиты</th><th>Актуальность</th>
+        {[["name", "Сотрудник"], ["department", "Оргструктура"], ["login", "Учётная запись"], ["device_count", "Все известные устройства"],
+          ["status", "Состояние защиты"], ["last_seen", "Актуальность"]].map(([k, label]) =>
+          <SortTh key={k} k={k} label={label} {...order} className={k === "device_count" ? "num" : undefined} />)}
       </tr></thead><tbody><VirtualRows list={list} colSpan={6} estimate={66} row={(e) => <tr>
         <td><b>{e.name}</b><span className="sub">{e.title || "—"}</span></td>
         <td>{e.department || "—"}<span className="sub">{[e.organization, e.division].filter(Boolean).join(" · ") || "—"}</span></td>
@@ -168,15 +171,17 @@ function EmployeeTable({ filters, userId, revision, labels, onDevices }: { filte
   </>;
 }
 
-function DeviceTable({ filters, userId, revision, labels, canAssign, onEmployee }: {
-  filters: Filters; userId: string; revision: string; labels: Labels; canAssign: boolean; onEmployee: (id: string) => void;
+function DeviceTable({ filters, userId, revision, labels, canAssign, onEmployee, order }: {
+  filters: Filters; userId: string; revision: string; labels: Labels; canAssign: boolean; onEmployee: (id: string) => void; order: TableOrder;
 }) {
   const list = useInfinite<Device>(`employee-protection-devices:${userId}`, [filters, revision], (offset, limit) =>
     req<Chunk<Device>>("GET", `${PATH}/devices${qs({ ...filters, offset, limit })}`), 50);
   return <>
     {list.initial ? <SkelRows /> : list.items.length > 0 ?
       <div className="table-scroll"><table className="table compact virt"><thead><tr>
-        <th>Устройство</th><th>Сотрудники и связь</th><th>Принадлежность</th><th>ОС</th><th>Антивирус</th><th>Состояние защиты</th><th>Подключение к KSC</th>
+        {[["name", "Устройство"], ["employees", "Сотрудники и связь"], ["assignment", "Принадлежность"], ["os", "ОС"], ["av_product", "Антивирус"],
+          ["status", "Состояние защиты"], ["last_connected", "Подключение к KSC"]].map(([k, label]) =>
+          <SortTh key={k} k={k} label={label} {...order} />)}
       </tr></thead><tbody><VirtualRows list={list} colSpan={7} estimate={70} row={(d) => {
         const href = workplaceDeviceHref(d) ?? workplaceHref(d.id);
         return <tr>
@@ -211,6 +216,12 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
   const [report, setReport] = usePanel<Report>(`employee-protection-report:${userId}`);
   const table = useRef<HTMLDivElement>(null);
   const view: View = sp.get("view") === "devices" ? "devices" : "employees";
+  const [sorts, setSorts] = useKept<Record<View, { sort: string; desc: boolean }>>(`employee-protection-sort:${userId}`,
+    { employees: { sort: "name", desc: false }, devices: { sort: "name", desc: false } });
+  const { sort, desc } = sorts[view];
+  const order: TableOrder = { sort, desc, onSort: (k) => setSorts({
+    ...sorts, [view]: { sort: k, desc: sort === k ? !desc : ["device_count", "last_seen", "last_connected"].includes(k) },
+  }) };
   const criteria = Object.fromEntries(FILTER_KEYS.flatMap((k) => sp.get(k) ? [[k, sp.get(k)!]] : [])) as Filters;
   const textKey = JSON.stringify(Object.fromEntries(Object.keys(TEXT_COLUMNS).map((k) => [k, criteria[k] ?? ""])));
   const [appliedText, setAppliedText] = useState(textKey);
@@ -220,6 +231,7 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
   }, [textKey]);
   const filters: Filters = { ...criteria, ...JSON.parse(appliedText) as Filters, ...(applied ? { q: applied } : {}) };
   for (const key of DATE_FIELDS) filters[key] = localDateBound(criteria[key], key.endsWith("_to"))?.slice(0, 19);
+  const tableFilters = { ...filters, table_sort: sort, table_desc: String(desc) };
   const query = qs(filters);
   const metric = criteria.metric as Metric | undefined;
   useEffect(() => {
@@ -333,7 +345,7 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
         ]}
         onReset={clear} count={{ n: loading ? null : data.totals[view], noun: view === "employees" ? ["сотрудник", "сотрудника", "сотрудников"] : ["устройство", "устройства", "устройств"] }}
         onRefresh={() => setNonce((n) => n + 1)} refreshing={loading}
-        report={{ onClick: () => setReport({ view, filters }), disabled: reportBusy,
+        report={{ onClick: () => setReport({ view, filters: tableFilters }), disabled: reportBusy,
           title: view === "employees" ? "Отчёт по выбранным сотрудникам" : "Отчёт по выбранным устройствам" }} />
 
       <section className="card ep-summary" aria-labelledby="ep-summary-title">
@@ -397,18 +409,18 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
         <Tabs label="Детализация отчёта" value={view} items={[{ id: "employees", label: "Сотрудники", count: data.totals.employees },
           { id: "devices", label: "Устройства сотрудников", count: data.totals.devices }]}
           onChange={(v) => update({ view: v })} />
-        {view === "employees" ? <EmployeeTable filters={filters} userId={userId} revision={revision} labels={data.labels} onDevices={setDrawer} /> :
-          <DeviceTable filters={filters} userId={userId} revision={revision} labels={data.labels} canAssign={canRefresh}
+        {view === "employees" ? <EmployeeTable filters={tableFilters} userId={userId} revision={revision} labels={data.labels} onDevices={setDrawer} order={order} /> :
+          <DeviceTable filters={tableFilters} userId={userId} revision={revision} labels={data.labels} canAssign={canRefresh} order={order}
             onEmployee={(employee_id) => update({ employee_id, view: "employees" }, true)} />}
       </div>
     </> : loading ? <SkelRows /> : !error && <Empty icon="users" title={data?.running ? "Идёт фоновый расчёт" : "Нет готового расчёта"}
       action={<Link to={DIAGNOSTICS} className="btn mini">Проверить источники</Link>}>Для расчёта нужны актуальный список сотрудников и наблюдения KSC.</Empty>}
 
     {drawer && data?.ready && <HostsDrawer title={drawer.title} activityDays={ctx.me.activity_days} listKey={`employee-protection-device-panel:${userId}`} deps={[drawer.filters, revision]}
-      multiSource versions onClose={() => setDrawer(null)}
-      report={{ onClick: () => { setReport({ filters: drawer.filters, view: "devices" }); setDrawer(null); } }}
-      fetchPage={async (offset, limit) => {
-        const page = await req<Chunk<Device>>("GET", `${PATH}/devices${qs({ ...drawer.filters, offset, limit })}`);
+      multiSource versions onClose={() => setDrawer(null)} sortKeys={{ name: "name", os: "os", last_connected: "last_connected" }}
+      report={{ onClick: ({ sort, desc }) => { setReport({ filters: { ...drawer.filters, table_sort: sort, table_desc: String(desc) }, view: "devices" }); setDrawer(null); } }}
+      fetchPage={async (offset, limit, { sort, desc }) => {
+        const page = await req<Chunk<Device>>("GET", `${PATH}/devices${qs({ ...drawer.filters, table_sort: sort, table_desc: desc, offset, limit })}`);
         const items: DrawerHost[] = page.items.map((d) => ({ host_id: d.host_id ?? 0, href: workplaceDeviceHref(d) ?? workplaceHref(d.id), name: d.name, ip: d.ip, os: d.os,
           group: "", zones: d.zones.map((z) => z.name), last_connected: d.last_connected, source_id: d.source_id ?? undefined,
           source: ctx.sources.find((s) => s.id === d.source_id)?.name, app_name: d.av_product, app_version: d.av_version,
@@ -439,9 +451,11 @@ function Diagnostics({ ctx }: { ctx: Ctx }) {
   const sourceId = sp.get("source_id") ?? "";
   const sources = ctx.sources.filter((source) => source.is_active);
   const [fields, setFields] = useKept<Record<string, string>>("ep.diagnostics.columns", {});
+  const [{ sort, desc }, setOrder] = useKept("ep.diagnostics.sort", { sort: "source_name", desc: false });
+  const sortBy = (key: string) => setOrder({ sort: key, desc: key === sort ? !desc : ["polled_at", "observed", "eligible"].includes(key) });
   const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
   const activeFields = Object.entries(fields).filter(([, value]) => value);
-  const filters = { source_id: sourceId, q: search, ...Object.fromEntries(activeFields.map(([key, value]) => [
+  const filters = { source_id: sourceId, q: search, diagnostic_sort: sort, diagnostic_desc: desc, ...Object.fromEntries(activeFields.map(([key, value]) => [
     key, /^(polled|snapshot)_/.test(key) ? localDateBound(value, key.endsWith("_to"))?.slice(0, 19) : value,
   ])) };
   const [report, setReport] = usePanel<typeof filters>("employee-protection-diagnostics-report");
@@ -489,7 +503,8 @@ function Diagnostics({ ctx }: { ctx: Ctx }) {
     {typeof list.extra?.built_at === "string" && <p className="ov-note">Срез расчёта {fmt(list.extra.built_at)}</p>}
     {list.extra?.ready === false && <p className="ov-note">Расчёт рабочих мест ещё не готов. В таблице показано состояние источников.</p>}
     {list.initial ? <SkelRows /> : list.items.length ? <div className="table-scroll"><table className="table compact virt">
-      <thead><tr><th>Источник</th><th>Свежесть данных</th><th>Наблюдения и связи</th><th>Расчёт защиты</th><th>Состояние</th></tr></thead>
+      <thead><tr>{Object.entries({ source_name: "Источник", polled_at: "Свежесть данных", observed: "Наблюдения и связи", eligible: "Расчёт защиты", status: "Состояние" }).map(([key, label]) =>
+        <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={sortBy} />)}</tr></thead>
       <tbody><VirtualRows list={list} colSpan={5} estimate={80} row={(row) => <tr>
         <td><b>{row.source_name}</b></td>
         <td>Опрос · {fmt(row.polled_at)}<span className="sub">Снимок · {fmt(row.snapshot_at)}</span></td>

@@ -20,6 +20,26 @@ LIMIT = 2000
 GROUP_ORDER = ["Enterprise Admins", "Domain Admins", "Schema Admins", "Administrators", "Account Operators", "Server Operators", "Backup Operators", "Print Operators"]
 KIND_RU = {"new": "Новая учётная запись", "removed": "Удалена из каталога", "disabled": "Отключена", "enabled": "Включена снова", "category": "Сменилась категория",
            "moved": "Перемещена в другое подразделение (OU)", "priv_add": "Добавлена в привилегированные группы", "priv_del": "Исключена из привилегированных групп"}
+GROUP_SORTS = ("login", "category_ru", "state", "last_logon", "pwd_age", "protected", "member_change")
+CHANGE_SORTS = ("kind_ru", "login", "category_ru", "before", "after", "state")
+
+
+def _sort_rows(rows, field, desc):
+    values, missing = [], []
+    for row in rows:
+        value = row[field]
+        if value is None or value == "":
+            missing.append(row)
+        else:
+            values.append((value.casefold() if isinstance(value, str) else value, row))
+    values.sort(key=lambda pair: pair[0], reverse=desc)
+    return [row for _, row in values] + missing
+
+
+def group_rows(group, sort="", desc=False):
+    rows = ([{**m, "member_change": "added" if m["added"] else ""} for m in group["members"]]
+            + [{**m, "member_change": "removed"} for m in group["removed"]])
+    return _sort_rows(rows, sort, desc) if sort in GROUP_SORTS else rows
 
 
 async def prev_run(db, run: AdAuditRun) -> AdAuditRun | None:
@@ -118,7 +138,7 @@ async def groups(db, run: AdAuditRun, *, include_inactive=False, exclude_group=(
 
 
 async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, exclude_group=(), exclude_ou=(), cols: ChangeColumns | None = None,
-                  state="", kind="") -> dict:
+                  state="", kind="", sort="", desc=False) -> dict:
     """Изменения с предыдущей проверки, отфильтрованные до ограничения выдачи."""
     prev = await prev_run(db, run)
     if prev is None:
@@ -127,6 +147,8 @@ async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, e
     P = aliased(A)
     counts: dict[str, int] = {}
     items: list[dict] = []
+    ranked: dict[str, list[dict]] = {}
+    ordered = sort in CHANGE_SORTS
     before = matcher(cols.change_before)
     after = matcher(cols.change_after)
 
@@ -144,8 +166,15 @@ async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, e
             return
         count = counts.get(change, 0)
         counts[change] = count + 1
-        if count < limit:
-            items.append({**m, "kind": change, "kind_ru": KIND_RU[change], "before": was, "after": now})
+        if ordered or count < limit:
+            row = {**m, "kind": change, "kind_ru": KIND_RU[change], "before": was, "after": now}
+            if ordered:
+                scope = ranked.setdefault(change, [])
+                scope.append(row)
+                if len(scope) >= 2 * limit:
+                    ranked[change] = _sort_rows(scope, sort, desc)[:limit]
+            else:
+                items.append(row)
 
     scope = (Q.account_scope(A, run.started_at, include_inactive), *Q.scope_exclusions(A, exclude_group, exclude_ou), *account_filters(A, run.started_at))
     if kind in ("", "new"):
@@ -158,7 +187,7 @@ async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, e
         stmt = select(P).where(*gone_w).order_by(P.login).execution_options(yield_per=250)
         async for a in await db.stream_scalars(stmt):
             m = mini(a, prev.started_at)
-            add(m, "removed", m["state"], "")
+            add({**m, "state": "нет в каталоге"}, "removed", m["state"], "")
     if kind not in ("new", "removed"):
         different = or_(A.enabled != P.enabled, A.category != P.category, A.ou != P.ou, cast(A.privileged, String) != cast(P.privileged, String))
         stmt = (select(A, P).join(P, and_(P.run_id == prev.id, P.guid == A.guid)).where(A.run_id == run.id, *scope, different)
@@ -176,4 +205,6 @@ async def changes(db, run: AdAuditRun, *, include_inactive=False, limit=LIMIT, e
                 add(m, "priv_add", ", ".join(b.privileged) or "нет", ", ".join(added))
             if dropped:
                 add(m, "priv_del", ", ".join(dropped), ", ".join(a.privileged) or "нет")
+    if ordered:
+        items = _sort_rows([row for scope in ranked.values() for row in _sort_rows(scope, sort, desc)[:limit]], sort, desc)
     return {"prev": _iso(prev.started_at), "counts": counts, "items": items, "truncated": any(n > limit for n in counts.values())}

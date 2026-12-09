@@ -78,7 +78,7 @@ def validate_scope(source_ids, host_id, top_only):
 
 
 async def _selection(db, source_ids, start, end, *, category, group, snapshot, host_id=None, top_only=False, device_q="", count_min=None, count_max=None,
-                     row_device="", detection_q="", action_q="", event_from=None, event_to=None):
+                     row_device="", detection_q="", action_q="", event_from=None, event_to=None, detection_sort="at", detection_desc=True):
     start, end = validate_period(start, end)
     if category and category not in CATEGORIES:
         raise ValueError("Неизвестная группа срабатываний")
@@ -168,8 +168,15 @@ async def ranking(db, source_ids, start, end, *, category="", group="", snapshot
         await rows.close()
 
 
-def _detail_query(where):
-    return select(D).where(*where).order_by(D.found_at.desc(), D.source_id, D.host_id, D.event_id)
+def _detail_query(where, detection_sort="at", detection_desc=True):
+    key = {
+        "at": D.found_at,
+        "device": func.lower(D.device),
+        "threat": func.lower(D.data["threat"].as_string()),
+        "action": func.lower(D.data["action"].as_string()),
+    }[detection_sort]
+    order = key.desc() if detection_desc else key.asc()
+    return select(D).where(*where).order_by(order.nulls_last(), D.found_at.desc(), D.source_id, D.host_id, D.event_id)
 
 
 def _detail_row(row, selected):
@@ -178,19 +185,19 @@ def _detail_row(row, selected):
             "group": row.group_name, "category": row.category, "category_label": CATEGORIES[row.category]}
 
 
-async def detail_page(db, source_ids, start, end, *, offset=0, limit=50, total=None, **filters):
+async def detail_page(db, source_ids, start, end, *, offset=0, limit=50, total=None, detection_sort="at", detection_desc=True, **filters):
     _, selected, _, where = await _selection(db, source_ids, start, end, **filters)
     if total is None:
         total = await db.scalar(select(func.count()).select_from(D).where(*where))
-    rows = (await db.scalars(_detail_query(where).offset(offset).limit(limit))).all()
+    rows = (await db.scalars(_detail_query(where, detection_sort, detection_desc).offset(offset).limit(limit))).all()
     return {"items": [_detail_row(row, selected) for row in rows], "total": total, "offset": offset, "limit": limit}
 
 
-async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, hosts=None, **columns):
+async def details(db, source_ids, start, end, *, category="", group="", snapshot=None, host_id=None, top_only=False, hosts=None, detection_sort="at", detection_desc=True, **columns):
     _, selected, _, where = await _selection(db, source_ids, start, end, category=category, group=group, snapshot=snapshot, host_id=host_id, top_only=top_only, **columns)
     if hosts is not None:
         where.append(tuple_(D.source_id, D.host_id).in_([(uuid.UUID(str(s)), h) for s, h in hosts]))
-    rows = await db.stream_scalars(_detail_query(where).execution_options(yield_per=500))
+    rows = await db.stream_scalars(_detail_query(where, detection_sort, detection_desc).execution_options(yield_per=500))
     try:
         async for r in rows:
             yield _detail_row(r, selected)

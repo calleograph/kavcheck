@@ -46,6 +46,7 @@ async def test_registry_merge_keeps_order_and_local_ids(client, app, monkeypatch
         return src.id
 
     rows = {a: ["Я", "Alpha", "Ω"], b: ["Z", "Б", "Alpha"]}
+    counts = {a: [3, 10, 1], b: [20, 2, 11]}
     monkeypatch.setattr(app.state.sources, "client", fake_client)
 
     async def count(sid, **filters):
@@ -54,11 +55,11 @@ async def test_registry_merge_keeps_order_and_local_ids(client, app, monkeypatch
 
     async def items(sid, *, offset, limit, desc, binary, sort, **filters):
         assert binary
-        items = sorted(enumerate(rows[sid], 1), key=lambda r: r[1].encode("utf-16-le"), reverse=desc)
-        return [{"product_id": pid, "name": name} for pid, name in items[offset:offset+limit]]
+        items = sorted(enumerate(rows[sid], 1), key=lambda r: counts[sid][r[0] - 1] if sort == "hosts" else r[1].encode("utf-16-le"), reverse=desc)
+        return [{"product_id": pid, "name": name, "sort_value": counts[sid][pid - 1]} for pid, name in items[offset:offset+limit]]
 
     async def installs(sid, ids, days):
-        return {pid: {"hosts": 1, "installs": 1} for pid in ids}
+        return {pid: {"hosts": counts[sid][pid - 1], "installs": counts[sid][pid - 1]} for pid in ids}
 
     monkeypatch.setattr(S, "registry_count", count)
     monkeypatch.setattr(S, "registry_rows", items)
@@ -68,6 +69,8 @@ async def test_registry_merge_keeps_order_and_local_ids(client, app, monkeypatch
     assert first["total"] == second["total"] == 6 and len(result) == 6
     assert [r["name"] for r in result] == sorted(rows[a] + rows[b], key=lambda x: x.encode("utf-16-le"))
     assert len({(r["source_id"], r["product_id"]) for r in result}) == 6
+    smallest = (await client.get("/api/v1/software?limit=2&offset=1&sort=hosts", headers=ALL)).json()
+    assert [r["hosts"] for r in smallest["items"]] == [2, 3]
 
 
 async def test_vulnerabilities_scope_totals_failure_and_report_selection(client, app, monkeypatch):

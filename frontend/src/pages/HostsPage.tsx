@@ -1,3 +1,4 @@
+import { StaticTable, sortLocalRows } from "../components/TableSort";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type DeviceCard, type EolFinding, type Host, type HostVulnsAll } from "../api";
@@ -108,7 +109,8 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(list.items.map(keyOf))} some={sel.someOf(list.items.map(keyOf))} disabled={!ready} onToggle={() => sel.toggleMany(list.items.map(keyOf))} />
               <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP-адрес" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-              <SortTh k="group" label="Группа" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th>Связь</th><th>Онлайн</th></tr></thead>
+              <SortTh k="group" label="Группа" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
+              <SortTh k="activity" label="Связь" sort={sort} desc={desc} onSort={onSort} /><SortTh k="online" label="Онлайн" sort={sort} desc={desc} onSort={onSort} /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={8} estimate={46} row={(h) => (
                 <tr className={sel.has(keyOf(h)) ? "sel" : ""}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(keyOf(h))} disabled={!ready} onChange={() => sel.toggle(keyOf(h))} /></td><td><Link to={`/hosts/${h.host_id}${ctx.all && h.source_id ? `?source_id=${h.source_id}` : ""}`}>{h.name}</Link>{ctx.all && <span className="sub">{h.source}</span>}{h.fqdn && h.fqdn !== h.name && <span className="sub">{h.fqdn}</span>}{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} compact /><UserSub u={h.user} /></td><td className="mono nowrap hide-sm">{h.ip || "—"}</td><td className="hide-sm">{h.os}{h.os_version && <span className="sub">{h.os_version}</span>}</td><td className="small hide-sm">{h.group}</td>
@@ -122,7 +124,8 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} disabled={!ready} onClear={sel.clear} onReport={() => setReport(true)} />
       {report && <QuickReportPanel kind="quick_hosts" title={sel.count ? `Отчёт по компьютерам (${sel.count})` : "Отчёт по компьютерам"}
         options={{ sections: !ctx.all, scope: false }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
-        params={ctx.all ? { prepared: true, ...(sel.count ? { host_refs: refs, include_inactive: true } : reportFilters) } : sel.count ? { host_ids: refs.map((r) => r.host_id) } : reportFilters}
+        params={{ ...(ctx.all ? { prepared: true, ...(sel.count ? { host_refs: refs, include_inactive: true } : reportFilters) } : sel.count ? { host_ids: refs.map((r) => r.host_id) } : reportFilters),
+          host_sort: sort, host_desc: desc }}
         activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(false)} />}
       <p className="muted small mt-sm">Записи кластеров и подчинённых серверов не считаются компьютерами.</p>
     </section>
@@ -177,6 +180,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const [d, setD] = useState<Awaited<ReturnType<typeof api.hosts.one>> | null>(null);
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState("");
+  const [swSort, setSwSort] = useState<{ key: "" | "name" | "version" | "publisher" | "install_date"; desc: boolean }>({ key: "", desc: false });
   useEffect(() => { if (!ctx.current || !hostId) return; api.hosts.one(Number(hostId), scope).then((r) => { setD(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)); }, [ctx.current, hostId]);
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const back = <BackLink to="/hosts" label="Компьютеры" />;
@@ -187,7 +191,9 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const h = d.host;
   const hit = maskMatcher(filter);
   const sw = d.software.filter((s) => !hit || hit(s.name, s.version, s.publisher));
-  const swList = staticList(`host-sw:${h.host_id}:${filter}`, sw);
+  const swKey = swSort.key;
+  const swList = staticList(`host-sw:${h.host_id}:${filter}:${swKey}:${swSort.desc}`,
+    swKey ? sortLocalRows(sw, (item) => item[swKey], swSort.desc) : sw);
   const asset = inventory.d?.asset;
   const facts: [string, React.ReactNode][] = [["FQDN", h.fqdn || "—"], ["IP-адрес", <span className="mono">{h.ip || "—"}</span>], ["Операционная система", `${h.os} ${h.os_version}`.trim() || "—"],
     ["Аппаратная часть", hwq.d ? (hwq.d.hw.known ? <span className={hwq.d.problems.length ? "warn-text" : ""}>{hwq.d.hw.line}{hwq.d.hw.virtual ? " (ВМ)" : ""}</span> : <span className="muted">Нет данных</span>) : hwq.err ? <span className="muted">Нет данных</span> : <span className="muted">…</span>],
@@ -225,8 +231,8 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
           <div className="card flush">
             <div className="card-head"><h2>Продукты Kaspersky</h2></div>
             {!d.kaspersky.length ? <Empty icon="shieldPulse" title="Нет сведений о продуктах">Агент не передавал данные о защитных продуктах, или объект v_akpub_hst_prdstate недоступен.</Empty> : (
-              <div className="table-scroll"><table className="table compact"><thead><tr><th>Продукт</th><th>Версия</th><th>Состояние</th><th>Базы</th></tr></thead>
-                <tbody>{d.kaspersky.map((k, i) => <tr key={i}><td>{k.product}{k.has_rtp && <span className="sub">обеспечивает постоянную защиту</span>}</td><td className="mono nowrap">{k.build}</td><td>{k.state}</td><td className="nowrap">{k.is_av ? fmt(k.av_bases_date) : "—"}</td></tr>)}</tbody></table></div>)}
+              <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Продукт</th><th>Версия</th><th>Состояние</th><th>Базы</th></tr></thead>
+                <tbody>{d.kaspersky.map((k, i) => <tr key={i}><td data-sort={k.product}>{k.product}{k.has_rtp && <span className="sub">обеспечивает постоянную защиту</span>}</td><td className="mono nowrap">{k.build}</td><td>{k.state}</td><td className="nowrap">{k.is_av ? fmt(k.av_bases_date) : "—"}</td></tr>)}</tbody></StaticTable></div>)}
           </div>
         </div>
       </div>
@@ -239,7 +245,9 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
           <div className="input-icon w-search"><Icon name="search" size={16} /><input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Название, версия или производитель" aria-label="Фильтр программ" /><MaskHint /></div></div>
         <div className="table-scroll">
           <table className="table compact virt">
-            <thead><tr><th>Программа</th><th>Версия</th><th>Производитель</th><th>Установлена</th></tr></thead>
+            <thead><tr>{([["name", "Программа"], ["version", "Версия"], ["publisher", "Производитель"], ["install_date", "Установлена"]] as const)
+              .map(([key, label]) => <SortTh key={key} k={key} label={label} sort={swKey} desc={swSort.desc}
+                onSort={() => setSwSort({ key, desc: swKey === key && !swSort.desc })} />)}</tr></thead>
             <tbody><VirtualRows list={swList} colSpan={4} estimate={32} row={(s) => <tr><td><Link to={`/software?q=${encodeURIComponent(s.name)}`}>{s.name}</Link></td><td className="mono">{s.version}</td><td className="small">{s.publisher || "—"}</td><td className="nowrap">{fmtDate(s.install_date)}</td></tr>} />
               {!sw.length && <tr><td colSpan={4}><Empty icon="search" title={filter ? "Ничего не найдено" : "Программ нет"}>{filter ? "Измените текст фильтра." : "KSC не передавал сведений о программах этого компьютера."}</Empty></td></tr>}
             </tbody>
@@ -248,7 +256,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
       </>}
       {tab === "vulns" && (vErr ? <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{vErr}</div></div>
         : !vulns ? <div className="card"><SkelRows rows={4} cols={5} /></div>
-          : <><HostVulnsTable data={vulns} hostId={h.host_id} sourceId={scope} onMore={async (off) => (await api.hosts.vulns(h.host_id, vulns.external_checked, off, scope)).groups} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}${scope ? `?source_id=${scope}` : ""}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
+          : <><HostVulnsTable data={vulns} hostId={h.host_id} sourceId={scope} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}${scope ? `?source_id=${scope}` : ""}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
       {tab === "eol" && <EolTable items={eol} err={eolErr} />}
       {tab === "hardware" && <HardwareTab d={hwq.d} err={hwq.err} />}
       {tab === "sessions" && (peopleErr ? <p className="muted">Пользователи: {peopleErr}</p> : !people ? <div className="card"><SkelRows rows={4} cols={3} /></div>

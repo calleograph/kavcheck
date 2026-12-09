@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 /** Документы инвентаризации: журнал, оформление (выдача, возврат, перемещение, приём-передача, передача МЦ, приём неисправного, ремонт, списание, работа),
  *  этапы с применением изменений к карточкам на «своём» этапе и печатные формы (HTML, PDF, DOCX). */
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -9,7 +10,7 @@ import { FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../../components/Infinite";
 import { useToast } from "../../components/Toast";
-import { BackLink, Empty, SkelRows } from "../../components/ui";
+import { BackLink, Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmt, fmtDate } from "../../util";
 import { AssetSearch, Kv, LocationPicker, PersonPicker, RefSelect, StBadge, shortLabel, useInv } from "./InvBits";
 import { columnFilterChips, columnFilterValues, ColumnFilters } from "../../components/ColumnFilters";
@@ -54,7 +55,9 @@ export default function InvDocs({ ctx }: { ctx: Ctx }) {
   const set = (k: string, v: string) => setSp((p) => { if (v) p.set(k, v); else p.delete(k); return p; }, { replace: true });
   const filters = columnFilterValues(sp, DOC_COLUMNS);
   const columnChips = columnFilterChips(DOC_COLUMNS, filters, set);
-  const list = useInfinite<Doc>("inv-docs", [kind, status, openOnly, aq, filters], (offset, limit) => inv.docs({ kind, status, open_only: openOnly || undefined, q: aq, ...filters, offset, limit }) as unknown as Promise<Chunk<Doc>>);
+  const [order, setOrder] = useState({ sort: "", desc: false });
+  const onSort = (sort: string) => setOrder((prev) => ({ sort, desc: sort === prev.sort && !prev.desc }));
+  const list = useInfinite<Doc>("inv-docs", [kind, status, openOnly, aq, filters, order], (offset, limit) => inv.docs({ kind, status, open_only: openOnly || undefined, q: aq, ...filters, ...order, offset, limit }) as unknown as Promise<Chunk<Doc>>);
   const rep = useInvReport();
   const kinds = Object.keys(meta.doc_short).filter((k) => k !== "repair" || can("repair")).filter((k) => k !== "writeoff" || can("writeoff"));
   return (
@@ -75,10 +78,11 @@ export default function InvDocs({ ctx }: { ctx: Ctx }) {
           ...(status ? [{ id: "s", label: meta.doc_status[status] ?? status, onRemove: () => set("status", "") }] : []),
           ...(openOnly ? [{ id: "o", label: "Незавершённые", onRemove: () => set("open_only", "") }] : []), ...columnChips]}
         onReset={() => { setQ(""); setSp(new URLSearchParams(), { replace: true }); }} count={{ n: list.initial ? null : list.total, noun: ["документ", "документа", "документов"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
-        report={{ onClick: () => rep.open(["docs"], { doc_kind: kind, status, q: aq, doc_open_only: openOnly, ...filters }, "Журнал документов"),
+        report={{ onClick: () => rep.open(["docs"], { doc_kind: kind, status, q: aq, doc_open_only: openOnly, ...filters, registry_sort: order.sort, registry_desc: order.desc }, "Журнал документов"),
           disabled: list.refreshing || q !== aq, title: "Журнал документов" }} />
       <div className="table-scroll">
-        {list.initial ? <SkelRows cols={7} /> : <table className="table virt"><thead><tr><th>Номер</th><th>Вид</th><th>Дата</th><th>Этап</th><th className="hide-sm">Стороны</th><th className="hide-sm">Единиц</th><th className="hide-sm">Файл</th></tr></thead>
+        {list.initial ? <SkelRows cols={7} /> : <table className="table virt"><thead><tr>{[["no", "Номер", ""], ["kind", "Вид", ""], ["date", "Дата", ""], ["status", "Этап", ""], ["party", "Стороны", "hide-sm"], ["items", "Единиц", "hide-sm"]].map(([key, label, cls]) =>
+            <SortTh key={key} k={key} label={label} {...order} onSort={onSort} className={cls} />)}<th className="hide-sm">Файл</th></tr></thead>
           <tbody><VirtualRows list={list} colSpan={7} estimate={46} row={(d) => <tr>
             <td className="nowrap"><Link to={`/inventory/docs/${d.id}`} className="mono">{d.no}</Link></td><td>{d.kind_ru}</td><td className="nowrap">{fmtDate(d.date)}</td><td><span className={`badge ${TONE[d.status]}`}>{d.status_ru}</span></td>
             <td className="hide-sm small" title={[d.from_person || d.from_location, d.to_person || d.to_location].filter(Boolean).join(" → ")}>{[d.from_person || tail(d.from_location), d.to_person || tail(d.to_location)].filter(Boolean).join(" → ") || "—"}</td><td className="hide-sm num">{d.items_n}</td><td className="hide-sm nowrap"><DocFiles id={d.id} compact /></td></tr>} />
@@ -152,12 +156,12 @@ function DocEditor({ init, onSaved, onCancel, docId }: { init: Draft; onSaved: (
       })}</div><p className="muted small">Действия во внешних системах выполняет администратор; отметки попадают в акт и историю. Если узел остаётся в мониторинге или резервном копировании, сверка покажет это расхождением.</p></fieldset>}
       {k !== "receipt" && <fieldset className="inv-fs"><legend>Оборудование ({d.items.length})</legend>
         <AssetSearch onPick={add} exclude={d.items.map((i) => i.asset.id)} placeholder="Номер, серийный номер, название — или отсканируйте этикетку и нажмите Enter" />
-        {d.items.length > 0 && <div className="table-scroll"><table className="table compact inv-doc-items"><thead><tr><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">Сейчас</th><th>Состояние</th><th className="hide-sm">Примечание</th><th /></tr></thead><tbody>
+        {d.items.length > 0 && <div className="table-scroll"><StaticTable className="table compact inv-doc-items"><thead><tr><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">Сейчас</th><th>Состояние</th><th className="hide-sm">Примечание</th><th /></tr></thead><tbody>
           {d.items.map((i, n) => <tr key={i.asset.id}><td className="mono nowrap">{i.asset.inv_no}</td><td>{shortLabel(i.asset)}<span className="sub mono">{i.asset.serial}</span></td>
             <td className="hide-sm small"><StBadge st={i.asset.st_cls} label={i.asset.status} />{i.asset.user && <span className="sub">{i.asset.user}</span>}<span className="sub">{i.asset.location}</span></td>
             <td><input className="mini" value={i.condition} aria-label={`Состояние ${i.asset.inv_no}`} onChange={(e) => setD((x) => ({ ...x, items: x.items.map((y, m) => (m === n ? { ...y, condition: e.target.value } : y)) }))} placeholder="исправно" /></td>
             <td className="hide-sm"><input className="mini" value={i.note} aria-label={`Примечание ${i.asset.inv_no}`} onChange={(e) => setD((x) => ({ ...x, items: x.items.map((y, m) => (m === n ? { ...y, note: e.target.value } : y)) }))} /></td>
-            <td><button type="button" className="btn ghost icon mini" aria-label={`Убрать ${i.asset.inv_no}`} onClick={() => setD((x) => ({ ...x, items: x.items.filter((_, m) => m !== n) }))}><Icon name="close" size={14} /></button></td></tr>)}</tbody></table></div>}
+            <td><button type="button" className="btn ghost icon mini" aria-label={`Убрать ${i.asset.inv_no}`} onClick={() => setD((x) => ({ ...x, items: x.items.filter((_, m) => m !== n) }))}><Icon name="close" size={14} /></button></td></tr>)}</tbody></StaticTable></div>}
       </fieldset>}
       <label className="field wide">Примечание к документу<textarea rows={2} value={d.comment} onChange={(e) => set("comment", e.target.value)} /></label>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
@@ -250,10 +254,10 @@ export function DocPage() {
         </div>
         {d.kind === "receipt" && <ReceiptView d={d} />}
         <div className="card flush mt"><div className="card-head"><h2>{d.kind === "receipt" ? `Созданные карточки (${d.items.length})` : `Оборудование (${d.items.length})`}</h2></div>
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">Серийный номер</th><th>Состояние</th><th className="hide-sm">Сейчас</th></tr></thead><tbody>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">Серийный номер</th><th>Состояние</th><th className="hide-sm">Сейчас</th></tr></thead><tbody>
             {d.items.map((i) => <tr key={i.id}><td><Link to={`/inventory/assets/${i.asset_id}`} className="mono">{String(i.snap.inv_no ?? "")}</Link></td><td>{String(i.snap.name ?? "")}<span className="sub">{String(i.snap.model ?? "")}</span></td>
               <td className="hide-sm mono small">{String(i.snap.serial ?? "")}</td><td className="small">{i.condition}{i.note && <span className="sub">{i.note}</span>}</td>
-              <td className="hide-sm small">{i.current && <><StBadge st={i.current.st_cls} label={i.current.status} /><span className="sub">{[i.current.user, i.current.location].filter(Boolean).join(" · ")}</span></>}</td></tr>)}</tbody></table></div></div>
+              <td className="hide-sm small">{i.current && <><StBadge st={i.current.st_cls} label={i.current.status} /><span className="sub">{[i.current.user, i.current.location].filter(Boolean).join(" · ")}</span></>}</td></tr>)}</tbody></StaticTable></div></div>
       </>}
       {step && <StepDialog d={d} to={step} onClose={() => setStep(null)} onDone={(n) => { setStep(null); void load(); show(n ? `Изменено карточек: ${n}` : "Этап сохранён"); }} />}
       {toast}
@@ -353,8 +357,8 @@ function ReceiptView({ d }: { d: DocCard }) {
   const ref = (id: number | null) => meta.refs.find((r) => r.id === id)?.name ?? "";
   return (
     <div className="card flush mt"><div className="card-head"><h2>Строки поступления</h2><span className="muted small">{String(d.data.invoice ?? "")}</span></div>
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Тип</th><th>Производитель и модель</th><th>Наименование</th><th className="num">Кол-во</th><th className="num">Цена, ₽</th><th className="hide-sm">Гарантия до</th></tr></thead>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Тип</th><th>Производитель и модель</th><th>Наименование</th><th className="num">Кол-во</th><th className="num">Цена, ₽</th><th className="hide-sm">Гарантия до</th></tr></thead>
         <tbody>{lines.map((l, i) => <tr key={i}><td>{ref(l.type_id)}</td><td>{[ref(l.manufacturer_id), ref(l.model_id)].filter(Boolean).join(" ")}</td><td>{l.name}<span className="sub mono">{(l.serials ?? []).join(", ")}</span></td>
-          <td className="num">{l.qty}</td><td className="num">{l.cost ?? ""}</td><td className="hide-sm">{l.warranty_until ? fmtDate(l.warranty_until) : ""}</td></tr>)}</tbody></table></div></div>
+          <td className="num">{l.qty}</td><td className="num">{l.cost ?? ""}</td><td className="hide-sm">{l.warranty_until ? fmtDate(l.warranty_until) : ""}</td></tr>)}</tbody></StaticTable></div></div>
   );
 }

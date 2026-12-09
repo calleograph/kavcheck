@@ -286,7 +286,12 @@ async def decision_page(db: AsyncSession, source_id: uuid.UUID, f: dict, *, offs
         if stop is not None:
             where.append(column < stop)
     total = int(await db.scalar(select(func.count()).select_from(t).where(*where)))
-    rows = (await db.scalars(select(t).where(*where).order_by(t.updated_at.desc(), t.id).offset(offset).limit(limit))).all()
+    effective_status = case((or_(t.recheck.is_(True), expired), "review"), else_=t.status)
+    order = {"vuln": t.vuln_key, "scope": case((t.scope == "host", t.host_name), (t.scope == "product", t.product), else_=cast(t.zone_id, String)),
+             "status": case(STATUS_RU, value=effective_status), "basis": case(REASONS, value=t.reason, else_=t.comment),
+             "updated": t.updated_at, "review": t.review_until}.get(f.get("triage_sort"), t.updated_at)
+    order = order.desc() if f.get("triage_desc", True) else order.asc()
+    rows = (await db.scalars(select(t).where(*where).order_by(order.nulls_last(), t.updated_at.desc(), t.id).offset(offset).limit(limit))).all()
     return total, [decision_out(row) for row in rows]
 
 

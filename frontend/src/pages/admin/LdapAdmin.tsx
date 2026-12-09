@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type CaCert, type CertPreview, type LdapConn, type LdapDiag } from "../../api";
 import { StageList } from "../../components/Common";
@@ -164,7 +165,7 @@ function Certs() {
         <button className="btn primary" onClick={() => setAdd(true)}><Icon name="upload" />Добавить сертификат</button></div>
       <div className="table-scroll">
         {!items ? <SkelRows rows={2} cols={4} /> : (
-          <table className="table">
+          <StaticTable className="table">
             <thead><tr><th>Сертификат</th><th>Тип</th><th>Издатель</th><th>Действует до</th><th className="hide-sm">SHA-256</th><th><span className="sr-only">Действия</span></th></tr></thead>
             <tbody>{items.map((c) => (
               <tr key={c.id}><td><b>{c.label}</b><span className="sub mono">{c.subject}</span></td><td className="small">{c.type}</td><td className="small mono">{c.issuer}</td>
@@ -173,7 +174,7 @@ function Certs() {
                 <td className="actions"><button className="btn mini ghost danger icon" onClick={() => setDel(c)} aria-label={`Удалить сертификат ${c.label}`}><Icon name="trash" size={15} /></button></td></tr>))}
               {!items.length && <tr><td colSpan={6}><Empty icon="key" title="Сертификатов нет">Сервер каталога проверяется по системному хранилищу сертификатов. Для внутреннего CA организации загрузите его корневой сертификат.</Empty></td></tr>}
             </tbody>
-          </table>)}
+          </StaticTable>)}
       </div>
       {add && <AddCert onClose={() => setAdd(false)} onDone={(n) => { setAdd(false); void load(); show(n ? `Добавлено сертификатов: ${n}` : "Эти сертификаты уже есть"); }} />}
       {del && <ConfirmDialog title="Удалить сертификат?" confirmLabel="Удалить" body={<p>Сертификат «{del.label}» перестанет использоваться для проверки LDAPS. Если контроллер выдан этим CA, вход через каталог перестанет работать.</p>}

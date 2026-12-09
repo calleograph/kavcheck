@@ -20,6 +20,33 @@ from . import cities
 
 REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff", "count_registry", "people", "infra_objects"}
 
+ASSET_SORT = {"inv_no": InvAsset.inv_no, "name": InvAsset.name, "hostname": InvAsset.hostname, "serial": InvAsset.serial,
+              "updated": InvAsset.updated_at, "created": InvAsset.created_at, "warranty": InvAsset.warranty_until,
+              "cost": InvAsset.cost, "purchase": InvAsset.purchase_date, "cls": InvAsset.cls, "status": InvAsset.st_cls}
+
+
+async def asset_order(db: AsyncSession, sort: str, desc: bool, access: C.Access) -> list:
+    A = InvAsset
+    order = ASSET_SORT.get(sort, A.inv_no)
+    if sort in ("resp", "user"):
+        person_id = A.resp_id if sort == "resp" else A.user_id
+        order = select(func.lower(InvPerson.name)).where(InvPerson.id == person_id).correlate(A).scalar_subquery()
+    elif sort == "location":
+        path = select(InvLocation.path).where(InvLocation.id == A.location_id).correlate(A).scalar_subquery()
+        sources = None if access.ksc_source_ids is None else [uuid.UUID(s) for s in access.ksc_source_ids]
+        city = select(InvAssetCity.city).where(cities.selection(sources)).correlate(A).scalar_subquery()
+        order = func.lower(func.coalesce(func.nullif(path, ""), func.nullif(city, "")))
+    elif sort.startswith("p."):
+        code = sort[2:]
+        prop_type = await db.scalar(select(InvProp.type).where(InvProp.code == code, InvProp.active.is_(True), InvProp.in_list.is_(True)))
+        value = A.props[code]
+        if prop_type in ("number", "money"):
+            pg = db.bind.dialect.name == "postgresql"
+            number_type = func.jsonb_typeof(value) == "number" if pg else func.json_type(value).in_(("integer", "real"))
+            order = case((number_type, value.as_float()))
+        elif prop_type:
+            order = func.lower(value.as_string())
+    return [(order.desc() if desc else order.asc()).nulls_last(), A.id]
 
 class Filters(BaseModel):
     """Отбор реестра — общий для списка, группировки, массовых операций и отчётов (тот же набор параметров передаётся в конструктор отчёта)."""
@@ -204,6 +231,30 @@ def document_where(acc: C.Access, actor: str, *, kind="", status="", q="", open_
     return w
 
 
+def _column_order(column, desc: bool):
+    return (column.desc() if desc else column.asc()).nulls_last()
+
+
+class RegistryOrder(BaseModel):
+    sort: str = Field(default="", max_length=20)
+    desc: bool = False
+
+
+def document_order(sort: str, desc: bool) -> list:
+    D = InvDoc
+    columns = {"no": D.no, "kind": case(M.DOC_SHORT, value=D.kind, else_=D.kind),
+               "date": D.doc_date, "status": case(M.DOC_STATUS_RU, value=D.status, else_=D.status),
+               "items": select(func.count()).where(InvDocItem.doc_id == D.id).scalar_subquery()}
+    if sort == "party":
+        def party(person, location):
+            name = select(InvPerson.name).where(InvPerson.id == person).scalar_subquery()
+            path = select(InvLocation.path).where(InvLocation.id == location).scalar_subquery()
+            return func.coalesce(name, path, "")
+
+        columns["party"] = func.lower(party(D.from_person_id, D.from_location_id) + literal(" ") + party(D.to_person_id, D.to_location_id))
+    return [_column_order(columns[sort], desc), D.id.desc()] if sort in columns else [D.doc_date.desc(), D.id.desc()]
+
+
 class CountColumns(BaseModel):
     q: str = Field(default="", max_length=200)
     status: str = Field(default="", max_length=40)
@@ -234,6 +285,14 @@ def count_where(acc: C.Access, filters: CountColumns) -> list:
     w += utc_date_range(InvCount.started_at, filters.started_from, filters.started_to)
     w += utc_date_range(InvCount.closed_at, filters.closed_from, filters.closed_to)
     return w
+
+
+def count_order(sort: str, desc: bool) -> list:
+    K = InvCount
+    path = select(InvLocation.path).where(InvLocation.id == K.location_id).correlate(K).scalar_subquery()
+    columns = {"no": K.no, "location": func.lower(path), "status": case(M.COUNT_STATUS_RU, value=K.status, else_=K.status),
+               "expected": K.stats["expected"].as_integer(), "start": K.started_at, "end": K.closed_at}
+    return [_column_order(columns[sort], desc), K.id.desc()] if sort in columns else [K.created_at.desc(), K.id.desc()]
 
 
 class PeopleColumns(BaseModel):
@@ -270,6 +329,16 @@ def people_where(q: str, filters: PeopleColumns, acc: C.Access) -> list:
         lower = filters.linked_min if filters.linked_min is not None else (1 if filters.linked_role and filters.linked_max is None else None)
         w += range_where(count, lower, filters.linked_max)
     return w
+
+
+def people_order(sort: str, desc: bool, acc: C.Access) -> list:
+    P = InvPerson
+    columns = {"name": func.lower(P.name), "dept": func.lower(P.dept), "source": P.source}
+    if sort == "linked":
+        parts = [case((getattr(InvAsset, field) == P.id, 1), else_=0) for field in M.PEOPLE_FIELDS]
+        links = or_(*(getattr(InvAsset, field) == P.id for field in M.PEOPLE_FIELDS))
+        columns["linked"] = select(func.coalesce(func.sum(sum(parts)), 0)).where(links, *_active_asset_scope(acc)).scalar_subquery()
+    return [_column_order(columns[sort], desc), P.id] if sort in columns else [P.active.desc(), P.name, P.id]
 
 
 async def people_counts(db: AsyncSession, ids: list[int], acc: C.Access) -> dict[int, dict]:
@@ -325,13 +394,7 @@ def license_where(q: str, state: str, today: date, soon_days: int, columns: Lice
     if columns.install_status:
         w.append(installs.is_not(None) if columns.install_status == "known" else installs.is_(None))
     if state == "issues" or columns.issue_status:
-        issues = {
-            "late": InvLicense.valid_until < today,
-            "soon": InvLicense.valid_until.between(today, today + timedelta(days=soon_days)),
-            "assigned": assigned > InvLicense.qty,
-            "installed": and_(InvLicense.metric == "device", installs > InvLicense.qty),
-            "unassigned": and_(InvLicense.metric == "device", installs > assigned, assigned > 0),
-        }
+        issues = _license_issues(assigned, installs, today, soon_days)
         any_issue = or_(*(func.coalesce(issue, False) for issue in issues.values()))
         if state == "issues":
             w.append(any_issue)
@@ -340,6 +403,23 @@ def license_where(q: str, state: str, today: date, soon_days: int, columns: Lice
         elif columns.issue_status:
             w.append(issues[columns.issue_status])
     return w
+
+
+def _license_issues(assigned, installs, today, soon_days):
+    L = InvLicense
+    return {"late": L.valid_until < today, "soon": L.valid_until.between(today, today + timedelta(days=soon_days)),
+            "assigned": assigned > L.qty, "installed": and_(L.metric == "device", installs > L.qty),
+            "unassigned": and_(L.metric == "device", installs > assigned, assigned > 0)}
+
+
+def license_order(sort: str, desc: bool, today: date, soon_days: int) -> list:
+    L = InvLicense
+    assigned = select(func.count()).where(InvLicAssign.license_id == L.id).scalar_subquery()
+    installs = L.usage["installs"].as_integer()
+    columns = {"name": func.lower(L.name), "qty": L.qty, "assigned": assigned, "installs": installs, "valid": L.valid_until}
+    if sort == "issues":
+        columns["issues"] = sum(case((issue, 1), else_=0) for issue in _license_issues(assigned, installs, today, soon_days).values())
+    return [_column_order(columns[sort], desc), L.id] if sort in columns else [L.name, L.id]
 
 
 async def license_assignments(db: AsyncSession, ids: list[int]) -> dict[int, int]:

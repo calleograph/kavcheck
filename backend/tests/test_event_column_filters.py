@@ -21,7 +21,7 @@ async def test_event_page_count_and_report_share_column_filters():
     p = QuickEvents.model_validate({
         "computer": "test-pc_05", "event_type": "detected", "threat_text": "вирус",
         "object_text": "sample*.txt", "user_text": "example",
-        "event_from": "2026-01-02T00:00:00+03:00", "event_to": "2026-01-03T00:00:00+03:00",
+        "event_from": "2026-01-02T00:00:00+03:00", "event_to": "2026-01-03T00:00:00+03:00", "event_sort": "type", "event_desc": False,
     })
     client = Client()
     scope = dict(days=7, types=["detected", "suspicious"], columns=p.model_dump())
@@ -29,6 +29,8 @@ async def test_event_page_count_and_report_share_column_filters():
     await events.all_rows(client, **scope, max_rows=100)
 
     page, count, report = client.calls
+    order = "ORDER BY " + events.event_order(p.model_dump()) + ", e.nId DESC"
+    assert order in page[0] and order in report[0] and "END ASC" in order
     for sql, params in client.calls:
         assert "test-pc_05" not in sql
         assert "e.wstrPar8 IN ('60')" in sql

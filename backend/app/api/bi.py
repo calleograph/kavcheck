@@ -420,8 +420,9 @@ async def decide(body: DecideIn, su: SessionUser = Depends(require_admin), db: A
 
 @router.get("/matches")
 async def matches(level: str = Query("", pattern="^(" + "|".join(R.MATCH_FILTERS) + ")$"), q: str = Query("", max_length=200), source_id: uuid.UUID | None = None,
-                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), cols: BiMatchColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
-    return await R.match_list(db, level=level, q=q, source_id=source_id, offset=offset, limit=limit, can_source=su.can_use_source, cols=cols)
+                  offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), sort: str = Query("", max_length=20), desc: bool = False,
+                  cols: BiMatchColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+    return await R.match_list(db, level=level, q=q, source_id=source_id, offset=offset, limit=limit, can_source=su.can_use_source, cols=cols, sort=sort, desc=desc)
 
 
 class BulkIn(BaseModel):
@@ -577,9 +578,10 @@ async def summary(su: SessionUser = Depends(require_user), db: AsyncSession = De
 
 @router.get("/people")
 async def people(q: str = Query("", max_length=200), source_id: uuid.UUID | None = None, dept: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|current|past)$"),
-                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), cols: BiPeopleColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), sort: str = Query("", max_length=20), desc: bool = False,
+                 cols: BiPeopleColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
     """Сотрудники BI. Поиск — ФИО, почта, подразделение, текущее и прежнее имя устройства."""
-    return await R.people(db, q=q, source_id=source_id, dept=dept, st=state, offset=offset, limit=limit, pd=True, cols=cols)
+    return await R.people(db, q=q, source_id=source_id, dept=dept, st=state, offset=offset, limit=limit, pd=True, cols=cols, sort=sort, desc=desc)
 
 
 @router.get("/people/{pid}")
@@ -593,8 +595,10 @@ async def person(pid: int, su: SessionUser = Depends(require_people), db: AsyncS
 @router.get("/devices")
 async def devices(q: str = Query("", max_length=200), source_id: uuid.UUID | None = None, filter: str = Query("", pattern="^(" + "|".join(R.DEVICE_FILTERS) + ")$"),
                   os: str = Query("", pattern=r"^(|windows|linux|mac|unknown)$"), personal: str = Query("", pattern=r"^(|yes|no)$"), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                  cols: BiDeviceColumns = Depends(), su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
-    return await R.devices(db, q=q, source_id=source_id, flt=filter, os_family=os, personal=personal, offset=offset, limit=limit, pd=True, can_source=su.can_use_source, cols=cols)
+                  sort: str = Query("", max_length=20), desc: bool = False, cols: BiDeviceColumns = Depends(),
+                  su: SessionUser = Depends(require_people), db: AsyncSession = Depends(get_db)):
+    return await R.devices(db, q=q, source_id=source_id, flt=filter, os_family=os, personal=personal, offset=offset, limit=limit,
+                           pd=True, can_source=su.can_use_source, cols=cols, sort=sort, desc=desc)
 
 
 @router.get("/devices/{did}")

@@ -56,7 +56,7 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
     totals = await asyncio.gather(*(count(i) for i in range(len(sources))))
     buffers = [deque() for _ in sources]
     cursor = [0] * len(sources)
-    column = sort if sort in {"name", "publisher", "version", "first_seen"} else "name"
+    column = "sort_value" if sort in ("installs", "hosts") else sort if sort in {"name", "publisher", "version", "first_seen"} else "name"
 
     async def refill(i):
         size = min(max(100, limit), totals[i] - cursor[i])
@@ -73,7 +73,7 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
 
     def order(i):
         value = buffers[i][0].get(column)
-        key = (value is not None, (value or "").encode("utf-16-le")) if column != "first_seen" else (value is not None, value)
+        key = (value is not None, (value or "").encode("utf-16-le")) if column in ("name", "publisher", "version") else (value is not None, value)
         return key, -i if desc else i
 
     await asyncio.gather(*(refill(i) for i in range(len(sources))))

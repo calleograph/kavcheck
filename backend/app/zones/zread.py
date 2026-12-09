@@ -225,9 +225,13 @@ async def hosts_page(db: AsyncSession, zid: str, sids: list[uuid.UUID] | None, *
     if sort == "risk":
         order = x.risk_order if desc else [x.ksc_w.asc(), H.k_crit.asc(), H.k_high.asc(), H.k_total.asc(), x.ext_w.asc(), x.prob_n.asc(), x.e_total.asc(), func.lower(H.name).desc()]
     else:
-        order = {"name": [func.lower(H.name).asc() if desc else func.lower(H.name).desc()], "ip": [H.ip_num.desc() if desc else H.ip_num.asc(), func.lower(H.name)],
-                 "last_connected": [H.last_connected.desc() if desc else H.last_connected.asc()], "vulns": [H.k_total.desc() if desc else H.k_total.asc(), x.e_total.desc() if desc else x.e_total.asc()]}[sort]
-    q = select(H, ZcHostZone.zone_id, func.count().over().label("_total")).select_from(_joined()).where(and_(*cond)).order_by(*order, H.host_id).offset(offset).limit(limit)
+        cols = {"name": [func.lower(H.name)], "ip": [H.ip_num], "os": [func.lower(H.os)], "online": [H.online],
+                "last_connected": [H.last_connected], "vulns": [H.k_total, x.e_total], "protection": [x.prob_n]}[sort]
+        descending = not desc if sort == "name" else desc  # имя существующий API считает в обратном направлении
+        order = [(c.desc() if descending else c.asc()).nulls_last() for c in cols]
+        if sort == "ip":
+            order.append(func.lower(H.name))
+    q = select(H, ZcHostZone.zone_id, func.count().over().label("_total")).select_from(_joined()).where(and_(*cond)).order_by(*order, H.source_id, H.host_id).offset(offset).limit(limit)
     rows = (await db.execute(q)).all()
     if rows:
         total = int(rows[0]._total)

@@ -163,11 +163,11 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
                 {canEdit && <th className="check"><span className="sr-only">Выбор</span></th>}
                 <SortTh k="name" label="Программа" sort={sort} desc={desc} onSort={onSort} />
                 <SortTh k="publisher" label="Производитель" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-                <th className="hide-sm col-branches">Ветки</th>
+                <SortTh k="branches" label="Ветки" sort={sort} desc={desc} onSort={onSort} className="hide-sm col-branches" />
                 <SortTh k="versions" label="Версий" sort={sort} desc={desc} onSort={onSort} className="num" />
-                <th className="hide-sm">Новейшая<span className="sub">старейшая</span></th>
+                <SortTh k="latest" label="Новейшая / старейшая" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
                 <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" />
-                <th className="hide-sm" title="Известные уязвимости по внешним базам (NVD, CISA KEV, OSV, БДУ) для установленных версий; подтверждённые KSC — в разделе «Уязвимости»">Уязвимости</th>
+                <SortTh k="vulnerabilities" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
                 <th><span className="sr-only">Действия</span></th></tr></thead>
               <tbody>
                 <VirtualRows list={view} colSpan={canEdit ? 9 : 8} estimate={46} row={({ item: p, member, self }) => {
@@ -238,9 +238,11 @@ export function PublishersView({ ctx }: { ctx: Ctx }) {
   const [report, setReport] = useState(false);
   const canReport = ctx.me.user.role !== "viewer";
   const [q, setQ] = useKept("publishers.q", ""); const [applied, setApplied] = useState(q);
+  const [{ sort, desc }, setSort] = useKept("publishers.sort", { sort: "max_hosts", desc: true });
+  const onSort = (k: string) => setSort({ sort: k, desc: sort === k ? !desc : k === "max_hosts" || k === "products" });
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${scope}`, [applied, columns.key],
-    (offset, limit) => api.catalog.publishers({ ...columns.values, q: applied, offset, limit }, scope) as unknown as Promise<Chunk<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
+  const list = useInfinite<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>(`publishers:${scope}`, [applied, columns.key, sort, desc],
+    (offset, limit) => api.catalog.publishers({ ...columns.values, q: applied, offset, limit, sort, desc }, scope) as unknown as Promise<Chunk<ScopedSource & { publisher_key: string; publisher: string; products: number; top: string[]; max_hosts: number }>>);
   const open = (key: string, sourceId?: string) => setSp((p) => { p.set("tab", "catalog"); p.set("publisher", key); if (sourceId) p.set("source", sourceId); return p; });
   return (
     <>
@@ -255,7 +257,12 @@ export function PublishersView({ ctx }: { ctx: Ctx }) {
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={4} /> : (
           <table className="table virt">
-            <thead><tr><th>Производитель</th><th className="num">Продуктов</th><th>Основные продукты</th><th className="num">Компьютеров у самого распространённого</th></tr></thead>
+            <thead><tr>
+              <SortTh k="publisher" label="Производитель" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="products" label="Продуктов" sort={sort} desc={desc} onSort={onSort} className="num" />
+              <SortTh k="top" label="Основные продукты" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="max_hosts" label="Компьютеров у самого распространённого" sort={sort} desc={desc} onSort={onSort} className="num" />
+            </tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={4} estimate={38} row={(p) => (
                 <tr className="clickable" onClick={() => open(p.publisher_key, p.source_id)}>
@@ -268,7 +275,7 @@ export function PublishersView({ ctx }: { ctx: Ctx }) {
       </div>
       <ListFoot list={list} />
       {report && <QuickReportPanel kind="quick_catalog" title="Производители программ" options={{ scope: false }}
-        params={{ ...columns.values, view: "publishers", q: applied }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : scope ? [scope] : []}
+        params={{ ...columns.values, view: "publishers", q: applied, publisher_sort: sort, publisher_desc: desc }} sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : scope ? [scope] : []}
         activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(false)} />}
     </>
   );

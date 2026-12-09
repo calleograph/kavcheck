@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ApiError, type ZoneCacheSettings, type ZoneCacheStatus } from "../../api";
 import { Icon } from "../../components/Icons";
@@ -66,17 +67,17 @@ export default function CacheAdmin() {
 
       <div className="card flush"><div className="card-head"><h2>Источники KSC</h2></div>
         {!st.sources.length ? <Empty icon="database" title="Нет подключённых источников">Добавьте источник KSC в разделе «Источники данных».</Empty> : (
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Источник</th><th>Данные от</th><th className="num">Компьютеров</th><th className="num">Обнаружений</th><th>Длительность</th><th>Состояние</th></tr></thead>
-            <tbody>{st.sources.map((s) => <tr key={s.id}><td>{s.name}</td><td>{s.built_at ? fmt(s.built_at) : "не рассчитано"}</td><td className="num">{num(s.hosts)}</td><td className="num">{num(s.detections)}{s.agg_only ? " (счётчики)" : ""}</td><td>{dur(s.duration_ms)}</td>
-              <td>{s.error ? <span className="warn-text" title={s.error}>ошибка: {s.error.slice(0, 120)}</span> : s.progress ? s.progress : s.newer ? <span className="muted">есть более свежие данные KSC</span> : s.gen ? <span className="ok-text">актуально</span> : "ожидает первого расчёта"}</td></tr>)}</tbody></table></div>)}
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Источник</th><th>Данные от</th><th className="num">Компьютеров</th><th className="num">Обнаружений</th><th>Длительность</th><th>Состояние</th></tr></thead>
+            <tbody>{st.sources.map((s) => <tr key={s.id}><td>{s.name}</td><td>{s.built_at ? fmt(s.built_at) : "не рассчитано"}</td><td className="num">{num(s.hosts)}</td><td className="num">{num(s.detections)}{s.agg_only ? " (счётчики)" : ""}</td><td data-sort={s.duration_ms}>{dur(s.duration_ms)}</td>
+              <td>{s.error ? <span className="warn-text" title={s.error}>ошибка: {s.error.slice(0, 120)}</span> : s.progress ? s.progress : s.newer ? <span className="muted">есть более свежие данные KSC</span> : s.gen ? <span className="ok-text">актуально</span> : "ожидает первого расчёта"}</td></tr>)}</tbody></StaticTable></div>)}
       </div>
 
       <div className="card flush"><div className="card-head"><h2>Последние задания</h2></div>
         {!st.jobs.length ? <p className="muted small pad-help">Заданий пока не было.</p> : (
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Задание</th><th>Запросил</th><th>Создано</th><th>Длительность</th><th>Результат</th></tr></thead>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Задание</th><th>Запросил</th><th>Создано</th><th>Длительность</th><th>Результат</th></tr></thead>
             <tbody>{st.jobs.map((j) => <tr key={j.id}><td>{j.kind_ru}{j.zone_id && j.zone_id !== "none" ? "" : ""}<span className="sub">{j.trigger === "nightly" ? "по расписанию" : j.trigger === "initial" ? "первый расчёт" : j.trigger === "auto" ? "после изменения зон или решений" : "вручную"}</span></td><td>{j.requested_by || "—"}</td><td>{fmt(j.requested_at)}</td>
               <td>{j.started_at && j.finished_at ? dur(new Date(j.finished_at).getTime() - new Date(j.started_at).getTime()) : "—"}</td>
-              <td>{j.status === "failed" ? <span className="bad-text" title={j.error ?? ""}>ошибка: {(j.error ?? "").slice(0, 100)}</span> : <>{JOB_STATUS[j.status]}{j.error ? <span className="sub warn-text" title={j.error}>{j.error.slice(0, 90)}</span> : null}</>}</td></tr>)}</tbody></table></div>)}
+              <td>{j.status === "failed" ? <span className="bad-text" title={j.error ?? ""}>ошибка: {(j.error ?? "").slice(0, 100)}</span> : <>{JOB_STATUS[j.status]}{j.error ? <span className="sub warn-text" title={j.error}>{j.error.slice(0, 90)}</span> : null}</>}</td></tr>)}</tbody></StaticTable></div>)}
       </div>
     </div>
   );

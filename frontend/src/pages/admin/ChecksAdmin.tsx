@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type PtCheck, type PtEngine } from "../../api";
 import { ConfirmDialog } from "../../components/Dialogs";
@@ -87,7 +88,7 @@ export default function ChecksAdmin() {
           extra={<AdminReportButton view="pt_checks" title="Каталог проверок" disabled={!data?.total}
             params={{ check_columns: { ...Object.fromEntries(Object.entries(columns).filter(([, value]) => value)), engine, category, policy, state, q } }} />} />
         {!data ? <SkelRows rows={8} cols={7} /> : !data.items.length ? <Empty icon="search" title="Проверок нет">Измените условия поиска или загрузите шаблоны.</Empty> : (
-          <div className="table-scroll"><table className="table compact">
+          <div className="table-scroll"><StaticTable className="table compact">
             <thead><tr><th>Движок</th><th>Категория</th><th>Проверка</th><th>Критичность</th><th>Протокол</th><th>Воздействие</th><th>Политика</th><th>Состояние</th><th>Обновлена</th></tr></thead>
             <tbody>{data.items.map((c) => (
               <tr key={`${c.engine}:${c.id}`}>
@@ -98,7 +99,7 @@ export default function ChecksAdmin() {
                 <td><button type="button" className={`btn mini ${c.state === "allowed" ? "" : "ghost"}`} disabled={c.policy === "forbidden"} onClick={() => toggle(c)} aria-pressed={c.state === "allowed"}
                   title={c.decided_by ? `Решение: ${c.decided_by}` : "Решение по политике"}>{c.state === "allowed" ? "Разрешена" : "Заблокирована"}</button></td>
                 <td className="small">{fmt(c.updated_at)}</td>
-              </tr>))}</tbody></table></div>)}
+              </tr>))}</tbody></StaticTable></div>)}
         {data && <div className="row"><span className="muted small">Найдено: {num(data.total)} · страница {page + 1} из {pages}</span><div className="spacer" />
           <button className="btn mini" disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</button><button className="btn mini" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Вперёд</button></div>}
       </section>

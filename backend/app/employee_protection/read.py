@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter, defaultdict
-from sqlalchemy import BigInteger, String, and_, cast, func, or_, select, tuple_
+from sqlalchemy import BigInteger, String, and_, case, cast, func, or_, select, tuple_
 
 from ..models import EmployeeProtectionDevice as D
 from ..models import EmployeeProtectionLink as L
@@ -133,6 +133,7 @@ class Selection:
         self.people = p
         self.devices = [D.generation == generation, D.id.in_(select(self.pairs.c.device_id))]
         self.generation = generation
+        self.sort, self.desc = f.table_sort, f.table_desc
 
 
 async def snapshot(db, *, current=None):
@@ -183,6 +184,12 @@ async def diagnostics(db, *, source_id="", q="", offset=0, limit=None, columns=N
                for key, low, high in ranges if low is not None or high is not None):
             continue
         rows.append(row)
+    sort = columns.get("diagnostic_sort", "source_name")
+    present = [row for row in rows if row[sort] is not None]
+    def order(row):
+        value = row[sort]
+        return value.casefold() if isinstance(value, str) else value
+    rows = sorted(present, key=order, reverse=columns.get("diagnostic_desc", False)) + [row for row in rows if row[sort] is None]
     return {**meta, "total": len(rows), "items": rows[offset: offset + limit] if limit is not None else rows[offset:]}
 
 
@@ -259,7 +266,29 @@ async def count(db, selection: Selection, view: str) -> int:
 
 async def rows(db, selection: Selection, view: str, offset: int, limit: int) -> list[dict]:
     table, where = (P, selection.people) if view == "employees" else (D, selection.devices)
-    ordered = select(table.data).where(*where).order_by(func.lower(_val(table, "name")), table.id).offset(offset).limit(limit)
+    name = func.lower(_val(table, "name"))
+    key = selection.sort
+    order = name
+    if key == "status":
+        labels = classify.EMPLOYEE_LABELS if view == "employees" else classify.DEVICE_LABELS
+        order = case((_val(table, "reason") == "workplace_review", "Рабочее место требует проверки"),
+                     else_=case(labels, value=_val(table, "status")))
+    elif view == "employees" and key in ("department", "login", "last_seen"):
+        order = func.lower(func.nullif(_val(table, key), ""))
+    elif view == "employees" and key == "device_count":
+        order = table.data[key].as_integer()
+    elif view == "devices" and key in ("os", "av_product", "last_connected"):
+        order = func.lower(func.nullif(_val(table, key), ""))
+    elif view == "devices" and key == "assignment":
+        order = func.lower(func.coalesce(D.data["assignment"]["employee_name"].as_string(),
+                                         case((_val(D, "shared_reason") != "", "Общее устройство"), else_="Сотрудник не закреплён")))
+    elif view == "devices" and key == "employees":
+        pairs = selection.pairs.c
+        order = (select(func.min(func.lower(_val(P, "name")))).select_from(selection.pairs)
+                 .join(P, and_(P.id == pairs.person_id, P.generation == selection.generation))
+                 .where(pairs.device_id == D.id).correlate(D).scalar_subquery())
+    ordered = (select(table.data).where(*where).order_by((order.desc() if selection.desc else order.asc()).nulls_last(), name, table.id)
+               .offset(offset).limit(limit))
     out = list(await db.scalars(ordered))
     if view == "employees" or not out:
         return out
@@ -287,10 +316,18 @@ async def workplace_count(db, selection):
 
 async def workplace_rows(db, selection, offset, limit, *, include_network=True):
     pairs = selection.pairs.c
+    employee_name, device_name = func.lower(_val(P, "name")), func.lower(_val(D, "name"))
+    assessment = case(
+        (pairs.assessment["assignment_basis"].as_string() != "", 5),
+        else_=case({"confirmed": 4, "likely": 3, "possible": 2, "rejected": 1},
+                   value=pairs.assessment["confidence"].as_string(), else_=3),
+    )
+    order = {"workplace_device": device_name, "workplace_confidence": assessment}.get(selection.sort, employee_name)
     q = (select(P.data, D.data, pairs.evidence, pairs.assessment).select_from(selection.pairs)
          .join(P, and_(P.id == pairs.person_id, P.generation == selection.generation))
          .join(D, and_(D.id == pairs.device_id, D.generation == selection.generation))
-         .order_by(func.lower(_val(P, "name")), P.id, func.lower(_val(D, "name")), D.id).offset(offset).limit(limit))
+         .order_by(order.desc() if selection.desc else order.asc(), employee_name, P.id, device_name, D.id)
+         .offset(offset).limit(limit))
     rows = [{"id": f"{person['id']}|{device['id']}", "employee": person, "device": device, "evidence": evidence, "confidence": "likely",
              "primary": person.get("primary_device_id") == device["id"],
              "decision": None, **assessment} for person, device, evidence, assessment in await db.execute(q)]

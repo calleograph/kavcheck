@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { AdminReportButton } from "../../components/QuickReport";
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -65,13 +66,13 @@ export default function ComponentsAdmin() {
       {rows.length === 0 && <Empty icon="search" title="Компонентов по этим условиям нет" />}
       {groups.map((g) => (
         <section key={g} className="card"><h2>{g}</h2>
-          <div className="table-scroll"><table className="table compact"><thead><tr><th>Компонент</th><th>Работает</th><th>Установлена</th><th>Доступна</th><th>Статус</th></tr></thead>
+          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Компонент</th><th>Работает</th><th>Установлена</th><th>Доступна</th><th>Статус</th></tr></thead>
             <tbody>{rows.filter((r) => r.group === g).map((r) => (
               <tr key={r.key} className="clickable" tabIndex={0} onClick={() => setOpen(r)} onKeyDown={(e) => { if (e.key === "Enter") setOpen(r); }}>
                 <td><b>{r.title}</b><span className="sub">{r.purpose}</span></td>
                 <td>{r.running === null ? "—" : r.running ? <span className="badge ok">да</span> : <span className="badge warn">нет</span>}</td>
                 <td className="mono small">{r.installed ?? "—"}</td><td className="mono small">{r.latest ?? "—"}</td>
-                <td><span className={`badge ${TONE[r.status]}`}>{r.status_ru}</span>{r.status === "deferred" && r.why && <span className="sub small">{r.why.slice(0, 90)}{r.why.length > 90 ? "…" : ""}</span>}</td></tr>))}</tbody></table></div>
+                <td><span className={`badge ${TONE[r.status]}`}>{r.status_ru}</span>{r.status === "deferred" && r.why && <span className="sub small">{r.why.slice(0, 90)}{r.why.length > 90 ? "…" : ""}</span>}</td></tr>))}</tbody></StaticTable></div>
         </section>))}
       {open && (
         <Modal title={open.title} side lede={open.purpose} onClose={() => setOpen(null)}>

@@ -6,8 +6,9 @@ import { ConfirmDialog, Modal } from "./Dialogs";
 import { FilterBar, FilterRange } from "./FilterBar";
 import { ListFoot, VirtualRows, useInfinite, useKept, usePanel, type Chunk } from "./Infinite";
 import { QuickReportPanel } from "./QuickReport";
+import { useTableOrder } from "./TableSort";
 import { workplaceDeviceHref } from "./WorkplaceLink";
-import { Empty, SkelRows } from "./ui";
+import { Empty, SkelRows, SortTh } from "./ui";
 
 const PATH = "/employee-protection/workplaces";
 const CONFIDENCE = { confirmed: "Подтверждённая", likely: "Высокая вероятность", possible: "Предполагаемая", rejected: "Отклонена" } as const;
@@ -117,7 +118,9 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
   const [error, setError] = useState("");
   const [report, setReport] = usePanel<Record<string, unknown>>("workplaces");
   const scope = { inventory, asset_id: assetId };
-  const filters = { ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)), q: search, confidence, employee_id: employeeId, device_id: deviceId, ...scope };
+  const { sort, desc, onSort } = useTableOrder("name");
+  const filters = { ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)), q: search, confidence, employee_id: employeeId, device_id: deviceId,
+    ...scope, table_sort: sort, table_desc: desc };
   const list = useInfinite<Workplace>(`workplaces:${Boolean(inventory)}:${assetId ?? ""}:${employeeId ?? ""}:${deviceId ?? ""}`, [filters],
     (offset, limit) => req<Chunk<Workplace>>("GET", `${PATH}${qs({ ...filters, offset, limit })}`), 50, { snapshotKey: "generation" });
   const generation = typeof list.extra?.generation === "string" ? list.extra.generation : "";
@@ -205,7 +208,10 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
     {error && !edit && <div className="alert error" role="alert"><div className="alert-body">{error}</div></div>}
     {list.initial ? <SkelRows /> : list.items.length > 0 ? <div className="table-scroll">
       <table className="table compact virt"><thead><tr>{canEdit && <th aria-label="Выбор" />}
-        <th>Сотрудник</th><th>Компьютер</th><th>Оценка и основания</th><th>Предложения по учёту</th>
+        <SortTh k="name" label="Сотрудник" sort={sort} desc={desc} onSort={onSort} />
+        <SortTh k="workplace_device" label="Компьютер" sort={sort} desc={desc} onSort={onSort} />
+        <SortTh k="workplace_confidence" label="Оценка и основания" sort={sort} desc={desc} onSort={onSort} />
+        <th>Предложения по учёту</th>
       </tr></thead><tbody><VirtualRows list={list} colSpan={canEdit ? 5 : 4} estimate={86} row={(r) => {
         const d = r.device;
         const href = workplaceDeviceHref(d, "place");

@@ -1,3 +1,4 @@
+import { StaticTable } from "../../components/TableSort";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, type ApiError, type OvalFeedInfo, type VdbAnalysisItem, type VdbAudit, type VdbJournalItem, type VdbJournalPage, type VdbMapping, type VdbSourceInfo } from "../../api";
 import { ConfirmDialog } from "../../components/Dialogs";
@@ -56,7 +57,7 @@ function Analysis() {
       <div className="card-head"><h2>Подготовленные результаты проверки</h2></div>
       <p className="muted small">Сопоставление установленного ПО с базами уязвимостей считает фоновая служба отдельным циклом (загрузки источников не ждут расчёта) и сохраняет по каждой версии программ. Карточка компьютера и отчёты показывают готовый результат с отметкой актуальности.
         Пока расчёт не завершён, уязвимости по внешним базам в карточке и отчётах не показываются — это «нет данных», а не «нет уязвимостей».</p>
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Источник KSC</th><th>Состояние</th><th>Ход расчёта</th><th>Последний расчёт</th><th className="num">Строк</th><th>Длительность</th><th /></tr></thead><tbody>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Источник KSC</th><th>Состояние</th><th>Ход расчёта</th><th>Последний расчёт</th><th className="num">Строк</th><th>Длительность</th><th /></tr></thead><tbody>
         {items.map((a) => { const [label, tone] = AN_STATE[a.state] ?? [a.state, ""]; const p = a.progress; const pct = p && p.total ? Math.min(100, Math.floor((100 * p.done) / p.total)) : 0; return (
           <tr key={a.source_id}>
             <td>{a.source}</td>
@@ -66,7 +67,7 @@ function Analysis() {
             <td>{dt(a.built_at)}</td><td className="num">{num(a.hits)}</td><td>{a.duration_ms ? dur(Math.round(a.duration_ms / 1000)) : "—"}</td>
             <td><div className="an-actions"><button className="btn" onClick={() => doAudit(a.source_id)} aria-busy={auditBusy === a.source_id} disabled={!!auditBusy}>Аудит применения</button>
               <button className="btn" onClick={() => run(a.source_id)} disabled={a.state === "updating"}>Пересчитать</button></div></td></tr>); })}
-      </tbody></table></div>
+      </tbody></StaticTable></div>
       <div className="row"><button className="btn" onClick={() => run()}>Пересчитать все</button>{toast}</div>
       {audit && <AuditView a={audit} onClose={() => setAudit(null)} />}
     </section>
@@ -78,9 +79,9 @@ function AuditView({ a, onClose }: { a: VdbAudit; onClose: () => void }) {
   return (
     <div className="stack" role="region" aria-label={`Аудит применения: ${a.source}`}>
       <div className="row"><h3>Аудит применения: {a.source}</h3><div className="spacer" /><span className="muted small">{dt(a.at)} · ошибок {a.counts.error ?? 0}, замечаний {a.counts.warn ?? 0}, в порядке {a.counts.ok ?? 0}</span><button className="btn" onClick={onClose}>Закрыть</button></div>
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Проверка</th><th>Итог</th><th>Подробности</th></tr></thead><tbody>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Проверка</th><th>Итог</th><th>Подробности</th></tr></thead><tbody>
         {a.checks.map((c) => <tr key={c.key}><td>{c.title}</td><td><span className={`badge ${LEVEL_TONE[c.status] ?? ""}`}>{lab[c.status]}</span></td><td>{c.detail}</td></tr>)}
-      </tbody></table></div>
+      </tbody></StaticTable></div>
     </div>
   );
 }
@@ -109,7 +110,7 @@ function VdbJournalView() {
         <label className="small jf-live"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> обновлять</label>
       </div>
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Время</th><th>Уровень</th><th>Вид</th><th>Источник</th><th>Событие</th></tr></thead><tbody>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Время</th><th>Уровень</th><th>Вид</th><th>Источник</th><th>Событие</th></tr></thead><tbody>
         {items.map((e) => (
           <Fragment key={e.id}>
             <tr onClick={() => e.details && setOpen(open === e.id ? null : e.id)} style={{ cursor: e.details ? "pointer" : undefined }}>
@@ -120,7 +121,7 @@ function VdbJournalView() {
             {open === e.id && e.details && <tr><td colSpan={5}><pre className="code-block" style={{ whiteSpace: "pre-wrap", margin: 0 }}>{JSON.stringify(e.details, null, 2)}</pre></td></tr>}
           </Fragment>))}
         {!items.length && page && <tr><td colSpan={5} className="muted">Записей нет по выбранным условиям.</td></tr>}
-      </tbody></table></div>
+      </tbody></StaticTable></div>
       {(more.length ? more.length >= 100 : page?.next_before) ? <div className="row"><button className="btn" onClick={next}>Показать ещё</button></div> : null}
     </section>
   );
@@ -233,8 +234,8 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
       {s.enabled && s.requested && s.status !== "running" && <div className={`alert ${s.requested_at && Date.now() - new Date(s.requested_at).getTime() > 600000 ? "warn" : "info"}`} role="status"><Icon name="clock" /><div className="alert-body">Загрузка в очереди{s.requested_at ? ` с ${dt(s.requested_at)}` : ""}: фоновая служба начнёт её в течение минуты.
           {s.requested_at && Date.now() - new Date(s.requested_at).getTime() > 600000 ? " Ожидание дольше обычного — проверьте журнал ниже: возможно, служба перезапускается или недоступна." : ""}</div></div>}
       {s.attempts.length > 0 && <details className="disclosure" open={!!s.last_error}><summary>Попытки последней загрузки ({s.attempts.length})</summary>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Канал</th><th>Результат</th><th className="num">Записей</th><th className="num">с</th><th>Причина</th></tr></thead>
-          <tbody>{s.attempts.map((a, i) => <tr key={i}><td>{a.title}</td><td>{a.ok ? <span className="badge ok">успех</span> : <span className="badge err">ошибка</span>}</td><td className="num">{num(a.records)}</td><td className="num">{(a.ms / 1000).toFixed(1)}</td><td className="small">{a.error || "—"}</td></tr>)}</tbody></table></div>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Канал</th><th>Результат</th><th className="num">Записей</th><th className="num">с</th><th>Причина</th></tr></thead>
+          <tbody>{s.attempts.map((a, i) => <tr key={i}><td>{a.title}</td><td>{a.ok ? <span className="badge ok">успех</span> : <span className="badge err">ошибка</span>}</td><td className="num">{num(a.records)}</td><td className="num">{(a.ms / 1000).toFixed(1)}</td><td className="small">{a.error || "—"}</td></tr>)}</tbody></StaticTable></div>
         <p className="muted small">Каналы пробуются по порядку: при ошибке первого загрузка продолжается вторым; действующая база заменяется только после полной проверки.</p></details>}
       {s.last_error && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body"><b>Последняя ошибка:</b> {s.last_error}{s.records > 0 && <> Используется последняя корректная копия ({num(s.records)} записей).</>}</div></div>}
       <div className="form">
@@ -272,10 +273,10 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         </div>
       </div>
       {s.runs.length > 0 && <details className="disclosure"><summary>История загрузок</summary>
-        <div className="table-scroll"><table className="table compact"><thead><tr><th>Начало</th><th>Запуск</th><th>Канал</th><th>Результат</th><th className="num">Получено</th><th className="num">Изменено</th><th className="num">с</th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Начало</th><th>Запуск</th><th>Канал</th><th>Результат</th><th className="num">Получено</th><th className="num">Изменено</th><th className="num">с</th></tr></thead>
           <tbody>{s.runs.map((r, i) => <tr key={i}><td className="nowrap">{fmt(r.started_at)}</td><td>{{ schedule: "по расписанию", manual: "вручную", file: "из файла" }[r.trigger] ?? r.trigger}</td><td className="small">{r.channel ? CHANNEL_NAME[r.channel] ?? r.channel : "—"}</td>
             <td>{r.status === "ok" ? <span className="badge ok">успех</span> : r.status === "running" ? <span className="badge accent">идёт</span> : <span className="badge err" title={r.error ?? ""}>ошибка</span>}{r.error && <span className="sub small">{r.error.slice(0, 120)}</span>}</td>
-            <td className="num">{num(r.fetched)}</td><td className="num">{num(r.changed)}</td><td className="num">{r.duration_ms != null ? (r.duration_ms / 1000).toFixed(1) : "—"}</td></tr>)}</tbody></table></div></details>}
+            <td className="num">{num(r.fetched)}</td><td className="num">{num(r.changed)}</td><td className="num">{r.duration_ms != null ? (r.duration_ms / 1000).toFixed(1) : "—"}</td></tr>)}</tbody></StaticTable></div></details>}
       {confirm && <ConfirmDialog title="Вернуть предыдущую копию?" confirmLabel="Вернуть" danger={false} body={<p>Действующие данные источника «{s.title}» будут заменены предыдущей полной копией; текущая останется как резервная.</p>}
         onClose={() => setConfirm(false)} onConfirm={async () => { try { await api.vdb.restore(s.key); show("Предыдущая копия возвращена"); onChanged(); } catch (e) { show((e as ApiError).message, "error"); } }} />}
       {toast}
@@ -304,10 +305,10 @@ function Mappings() {
         <div className="form-actions"><button type="button" className="btn" onClick={add} disabled={!f.product.trim() || !f.catalog.trim()}><Icon name="plus" />Добавить</button></div></div>
       <div className="table-scroll">
         {!items ? <SkelRows rows={3} cols={4} /> : (
-          <table className="table compact"><thead><tr><th>Производитель / продукт</th><th>Действие</th><th>Продукт каталога</th><th className="hide-sm">Кто и когда</th><th><span className="sr-only">Удалить</span></th></tr></thead>
+          <StaticTable className="table compact"><thead><tr><th>Производитель / продукт</th><th>Действие</th><th>Продукт каталога</th><th className="hide-sm">Кто и когда</th><th><span className="sr-only">Удалить</span></th></tr></thead>
             <tbody>{items.map((m) => <tr key={m.id}><td className="mono">{m.vendor_key || "*"} / {m.product_key}</td><td>{m.action === "map" ? <span className="badge ok">считать</span> : <span className="badge warn">исключить</span>}</td><td className="mono">{m.catalog_key}</td>
               <td className="small hide-sm">{m.created_by} · {fmt(m.created_at)}</td><td className="actions"><button className="btn mini ghost icon" aria-label="Удалить решение" onClick={async () => { await api.vdb.removeMapping(m.id); void load(); }}><Icon name="trash" size={15} /></button></td></tr>)}
-              {!items.length && <tr><td colSpan={5}><Empty icon="sliders" title="Решений нет">Сопоставление работает автоматически; добавляйте решения, если находите ложные или пропущенные совпадения.</Empty></td></tr>}</tbody></table>)}
+              {!items.length && <tr><td colSpan={5}><Empty icon="sliders" title="Решений нет">Сопоставление работает автоматически; добавляйте решения, если находите ложные или пропущенные совпадения.</Empty></td></tr>}</tbody></StaticTable>)}
       </div>
       {toast}
     </section>

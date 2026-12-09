@@ -75,7 +75,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   }, [list.initial]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const setParams = (kv: Record<string, string>, show = false) => { setSp((p) => { for (const [k, v] of Object.entries(kv)) { if (v) p.set(k, v); else p.delete(k); } return p; }); if (show) reveal(); };
-  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
+  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(!["name", "av", "rtp"].includes(k)); } };
   const s = data?.summary;
   const count = (k: ProblemKey) => s?.problems.find((p) => p.key === k)?.hosts ?? 0;
   const pct = (n: number) => (s?.hosts ? Math.round((n / s.hosts) * 100) : 0);
@@ -194,7 +194,8 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(list.items.map((h) => h.host_id))} some={sel.someOf(list.items.map((h) => h.host_id))} onToggle={() => sel.toggleMany(list.items.map((h) => h.host_id))} /><ExpandTh />
-              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><th>Онлайн</th><th>Защитный продукт</th><th className="hide-sm">Постоянная защита</th>
+              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="online" label="Онлайн" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="av" label="Защитный продукт" sort={sort} desc={desc} onSort={onSort} /><SortTh k="rtp" label="Постоянная защита" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="bases" label="Базы" sort={sort} desc={desc} onSort={onSort} /><SortTh k="scan" label="Полная проверка" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
               <SortTh k="risk" label="Проблемы" sort={sort} desc={desc} onSort={onSort} /><SortTh k="last_connected" label="Подключение к KSC" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /></tr></thead>
             <VirtualRows group list={list} colSpan={10} estimate={52} row={(h) => {
@@ -237,7 +238,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
       {report && <QuickReportPanel kind="quick_protection" title={report === "sel" ? `Состояние защиты: выбранные компьютеры (${sel.count})` : `Состояние защиты: ${problem && problem !== "ok" ? pTitle : "все компьютеры списка"}`}
         lede={report === "all" ? "Условия берутся из текущих фильтров страницы" : undefined} options={{ scope: true, zoneFilter: true }} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
         params={{ ...filters, problem, hw_level: hwLevel, product, build, bases_days: Number(basesDays), scan_days: Number(scanDays), q: applied.q || null, group_contains: applied.group || null,
-          include_inactive: all, zone: zone || undefined, online_only: scopedOnline && s?.online_data !== false, host_ids: report === "sel" ? sel.ids : [] }} />}
+          include_inactive: all, zone: zone || undefined, online_only: scopedOnline && s?.online_data !== false, protection_sort: sort, protection_desc: desc, host_ids: report === "sel" ? sel.ids : [] }} />}
       <p className="muted small mt-sm">Сведения — из последних отчётов Агентов администрирования в KSC; время — UTC, показано в вашем часовом поясе. «Нет антивируса» означает, что KSC не получал от Агента сведений о защитном продукте Kaspersky.</p>
     </section>
   );

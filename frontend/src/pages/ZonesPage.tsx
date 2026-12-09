@@ -1,3 +1,4 @@
+import { StaticTable } from "../components/TableSort";
 import { FilterBar, FilterRange } from "../components/FilterBar";
 import { useEffect, useMemo, useState } from "react";
 import { CompactList } from "../components/CompactList";
@@ -73,7 +74,7 @@ function ZoneList({ ctx }: { ctx: Ctx }) {
     const t = window.setTimeout(() => { api.zones.overview({ q, state, sort, desc, responsible, ...ranges }).then((r) => live && setData(r)).catch((e) => live && setErr((e as ApiError).message)); }, 200);
     return () => { live = false; window.clearTimeout(t); };
   }, [q, state, sort, desc, force, responsible, ranges]);
-  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name"); } };
+  const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(!["name", "responsible", "os"].includes(k)); } };
   return (<>
     <FilterBar search={{ value: q, onChange: setQ, placeholder: "Зона или ответственный", label: "Поиск зоны" }}
       primary={<Segmented label="Состояние" value={state} onChange={setState} options={[["", "Все"], ["critical", "Критические"], ["vulns", "Уязвимости"], ["protection", "Защита"], ["ok", "Без проблем"]]} />}
@@ -101,9 +102,11 @@ function ZoneList({ ctx }: { ctx: Ctx }) {
           Зона — группа компьютеров по сетям или группам KSC с назначенными ответственными. Все компьютеры сейчас в категории «Без ответственного»: {num(data.totals.unassigned)}. Зоны можно создать вручную или загрузить из CSV.</Empty>
       ) : (
         <table className="table compact zones-table">
-          <thead><tr><SortTh k="name" label="Зона" sort={sort} desc={desc} onSort={onSort} /><th className="hide-sm">Ответственные</th><SortTh k="hosts" label="Всего" sort={sort} desc={desc} onSort={onSort} className="num" /><th className="num" title={`Связывались с KSC за ${data.activity_days} сут`}>Активных</th>
-            <th className="num hide-sm" title="Флаг KSC «видимо в сети» сейчас">В сети</th><SortTh k="critical" label="Критич." sort={sort} desc={desc} onSort={onSort} className="num" /><th className="num hide-sm" title="Высокие и предупреждения, без критических">Др. уязв.</th><SortTh k="protection" label="Защита" sort={sort} desc={desc} onSort={onSort} className="num" />
-            <SortTh k="problems" label="Проблемных" sort={sort} desc={desc} onSort={onSort} className="num" />{data.items.some((z) => z.eol) && <th className="num hide-sm" title="Устройства зоны, у которых закончилась поддержка программы или ОС (EOL). Отдельный тип проблем: в «Проблемных» и CVE не входит">EOL</th>}<th className="hide-sm">Состояние</th></tr></thead>
+          <thead><tr>{[["name", "Зона"], ["responsible", "Ответственные", "hide-sm"], ["hosts", "Всего", "num"],
+            ["active", "Активных", "num"], ["online", "В сети", "num hide-sm"], ["critical", "Критич.", "num"],
+            ["other", "Др. уязв.", "num hide-sm"], ["protection", "Защита", "num"], ["problems", "Проблемных", "num"],
+            ...(data.items.some((z) => z.eol) ? [["eol", "EOL", "num hide-sm"]] : []), ["state", "Состояние", "hide-sm"]]
+            .map(([k, label, cls]) => <SortTh key={k} k={k} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} />)}</tr></thead>
           <tbody>{data.items.map((z) => (
             <tr key={z.id} className="clickable" onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) navigate(`/zones/${z.id}`); }}>
               <td><Link to={`/zones/${z.id}`} className="strong-link">{z.name}</Link>{!z.enabled && <span className="badge outline"> выключена</span>}{z.conflicts > 0 && <span className="zone-chip warn" title="Есть спорные компьютеры"> {z.conflicts} спорных</span>}<span className="sub">{z.description || z.purpose}</span></td>
@@ -149,7 +152,7 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
   const [forced, setForced] = useState(0);
   const [qbusy, setQbusy] = useState(false); const [qerr, setQerr] = useState("");
   const list = useInfinite<ZoneHost>(`zone:${zid}`, [zid, f, sort, desc, ext, forced], (offset, limit) =>
-    api.zones.dashboard(zid, { ...f, ext, sort, desc, offset, limit }) as unknown as Promise<Chunk<ZoneHost>>, 50);
+    api.zones.dashboard(zid, { ...f, ext, sort, desc: sort === "name" ? !desc : desc, offset, limit }) as unknown as Promise<Chunk<ZoneHost>>, 50);
   const d = list.extra as Omit<ZoneDash, "items" | "total"> | null;
   const jobActive = !!d?.freshness.job && (d.freshness.job.status === "queued" || d.freshness.job.status === "running");
   useEffect(() => {          // пока идёт пересчёт, ход читается лёгким запросом; по завершении таблица и показатели перечитываются один раз
@@ -245,9 +248,9 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
         {list.initial ? <SkelRows cols={8} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(list.items.map(key))} some={sel.someOf(list.items.map(key))} onToggle={() => sel.toggleMany(list.items.map(key))} />
-              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th className="hide-sm">ОС</th>
-              <SortTh k="last_connected" label="Последняя активность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th>В сети</th><SortTh k="risk" label="Критичность" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="vulns" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} /><th>Защита</th></tr></thead>
+              <SortTh k="name" label="Компьютер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="ip" label="IP" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="os" label="ОС" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
+              <SortTh k="last_connected" label="Последняя активность" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><SortTh k="online" label="В сети" sort={sort} desc={desc} onSort={onSort} /><SortTh k="risk" label="Критичность" sort={sort} desc={desc} onSort={onSort} />
+              <SortTh k="vulns" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} /><SortTh k="protection" label="Защита" sort={sort} desc={desc} onSort={onSort} /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={9} estimate={48} row={(h) => (
                 <tr className={`clickable ${sel.has(key(h)) ? "sel" : ""} ${h.active ? "" : "dim-row"}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, input, button")) setOpen({ sid: h.source_id, hid: h.host_id }); }}>
@@ -284,12 +287,12 @@ function ZoneTop({ items, at, picked, onPick }: { items: ZoneTopItem[]; at: stri
   return (
     <section className="card zone-top" aria-labelledby="zone-top-h">
       <div className="card-head"><h3 id="zone-top-h">Что исправить в первую очередь</h3><span className="muted small">программы с критическими уязвимостями на большинстве компьютеров; расчёт {fmt(at)}</span></div>
-      <div className="table-scroll"><table className="table compact">
+      <div className="table-scroll"><StaticTable className="table compact">
         <thead><tr><th>Программа</th><th className="num" title="Активных компьютеров с критическими уязвимостями программы">Компьютеры</th><th className="num hide-sm" title="Различных критических уязвимостей">Критические</th><th className="num" title="Из них в каталоге CISA KEV (используются в атаках)">CISA KEV</th></tr></thead>
         <tbody>{items.map((r) => <tr key={r.product} aria-current={picked === r.product ? "true" : undefined}>
           <td><button type="button" className="link-btn strong-link" onClick={() => onPick(r.product)} title="Показать эти компьютеры в списке ниже">{r.product}</button></td>
           <td className="num">{num(r.hosts)}</td><td className="num hide-sm">{num(r.critical)}</td><td className="num">{r.kev ? <span className="badge err">{num(r.kev)}</span> : <span className="muted">0</span>}</td></tr>)}</tbody>
-      </table></div>
+      </StaticTable></div>
       <p className="muted small">Обновление этих программ закрывает больше всего критических уязвимостей зоны; уязвимости из каталога CISA KEV уже используются в атаках. Учтены решения специалистов (исключённые и принятые риски не входят).</p>
     </section>
   );
@@ -313,17 +316,17 @@ function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx
     return key && ctx.me.user.role !== "zone" ? <Link to={`/vdb?v=${encodeURIComponent(key)}`} className="mono strong-link" title="Открыть описание и источники сведений">{o === "ext" ? r.vuln_key : r.kla_id}</Link> : <span className="mono">{r.kla_id}</span>;
   };
   const table = (items: ZoneVulnRow[], o: "ksc" | "ext") => (
-    <div className="table-scroll"><table className="table compact">
+    <div className="table-scroll"><StaticTable className="table compact">
       <thead><tr>{canSet && <th className="check" />}<th>Опасность</th><th>Уязвимость</th><th>Программа и версия</th>{o === "ext" ? <th>Результат сопоставления</th> : <th>Исправление</th>}<th>Обработка</th>{canSet && <th />}</tr></thead>
       <tbody>{items.map((r) => { const k = rk(r, o); return (
         <tr key={k}>{canSet && <td className="check"><input type="checkbox" aria-label="Выбрать" checked={pick.includes(k)} onChange={() => setPick(pick.includes(k) ? pick.filter((x) => x !== k) : [...pick, k])} /></td>}
-          <td><span className={`sev ${SEV_CLASS[r.severity]}`}>{SEV_RU[r.severity]}</span>{r.kev && <span className="badge err" title="Эксплуатация подтверждена CISA KEV"> KEV</span>}</td>
+          <td data-sort={["", "warning", "high", "critical"].indexOf(r.severity)}><span className={`sev ${SEV_CLASS[r.severity]}`}>{SEV_RU[r.severity]}</span>{r.kev && <span className="badge err" title="Эксплуатация подтверждена CISA KEV"> KEV</span>}</td>
           <td>{link(r, o)}<span className="sub small">{o === "ext" ? r.title : r.cve}</span></td>
           <td className="small">{r.product || "—"}<span className="sub mono">{r.installed_version}</span></td>
           <td className="small">{o === "ext" ? <>{r.status_ru}<span className="sub" title={r.basis}>{r.basis}</span></> : r.fix}</td>
-          <td><TriageBadge d={r.triage} />{r.triage && <button type="button" className="link-btn small" onClick={() => setHist(r.triage!.id)}> история</button>}</td>
+          <td data-sort={r.triage?.status_ru}><TriageBadge d={r.triage} />{r.triage && <button type="button" className="link-btn small" onClick={() => setHist(r.triage!.id)}> история</button>}</td>
           {canSet && <td className="nowrap"><span className="vrow-actions"><button type="button" className="btn mini" onClick={() => onTriage([target(r, o)])}>Отметить…</button></span></td>}</tr>); })}</tbody>
-    </table></div>);
+    </StaticTable></div>);
   const picked = [...rows("ksc").map((r) => ({ r, o: "ksc" as const })), ...rows("ext").map((r) => ({ r, o: "ext" as const }))].filter(({ r, o }) => pick.includes(rk(r, o)));
   return (
     <Modal side wide title={h?.name ?? "Компьютер"} onClose={onClose} guard={false}
@@ -346,10 +349,10 @@ function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx
         <div className="mt-sm">
           {tab !== "done" && (list.length ? table(list, tab) : <Empty icon="checkCircle" title="Нет обнаружений">{tab === "ksc" ? "KSC не сообщает о действующих уязвимостях на этом компьютере (с учётом решений специалистов)." : "Совпадений с внешними базами не найдено или внешние базы не включены в фильтр."}</Empty>)}
           {tab === "ext" && list.length > 0 && <p className="muted small mt-sm">Это предположения по каталогу установленного ПО и внешним базам; KSC их не подтверждает. Основание — в столбце «Результат сопоставления».</p>}
-          {tab === "done" && (done.length ? <div className="table-scroll"><table className="table compact"><thead><tr><th>Опасность</th><th>Уязвимость</th><th>Программа</th><th>Решение</th><th>Основание</th><th>Кто и когда</th></tr></thead>
-            <tbody>{done.map(({ r, o }, i) => <tr key={i}><td><span className={`sev ${SEV_CLASS[r.severity]}`}>{SEV_RU[r.severity]}</span></td><td>{link(r, o)}<span className="sub">{o === "ext" ? "внешние базы" : "KSC"}</span></td><td className="small">{r.product}<span className="sub mono">{r.installed_version}</span></td>
-              <td><TriageBadge d={r.triage} /><span className="sub">{r.triage?.scope_ru}</span></td><td className="small">{r.triage?.reason_ru}<span className="sub">{r.triage?.comment}</span></td><td className="small nowrap">{r.triage?.by}<span className="sub">{fmt(r.triage?.at)}</span>
-                {canSet && <button type="button" className="link-btn small" onClick={() => onTriage([target(r, o)])}> изменить</button>} {canSet && <button type="button" className="link-btn small" onClick={() => r.triage && setHist(r.triage.id)}>история</button>}</td></tr>)}</tbody></table></div>
+          {tab === "done" && (done.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Опасность</th><th>Уязвимость</th><th>Программа</th><th>Решение</th><th>Основание</th><th>Кто и когда</th></tr></thead>
+            <tbody>{done.map(({ r, o }, i) => <tr key={i}><td data-sort={["", "warning", "high", "critical"].indexOf(r.severity)}><span className={`sev ${SEV_CLASS[r.severity]}`}>{SEV_RU[r.severity]}</span></td><td>{link(r, o)}<span className="sub">{o === "ext" ? "внешние базы" : "KSC"}</span></td><td className="small">{r.product}<span className="sub mono">{r.installed_version}</span></td>
+              <td data-sort={r.triage?.status_ru}><TriageBadge d={r.triage} /><span className="sub">{r.triage?.scope_ru}</span></td><td className="small">{r.triage?.reason_ru}<span className="sub">{r.triage?.comment}</span></td><td className="small nowrap" data-sort={r.triage?.at}>{r.triage?.by}<span className="sub">{fmt(r.triage?.at)}</span>
+                {canSet && <button type="button" className="link-btn small" onClick={() => onTriage([target(r, o)])}> изменить</button>} {canSet && <button type="button" className="link-btn small" onClick={() => r.triage && setHist(r.triage.id)}>история</button>}</td></tr>)}</tbody></StaticTable></div>
             : <Empty icon="info" title="Решений по этому компьютеру нет">Ложные срабатывания, неактуальные уязвимости и принятые риски появятся здесь.</Empty>)}
         </div>
       </>)}
@@ -365,6 +368,9 @@ function Decisions({ ctx }: { ctx: Ctx }) {
   const [err, setErr] = useState("");
   const [report, setReport] = useState(false);
   const [fields, setFields] = useKept<Record<string, string>>("triage.columns", {});
+  const [{ sort, desc }, setOrder] = useKept("triage.sort", { sort: "updated", desc: true });
+  const sortBy = (key: string) => setOrder({ sort: key, desc: key === sort ? !desc : key === "updated" });
+  const order = { triage_sort: sort, triage_desc: desc };
   const setField = (key: string, value: string) => setFields((current) => ({ ...current, [key]: value }));
   const labels = { vuln: "Уязвимость", origin: "Источник обнаружения", scope: "Область", subject: "Компьютер, программа или зона",
     basis: "Основание или комментарий", actor: "Кто", updated_from: "Изменено с", updated_to: "Изменено по", review_from: "Пересмотр с", review_to: "Пересмотр по" };
@@ -376,7 +382,7 @@ function Decisions({ ctx }: { ctx: Ctx }) {
   const [tick, setTick] = useState(0);
   const [aq, setAq] = useState(q);
   useEffect(() => { const t = window.setTimeout(() => setAq(q), 250); return () => window.clearTimeout(t); }, [q]);
-  const list = useInfinite<TriageRow>(`triage:${src}`, [src, status, aq, tick, fields], (offset, limit) => (src ? api.triage.list({ ...fields, source_id: src, status, q: aq, offset, limit }) as unknown as Promise<Chunk<TriageRow>> : Promise.resolve({ items: [], total: 0 })), 50);
+  const list = useInfinite<TriageRow>(`triage:${src}`, [src, status, aq, tick, fields, sort, desc], (offset, limit) => (src ? api.triage.list({ ...fields, ...order, source_id: src, status, q: aq, offset, limit }) as unknown as Promise<Chunk<TriageRow>> : Promise.resolve({ items: [], total: 0 })), 50);
   const data = list.initial ? null : { items: list.items, total: list.total, counts: (list.extra?.counts ?? {}) as Record<string, number> };
   if (!src) return <NoSource ctx={ctx} />;
   const c = data?.counts ?? {};
@@ -399,11 +405,12 @@ function Decisions({ ctx }: { ctx: Ctx }) {
       chips={[...chips, ...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(status ? [{ id: "st", label: `Статус: ${status}`, onRemove: () => setStatus("") }] : [])]} onReset={() => { setQ(""); setStatus(""); setFields({}); }}
       count={data ? { n: data.total, noun: ["решение", "решения", "решений"] } : undefined} onRefresh={() => setTick((x) => x + 1)}
       report={isAnalyst(ctx.me.user.role) ? { onClick: () => setReport(true), disabled: !list.total } : null} />
-    {report && <QuickReportPanel kind="quick_triage" title="Решения по уязвимостям" params={{ q: aq, status, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) }}
+    {report && <QuickReportPanel kind="quick_triage" title="Решения по уязвимостям" params={{ q: aq, status, ...order, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) }}
       sourceIds={[src]} activityDays={ctx.me.activity_days} options={{ scope: false }} canReport onClose={() => setReport(false)} />}
     {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
     <div className="table-scroll">{!data ? <SkelRows cols={6} /> : !data.items.length ? <Empty icon="checkCircle" title="Решений нет">Откройте компьютер в зоне и отметьте обнаружение: ложное срабатывание, неактуальную уязвимость или принятый риск. Все решения хранятся с автором, датой и основанием.</Empty> : (
-      <table className="table compact"><thead><tr><th>Уязвимость</th><th>Область</th><th>Статус</th><th>Основание</th><th>Кто и когда</th><th>Пересмотр</th><th /></tr></thead>
+      <table className="table compact"><thead><tr>{Object.entries({ vuln: "Уязвимость", scope: "Область", status: "Статус", basis: "Основание", updated: "Кто и когда", review: "Пересмотр" }).map(([key, label]) =>
+        <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={sortBy} />)}<th /></tr></thead>
         <tbody>{data.items.map((r) => (
           <tr key={r.id}><td className="mono nowrap">{r.vuln_key}<span className="sub">{r.origin === "ext" ? "внешние базы" : "KSC"}</span></td>
             <td className="small">{r.scope === "host" ? <>{r.host_name || `#${r.host_id}`}<span className="sub">{r.product} {r.version}</span></> : r.scope === "product" ? <>Программа: {r.product} {r.version}<span className="sub">все компьютеры источника</span></> : <>Вся зона<span className="sub">{r.zone_id}</span></>}</td>

@@ -21,7 +21,7 @@ from ..pentest import reachability as REACH
 from ..models import AuditLog, EventLog, GroupingRule, KscSource, ReportJob, User, utcnow
 from ..services import local_admin as la
 from ..services.audit import write_audit
-from ..services.logq import AuditColumns, JournalColumns, audit_stmt, journal_stmt
+from ..services.logq import AuditColumns, JournalColumns, audit_order, audit_stmt, journal_order, journal_stmt
 from ..services.settings import GROUPS, SettingsError
 from ..services.sources import source_out
 from ..services.userq import UserColumns, users_stmt
@@ -328,7 +328,7 @@ async def audit(filters: Annotated[AuditPage, Query()], su: SessionUser = Depend
     stmt = audit_stmt(filters.q, filters.action, filters.since, filters.until, columns=filters)
     offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-    rows = (await db.execute(stmt.order_by(AuditLog.id.desc()).offset(offset).limit(limit))).scalars().all()
+    rows = (await db.execute(stmt.order_by(*audit_order(filters)).offset(offset).limit(limit))).scalars().all()
     return {"total": total, "items": [{"id": r.id, "at": r.at, "actor": r.actor, "action": r.action, "target_type": r.target_type, "target_id": r.target_id, "source_id": str(r.source_id) if r.source_id else None,
                        "details": r.details, "result": r.result, "ip": r.ip, "duration_ms": r.duration_ms} for r in rows]}
 
@@ -355,7 +355,7 @@ async def journal(filters: Annotated[JournalPage, Query()], su: SessionUser = De
     stmt = filters.statement()
     offset, limit = filters.offset, filters.limit
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-    rows = (await db.execute(stmt.order_by(EventLog.id.desc()).offset(offset).limit(limit))).scalars().all()
+    rows = (await db.execute(stmt.order_by(*journal_order(filters)).offset(offset).limit(limit))).scalars().all()
     errors24 = (await db.execute(select(func.count()).select_from(EventLog).where(EventLog.level == "error", EventLog.at >= utcnow() - timedelta(hours=24)))).scalar_one()
     return {"items": [{"id": r.id, "at": r.at, "level": r.level, "category": r.category, "event": r.event, "user": r.user, "source": r.source, "message": r.message, "data": r.data,
                        "duration_ms": r.duration_ms, "ip": r.ip, "request_id": r.request_id} for r in rows], "total": total, "errors_24h": errors24}
@@ -369,7 +369,7 @@ async def journal_export(filters: Annotated[JournalSelection, Query()], su: Sess
 
     from ..reports.export import safe_text  # noqa: PLC0415
 
-    rows = (await db.execute(filters.statement().order_by(EventLog.id.desc()).limit(100_000))).scalars().all()
+    rows = (await db.execute(filters.statement().order_by(*journal_order(filters)).limit(100_000))).scalars().all()
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Время (UTC)", "Уровень", "Категория", "Событие", "Пользователь", "Источник", "Сообщение", "Длительность, мс", "IP"])

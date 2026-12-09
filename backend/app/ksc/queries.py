@@ -90,6 +90,7 @@ FROM dbo.hst_inventory_products p
 WHERE {where}
 ORDER BY {order}
 OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY"""
+PRODUCTS_PAGE_WITH_SORT_VALUE = PRODUCTS_PAGE.replace("p.bIsMsi AS is_msi", "p.bIsMsi AS is_msi, {sort_value} AS sort_value")
 PRODUCTS_COUNT = "SELECT COUNT(*) AS n FROM dbo.hst_inventory_products p WHERE {where}"
 PRODUCTS_BY_IDS = ("SELECT p.nId AS product_id, p.wstrDisplayName AS name, p.wstrDisplayVersion AS version, p.wstrPublisher AS publisher, p.nPlatformTypeMask AS platform_mask "
                    "FROM dbo.hst_inventory_products p WHERE p.nId IN ({ids})")
@@ -275,7 +276,7 @@ EVENTS_PAGE = """SELECT e.nId AS event_id, e.tmRiseTime AS at, e.strEventType AS
   h.wstrDisplayName AS host, h.nIp AS ip_int, e.wstrProductNameId AS product, e.wstrPar1 AS par1, e.wstrPar2 AS par2, e.wstrPar3 AS par3, e.wstrPar4 AS par4,
   e.wstrPar5 AS par5, e.wstrPar7 AS par7, e.wstrPar8 AS par8
 FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId
-WHERE {where} ORDER BY e.tmRiseTime DESC, e.nId DESC OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY"""
+WHERE {where} ORDER BY {order}, e.nId DESC OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY"""
 # Все события выборки одним запросом (отчёты): без OFFSET и повторного COUNT на каждой порции; TOP ограничивает чтение пределом отчёта
 EVENTS_ALL = EVENTS_PAGE.replace("SELECT e.nId AS event_id", "SELECT TOP (%(cap)s) e.nId AS event_id", 1).split(" OFFSET ")[0]
 EVENTS_COUNT = "SELECT COUNT(*) AS n FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId WHERE {where}"

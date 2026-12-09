@@ -31,6 +31,11 @@ async def test_admin_journal_column_selection_matches_reports_and_csv(client, ap
     assert "sample_event" in csv.text and "sample_error" not in csv.text
     report = await prev(client, view="journal", range="all", level="warn_only", journal_columns=event)
     assert report.status_code == 200 and [x["event"] for x in report.json()["items"]] == ["sample_event"]
+    order = {"source_q": "Fixture", "table_sort": "duration_ms", "table_desc": False}
+    page = await client.get("/api/v1/admin/journal", params={"range": "all", **order, "limit": 1})
+    assert page.json()["total"] == 2 and page.json()["items"][0]["event"] == "sample_event"
+    report = await prev(client, view="journal", range="all", journal_columns=order)
+    assert [row["duration_ms"] for row in report.json()["items"]] == [0, 10]
     action = {"actor_q": "fixture-user", "details_q": "verification", "result": "denied", "ms_min": 15, "ip": "192.0.2.10"}
     page = await client.get("/api/v1/admin/audit", params={**bounds, **action})
     assert page.status_code == 200 and [x["target_id"] for x in page.json()["items"]] == ["sample-a"]

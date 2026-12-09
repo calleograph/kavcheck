@@ -76,7 +76,8 @@ async def build_catalog(client, params: dict, ctx: Ctx) -> dict:
     async with ctx.sm() as db:
         names = {str(sid): name for sid, name in (await db.execute(select(KscSource.id, KscSource.name).where(KscSource.id.in_(ctx.source_ids)))).all()}
         if firms:
-            data = await catalog.publishers(db, ctx.source_ids, cols=PublisherFilters.model_validate(params), **opts)
+            data = await catalog.publishers(db, ctx.source_ids, cols=PublisherFilters.model_validate(params),
+                                            sort=params.get("publisher_sort", "max_hosts"), desc=params.get("publisher_desc", True), **opts)
         else:
             data = await catalog.query(db, ctx.source_ids, publisher_key=params["publisher"], platform=params["platform"], sort=params["catalog_sort"],
                                        desc=params["catalog_desc"], roots=params["roots"], components=params["components"],

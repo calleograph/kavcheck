@@ -1,3 +1,4 @@
+import { StaticTable } from "./TableSort";
 import { Link } from "react-router-dom";
 import { type EolFinding, type EolStatus } from "../api";
 import { fmtDate, num, plural } from "../util";
@@ -6,6 +7,7 @@ import { Empty } from "./ui";
 export const EOL_STATUS_TEXT: Record<EolStatus, string> = { eol: "EOL: поддержка закончилась", extended: "Только расширенная поддержка", upcoming: "Поддержка скоро закончится", unknown: "Нет данных", undetermined: "Не удалось определить EOL" };
 const TONE: Record<EolStatus, string> = { eol: "err", extended: "warn", upcoming: "accent", unknown: "", undetermined: "" };
 const SEV_CLASS: Record<string, string> = { critical: "crit", high: "high", warning: "warn" };
+const SEVERITY_RANK = { critical: 3, high: 2, warning: 1, "": 0 };
 
 export function EolBadge({ s, short }: { s: EolStatus; short?: boolean }) {
   return <span className={`badge ${TONE[s]}`}>{short ? ({ eol: "EOL", extended: "Расширенная", upcoming: "Скоро EOL", unknown: "Нет данных", undetermined: "Не определён" } as Record<EolStatus, string>)[s] : EOL_STATUS_TEXT[s]}</span>;
@@ -43,9 +45,9 @@ export function EolTable({ items, err }: { items: EolFinding[] | null; err?: str
   return (
     <div className="card flush">
       <div className="card-head"><h2>Поддержка закончилась или заканчивается</h2><Link className="small" to="/eol">Раздел EOL</Link></div>
-      <div className="table-scroll"><table className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
-        <tbody>{items.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td><EolSev f={f} /></td><td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.kind_ru}</span></td>
-          <td><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
+        <tbody>{items.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td data-sort={SEVERITY_RANK[f.severity]}><EolSev f={f} /></td><td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.kind_ru}</span></td>
+          <td data-sort={f.eoes_from ?? f.eol_from}><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></StaticTable></div>
     </div>
   );
 }

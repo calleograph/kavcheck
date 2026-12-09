@@ -18,9 +18,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from ..ksc.driver import KscError, SourceClient
-from ..models import AccessRule, AuditLog, BiImport, BiSource, EventLog, KscSource, LdapConnection, User
+from ..models import AccessRule, BiImport, BiSource, KscSource, LdapConnection, User
 from ..services.ldap_store import rule_out
-from ..services.logq import SPANS, AuditColumns, JournalColumns, audit_stmt, journal_stmt
+from ..services.logq import SPANS, AuditColumns, JournalColumns, audit_order, audit_stmt, journal_order, journal_stmt
 from ..services.userq import UserColumns, users_stmt
 from .quick import Ctx, col, metric
 
@@ -98,7 +98,7 @@ async def _journal(db, p: dict, ctx: Ctx) -> dict:
     columns = JournalColumns.model_validate(p.get("journal_columns") or {})
     stmt = journal_stmt(p.get("q") or "", p.get("level") or "", p.get("category") or "", p.get("range") or "24h", since, until, columns=columns)
     rows = [{"at": r.at, "level_ru": LEVEL_RU.get(r.level, r.level), "category": r.category, "event": r.event, "user": r.user or "", "source": r.source or "", "message": r.message or "",
-             "duration_ms": r.duration_ms, "ip": r.ip or ""} for r in await _paged(db, stmt, EventLog.id.desc(), ctx)]
+             "duration_ms": r.duration_ms, "ip": r.ip or ""} for r in await _paged(db, stmt, journal_order(columns), ctx)]
     lv = Counter(r["level_ru"] for r in rows)
     cond = [{"label": "Период", "text": _period_label(since, until, RANGE_RU.get(p.get("range") or "24h", "за сутки"))}]
     level = p.get("level") or ""
@@ -122,7 +122,7 @@ async def _audit(db, p: dict, ctx: Ctx) -> dict:
     columns = AuditColumns.model_validate(p.get("audit_columns") or {})
     stmt = audit_stmt(p.get("q") or "", p.get("action") or "", since, until, columns=columns)
     rows = [{"at": r.at, "actor": r.actor, "action": r.action, "target": f"{r.target_type} {r.target_id}".strip(), "details": "; ".join(f"{k}: {v}" for k, v in (r.details or {}).items() if v not in (None, "")),
-             "result_ru": RESULT_RU.get(r.result, r.result), "ip": r.ip or "", "duration_ms": r.duration_ms} for r in await _paged(db, stmt, AuditLog.id.desc(), ctx)]
+             "result_ru": RESULT_RU.get(r.result, r.result), "ip": r.ip or "", "duration_ms": r.duration_ms} for r in await _paged(db, stmt, audit_order(columns), ctx)]
     cond = [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Действие", f"{p['action']}…" if p.get("action") else ""),
                                                   ("Период", _period_label(since, until, RANGE_RU.get(p.get("range") or "", "весь журнал")))) if v]
     cond += _column_conditions(columns, {"actor_q": "Кто", "target_q": "Объект", "details_q": "Подробности", "ip": "IP-адрес",
@@ -315,12 +315,11 @@ async def _mail_schedules(db, _p: dict, ctx: Ctx) -> dict:
 
 
 async def _mail_outbox(db, p: dict, ctx: Ctx) -> dict:
-    from ..models import MailOutbox
-    from ..services.logq import OutboxColumns, outbox_stmt
+    from ..services.logq import OutboxColumns, outbox_order, outbox_stmt
 
     states = {"accepted": "Принято", "sending": "Отправляется", "queued": "В очереди", "failed": "Не отправлено", "skipped": "Пропущено"}
     columns = OutboxColumns.model_validate(p.get("outbox_columns") or {})
-    records = await _paged(db, outbox_stmt(p.get("status", ""), p.get("q", ""), columns=columns), MailOutbox.created_at.desc(), ctx)
+    records = await _paged(db, outbox_stmt(p.get("status", ""), p.get("q", ""), columns=columns), outbox_order(columns), ctx)
     rows = [{"created": r.created_at, "name": r.zone_name, "period": r.period_key, "subject": r.subject,
              "to": ", ".join(r.to_addrs), "cc": ", ".join(r.cc_addrs), "status": states.get(r.status, r.status),
              "attempts": r.attempts, "sent": r.sent_at, "error": r.last_error, "refused": ", ".join(str(x.get("address") or "") for x in r.refused)} for r in records]
