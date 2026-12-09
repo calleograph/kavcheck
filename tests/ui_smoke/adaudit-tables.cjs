@@ -5,6 +5,12 @@ const now="2026-12-09T08:00:00Z";
 const model={name:"",ou:"Lab",category:"admin",category_ru:"Административная",state:"активна",last_logon:now,idle_days:1,pne:false,protected:true};
 const members=[{...model,guid:"example-one",login:"example.one",pwd_age:101,added:false},{...model,guid:"example-two",login:"example.two",pwd_age:2,added:true}];
 const removed=[{...model,guid:"example-three",login:"example.three",pwd_age:10}];
+const settings={enabled:false,connection:"",ldap_filter:"",day_of_month:1,schedule_time:"03:00",timezone:"UTC",
+  quarter_months:[1,4,7,10],per_dc_logon:false,pwd_days:{},inactive_days:90,new_days:30,grace_days:14,
+  protected_users:false,admin_groups:[],keep_runs:12,events_keep_days:365,rules:[
+    {category:"service",kind:"group",value:"Zeta",note:""},
+    {category:"temp",kind:"group",value:"Alpha",note:""},
+  ]};
 (async()=>{
  const browser=await chromium.launch();
  try{
@@ -18,6 +24,7 @@ const removed=[{...model,guid:"example-three",login:"example.three",pwd_age:10}]
      let body={items:[],total:0};
      if(path==="/auth/me")body={user:{id:"example",display_name:"Администратор",role:"admin",is_admin:true,is_security:true,local:true},csrf_token:"example",site_name:"KAV Checker",activity_days:30,default_theme:"night"};
      if(path==="/adaudit/state")body={schedule:{enabled:false},latest:{id:"example-run",started_at:now,finished_at:now,status:"ok",kind_ru:"Контрольная",domain:"example.local",stats:{}},policy:{pwd_days:{}},open:0,by_code:[]};
+     if(path==="/admin/settings/adaudit")body=route.request().method()==="PUT"?route.request().postDataJSON():settings;
      if(path==="/adaudit/groups"){
        const sort=url.searchParams.get("sort"), desc=url.searchParams.get("desc")==="true";
        const order=[...members,...removed].sort((a,b)=>(desc? -1 : 1)*(a.pwd_age-b.pwd_age)).map(row=>row.guid);
@@ -67,8 +74,25 @@ const removed=[{...model,guid:"example-three",login:"example.three",pwd_age:10}]
    assert.equal(request.params.audit_desc,true);
    assert.deepEqual(errors,[]);
    assert(await page.locator("body").evaluate(el=>el.scrollWidth<=el.clientWidth));
+   if(width===1440){
+     await page.goto(base + "/admin?tab=adaudit");
+     const rules=page.locator(".ada-rules");
+     const values=rules.getByRole("textbox",{name:"Значение",exact:true});
+     await values.first().waitFor();
+     assert.deepEqual(await values.evaluateAll(inputs=>inputs.map(input=>input.value)),["Zeta","Alpha"]);
+     await rules.getByRole("columnheader",{name:"Значение",exact:true}).click();
+     assert.deepEqual(await values.evaluateAll(inputs=>inputs.map(input=>input.value)),["Alpha","Zeta"]);
+     await rules.getByRole("textbox",{name:"Пояснение",exact:true}).first().fill("Проверено");
+     await values.last().press("Home");
+     await values.last().pressSequentially("Aaa");
+     assert.deepEqual(await values.evaluateAll(inputs=>inputs.map(input=>input.value)),["AaaZeta","Alpha"]);
+     const saved=page.waitForRequest(req=>req.url().endsWith("/admin/settings/adaudit")&&req.method()==="PUT");
+     await page.getByRole("button",{name:"Сохранить",exact:true}).click();
+     assert.deepEqual((await saved).postDataJSON().rules.map(rule=>[rule.value,rule.note]),[["AaaZeta",""],["Alpha","Проверено"]]);
+     assert.deepEqual(errors,[]);
+   }
    await page.close();
   }
-  console.log("Audit tabs scrolling and Groups sorting passed at 390 / 1440 px.");
+  console.log("Audit tabs scrolling, Groups sorting and rule editing after sorting passed.");
  }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exit(1)});

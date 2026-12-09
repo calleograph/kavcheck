@@ -203,12 +203,12 @@ function StructureDialog({ src, fields, onClose, onSaved }: { src: BiSourceInfo;
           {warnEntries.length > 0 && <ul className="reasons">{warnEntries.map(([k, n]) => { const [code, col] = k.split(":"); return <li key={k}>{({ future_date: "Даты из будущего", bad_date: "Нераспознанные даты", old_date: "Даты раньше 1990 года", bad_email: "Некорректная почта" } as Record<string, string>)[code] ?? code} — «{col}»: {num(n)}</li>; })}</ul>}
           {pv.check.rejected.length > 0 && <span className="block small">Например: {pv.check.rejected.slice(0, 3).map((r) => `строка ${r.row} — ${r.reason}`).join("; ")}</span>}</div></div>}
         <h3 className="h3">Сопоставление столбцов</h3>
-        <div className="table-scroll"><table className="table compact">
+        <div className="table-scroll"><StaticTable className="table compact">
           <thead><tr><th>Поле KAV Checker</th><th>Столбец файла</th><th>Пример значения</th></tr></thead>
-          <tbody>{Object.entries(fields).map(([k, label]) => <tr key={k}><td className="small">{label}{["device_name", "person_name", "email"].includes(k) && <span className="sub">{k === "device_name" ? "обязательно (или идентификатор устройства)" : "обязательно ФИО или почта"}</span>}</td>
-            <td><select value={cols[k] ?? ""} onChange={(e) => setCol(k, e.target.value)} aria-label={label}><option value="">— не использовать —</option>{pv.headers.map((h) => <option key={h} value={h}>{h}</option>)}</select></td>
+          <tbody>{Object.entries(fields).map(([k, label]) => <tr key={k}><td className="small" data-sort={label}>{label}{["device_name", "person_name", "email"].includes(k) && <span className="sub">{k === "device_name" ? "обязательно (или идентификатор устройства)" : "обязательно ФИО или почта"}</span>}</td>
+            <td data-sort={cols[k]}><select value={cols[k] ?? ""} onChange={(e) => setCol(k, e.target.value)} aria-label={label}><option value="">— не использовать —</option>{pv.headers.map((h) => <option key={h} value={h}>{h}</option>)}</select></td>
             <td className="small muted">{cols[k] ? pv.samples.map((s) => s[cols[k]]).filter(Boolean).slice(0, 2).join("; ") || "пусто" : ""}</td></tr>)}</tbody>
-        </table></div>
+        </StaticTable></div>
         <fieldset className="qr-sections"><legend>Происхождение сведений (флаги «да/нет»)</legend>
           {pv.headers.filter((h) => !Object.values(cols).includes(h)).map((h) => <label key={h} className="check"><input type="checkbox" checked={(prof?.origin ?? []).includes(h)}
             onChange={(e) => setProf((p) => ({ ...(p ?? {}), origin: e.target.checked ? [...(p?.origin ?? []), h] : (p?.origin ?? []).filter((x) => x !== h) }))} />{h}</label>)}

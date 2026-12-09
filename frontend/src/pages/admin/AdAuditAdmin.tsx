@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type ApiError, type LdapConn } from "../../api";
 import { Icon } from "../../components/Icons";
+import { StaticTable } from "../../components/TableSort";
 import { useToast } from "../../components/Toast";
 import { SkelRows, TagInput } from "../../components/ui";
 
@@ -60,16 +61,16 @@ export default function AdAuditAdmin() {
       <div className="card">
         <div className="card-head"><h2>Правила классификации</h2><div className="spacer" /><button className="btn mini" onClick={() => set("rules", [...s.rules, { category: "service", kind: "group", value: "", note: "" }])}><Icon name="plus" size={15} />Правило</button></div>
         <p className="muted small">Категория назначается по одному сильному признаку (группа, OU, атрибут) или по двум согласным слабым (имя, описание, servicePrincipalName). Одно имя или описание — не основание: такая запись попадает в «Не определено» для ручной классификации. Членство в привилегированной группе — всегда административная. Противоречивые сильные признаки — «Не определено».</p>
-        <div className="table-scroll"><table className="table compact ada-rules">
-          <thead><tr><th>Категория</th><th>Признак</th><th>Значение</th><th>Пояснение</th><th><span className="sr-only">Удалить</span></th></tr></thead>
+        <div className="table-scroll"><StaticTable className="table compact ada-rules">
+          <thead><tr><th>Категория</th><th>Признак</th><th>Значение</th><th>Пояснение</th><th data-no-sort><span className="sr-only">Удалить</span></th></tr></thead>
           <tbody>{s.rules.map((r, i) => (
             <tr key={i}>
-              <td><select aria-label="Категория" value={r.category} onChange={(e) => setRule(i, { category: e.target.value })}>{CATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
-              <td><select aria-label="Признак" value={r.kind} onChange={(e) => setRule(i, { kind: e.target.value })} title={KINDS.find((k) => k[0] === r.kind)?.[2]}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
-              <td><input aria-label="Значение" className="mono" value={r.value} onChange={(e) => setRule(i, { value: e.target.value })} maxLength={300} spellCheck={false} placeholder={KINDS.find((k) => k[0] === r.kind)?.[2]} /></td>
-              <td><input aria-label="Пояснение" value={r.note} onChange={(e) => setRule(i, { note: e.target.value })} maxLength={200} /></td>
+              <td data-sort={CATS.find(([key]) => key === r.category)?.[1]}><select aria-label="Категория" value={r.category} onChange={(e) => setRule(i, { category: e.target.value })}>{CATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
+              <td data-sort={KINDS.find(([key]) => key === r.kind)?.[1]}><select aria-label="Признак" value={r.kind} onChange={(e) => setRule(i, { kind: e.target.value })} title={KINDS.find((k) => k[0] === r.kind)?.[2]}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
+              <td data-sort={r.value}><input aria-label="Значение" className="mono" value={r.value} onChange={(e) => setRule(i, { value: e.target.value })} maxLength={300} spellCheck={false} placeholder={KINDS.find((k) => k[0] === r.kind)?.[2]} /></td>
+              <td data-sort={r.note}><input aria-label="Пояснение" value={r.note} onChange={(e) => setRule(i, { note: e.target.value })} maxLength={200} /></td>
               <td><button type="button" className="btn mini ghost danger icon" aria-label="Удалить правило" onClick={() => set("rules", s.rules.filter((_x, j) => j !== i))}><Icon name="trash" size={15} /></button></td>
-            </tr>))}</tbody></table></div>
+            </tr>))}</tbody></StaticTable></div>
       </div>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="row"><div className="spacer" /><button className="btn primary" aria-busy={busy} onClick={() => void save()}>Сохранить</button></div>

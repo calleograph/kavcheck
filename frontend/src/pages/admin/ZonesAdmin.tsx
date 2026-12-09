@@ -130,12 +130,12 @@ function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose
 
         <h3>Признаки принадлежности</h3>
         <p className="muted small">Компьютер входит в зону, если подходит хотя бы одному признаку и не попал в исключение. Основной признак — сети (CIDR, диапазоны, адреса, IPv4 и IPv6); дополнительно — группа KSC и имя (со звёздочкой).</p>
-        {f.rules.length > 0 && <div className="table-scroll"><table className="table compact"><thead><tr><th style={{ width: 210 }}>Вид</th><th>Значение</th><th>Заметка</th><th /></tr></thead>
+        {f.rules.length > 0 && <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th style={{ width: 210 }}>Вид</th><th>Значение</th><th>Заметка</th><th /></tr></thead>
           <tbody>{f.rules.map((r, i) => (
-            <tr key={i}><td><select value={r.kind} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, kind: e.target.value as ZoneRuleKind } : x)))} aria-label="Вид признака">{(Object.keys(KIND) as ZoneRuleKind[]).map((k) => <option key={k} value={k}>{KIND[k]}</option>)}</select></td>
-              <td><input className="mono" value={r.value} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} aria-label="Значение" /></td>
-              <td><input value={r.note} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} aria-label="Заметка" /></td>
-              <td><button className="btn mini ghost icon" aria-label="Убрать признак" onClick={() => set("rules", f.rules.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button></td></tr>))}</tbody></table></div>}
+            <tr key={i}><td data-sort={KIND[r.kind]}><select value={r.kind} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, kind: e.target.value as ZoneRuleKind } : x)))} aria-label="Вид признака">{(Object.keys(KIND) as ZoneRuleKind[]).map((k) => <option key={k} value={k}>{KIND[k]}</option>)}</select></td>
+              <td data-sort={r.value}><input className="mono" value={r.value} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} aria-label="Значение" /></td>
+              <td data-sort={r.note}><input value={r.note} onChange={(e) => set("rules", f.rules.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} aria-label="Заметка" /></td>
+              <td><button className="btn mini ghost icon" aria-label="Убрать признак" onClick={() => set("rules", f.rules.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button></td></tr>))}</tbody></StaticTable></div>}
         <label>Добавить списком (по одному в строке)<textarea className="rules-ta" rows={4} value={bulk} onChange={(e) => setBulk(e.target.value)} placeholder={EXAMPLE} spellCheck={false} />
           <span className="help">Формы записи: <span className="mono">192.0.2.0/24</span>, <span className="mono">192.0.2.10-192.0.2.50</span>, <span className="mono">192.0.2.5</span>, <span className="mono">2001:db8::/32</span>, <span className="mono">группа: Серверы*</span>, <span className="mono">имя: srv-*</span>, <span className="mono">исключить: 192.0.2.7</span>.</span></label>
         <div className="row"><button type="button" className="btn" onClick={addBulk} disabled={!bulk.trim()}><Icon name="plus" />Добавить в список</button>
@@ -146,10 +146,10 @@ function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose
         <p className="muted small">Учётные записи KAV Checker не нужны — достаточно адреса. «Ответственные» устраняют проблемы; «копия» получает тот же отчёт (руководитель); «группа рассылки» — общий адрес подразделения.</p>
         {f.contacts.length > 0 && <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>ФИО или название</th><th>Должность</th><th>Электронная почта</th><th>Роль</th><th>Рассылка</th><th /></tr></thead>
           <tbody>{f.contacts.map((c, i) => (
-            <tr key={i}><td><input value={c.name} onChange={(e) => setC(i, { name: e.target.value })} aria-label="ФИО" /></td><td><input value={c.position} onChange={(e) => setC(i, { position: e.target.value })} aria-label="Должность" /></td>
-              <td><input type="email" value={c.email} onChange={(e) => setC(i, { email: e.target.value })} aria-label="Электронная почта" /></td>
-              <td><select value={c.role} onChange={(e) => setC(i, { role: e.target.value as ContactRole })} aria-label="Роль">{(Object.keys(ROLE) as ContactRole[]).map((k) => <option key={k} value={k}>{ROLE[k]}</option>)}</select></td>
-              <td><label className="check"><input type="checkbox" className="switch" checked={c.enabled} onChange={(e) => setC(i, { enabled: e.target.checked })} aria-label="Отправлять этому получателю" /></label></td>
+            <tr key={i}><td data-sort={c.name}><input value={c.name} onChange={(e) => setC(i, { name: e.target.value })} aria-label="ФИО" /></td><td data-sort={c.position}><input value={c.position} onChange={(e) => setC(i, { position: e.target.value })} aria-label="Должность" /></td>
+              <td data-sort={c.email}><input type="email" value={c.email} onChange={(e) => setC(i, { email: e.target.value })} aria-label="Электронная почта" /></td>
+              <td data-sort={ROLE[c.role]}><select value={c.role} onChange={(e) => setC(i, { role: e.target.value as ContactRole })} aria-label="Роль">{(Object.keys(ROLE) as ContactRole[]).map((k) => <option key={k} value={k}>{ROLE[k]}</option>)}</select></td>
+              <td data-sort={Number(c.enabled)}><label className="check"><input type="checkbox" className="switch" checked={c.enabled} onChange={(e) => setC(i, { enabled: e.target.checked })} aria-label="Отправлять этому получателю" /></label></td>
               <td className="nowrap"><button className="btn mini" onClick={() => test(c)} disabled={!c.email.includes("@") || testing === c.email}>{testing === c.email ? <span className="spin" /> : "Тест"}</button> <button className="btn mini ghost icon" aria-label="Убрать получателя" onClick={() => set("contacts", f.contacts.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button></td></tr>))}</tbody></StaticTable></div>}
         <div className="row"><button type="button" className="btn" onClick={() => set("contacts", [...f.contacts, { name: "", position: "", email: "", role: "responsible", enabled: true }])}><Icon name="plus" />Добавить получателя</button></div>
 
