@@ -9,6 +9,7 @@ import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "..
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { Dock, Empty, PageHead, SkelRows, SortTh, Tabs } from "../components/ui";
 import { CatalogView, PublishersView } from "./CatalogPage";
+import { OperatingSystemsView } from "./OperatingSystemsView";
 import { fmtDate, num, plural } from "../util";
 
 export { SortTh };
@@ -16,21 +17,22 @@ export { SortTh };
 const reportHref = (params: ReportParams, title?: string, sourceIds: string[] = []) => `/reports?kind=software_hosts&params=${encodeURIComponent(JSON.stringify(params))}${title ? `&title=${encodeURIComponent(title)}` : ""}${sourceIds.length ? `&sources=${sourceIds.join(",")}` : ""}`;
 
 
-type Tab = "catalog" | "publishers" | "registry";
+type Tab = "catalog" | "publishers" | "registry" | "os";
 
-/** Раздел «Программы»: каталог продуктов (автоматически из реестра KSC), производители и исходный реестр. */
+/** Раздел «Программы»: каталог продуктов, производители, исходный реестр и операционные системы. */
 export default function SoftwarePage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const raw = sp.get("tab") ?? (sp.get("mode") === "registry" ? "registry" : "catalog");
-  const tab: Tab = raw === "publishers" || raw === "registry" ? raw : "catalog";
+  const tab: Tab = raw === "publishers" || raw === "registry" || raw === "os" ? raw : "catalog";
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const scope = ctx.all ? "all" : ctx.current.id;
   return (
     <section>
-      <PageHead title="Программы" lede="Что установлено на компьютерах, каких версий и где. Каталог объединяет записи реестра KSC в продукты и ветки — выберите программу, чтобы увидеть версии и компьютеры или проверить устаревшие версии." />
+      <PageHead title="Программы" lede={tab === "os" ? "Операционные системы, их версии и сборки на компьютерах KSC." : "Что установлено на компьютерах, каких версий и где. Каталог объединяет записи реестра KSC в продукты и ветки — выберите программу, чтобы увидеть версии и компьютеры или проверить устаревшие версии."} />
       <Tabs label="Вид" value={tab} onChange={(m) => setSp((p) => { p.set("tab", m); p.delete("mode"); if (m !== "catalog") p.delete("publisher"); return p; })}
-        items={[{ id: "catalog", label: "Каталог" }, { id: "publishers", label: "Производители" }, { id: "registry", label: "Реестр KSC" }]} />
-      {tab === "catalog" ? <CatalogView key={sp.get("source") ?? scope} ctx={ctx} /> : tab === "publishers" ? <PublishersView key={scope} ctx={ctx} /> : <Registry key={scope} ctx={ctx} />}
+        items={[{ id: "catalog", label: "Каталог" }, { id: "publishers", label: "Производители" }, { id: "registry", label: "Реестр KSC" }, { id: "os", label: "Операционные системы" }]} />
+      {tab === "catalog" ? <CatalogView key={sp.get("source") ?? scope} ctx={ctx} /> : tab === "publishers" ? <PublishersView key={scope} ctx={ctx} />
+        : tab === "os" ? <OperatingSystemsView key={scope} ctx={ctx} scope={scope} /> : <Registry key={scope} ctx={ctx} />}
     </section>
   );
 }

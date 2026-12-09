@@ -264,6 +264,8 @@ class Runner:
             ctx.ad = AdService(LdapStore(self._svc), self._svc)
         if prepared_hosts or job.kind in ("quick_eol", "quick_devices", "quick_overview", "quick_sessions", "quick_catalog"):
             ctx.source_ids = [uuid.UUID(str(x)) for x in (job.source_ids or [str(job.source_id)])]
+        if job.kind == "quick_catalog":
+            ctx.source_name = job.source_name
         if ad_sessions:
             ctx.source_ids = [uuid.UUID(str(x)) for x in (job.source_ids or [])]
         if job.kind == "quick_vulns" and (len(job.source_ids or []) > 1 or (job.params or {}).get("source_refs")):

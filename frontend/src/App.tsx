@@ -43,7 +43,10 @@ export interface Ctx { me: Me; sources: SourceRef[]; current: SourceRef | null; 
 /** Разделы, работающие со всеми источниками сразу; остальные показывают выбранный источник. */
 export const ALL_PAGES = ["/eol", "/devices", "/reports", "/zones"];
 /** Страницы, для которых «Все источники» не требуют пояснения: главная и независимые от KSC разделы. */
-const scopeAware = (pathname: string, search: string) => (pathname === "/events" && new URLSearchParams(search).get("tab") === "detections") || pathname === "/" || pathname === "/overview" || pathname === "/employee-protection" || pathname.startsWith("/inventory") || pathname.startsWith("/pentest") || pathname.startsWith("/hunt") || ALL_PAGES.some((p) => pathname.startsWith(p));
+const scopeAware = (pathname: string, search: string) => (pathname === "/events" && new URLSearchParams(search).get("tab") === "detections")
+  || (pathname === "/software" && new URLSearchParams(search).get("tab") === "os") || pathname === "/" || pathname === "/overview"
+  || pathname === "/employee-protection" || pathname.startsWith("/inventory") || pathname.startsWith("/pentest") || pathname.startsWith("/hunt")
+  || ALL_PAGES.some((p) => pathname.startsWith(p));
 
 export { ADMIN_TABS };
 

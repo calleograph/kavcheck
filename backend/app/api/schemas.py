@@ -27,6 +27,7 @@ from ..vdb.plan import PlanFilters as VdbPlanFilters
 
 from ..eol.catalog import MappingFilters as EolMappingFilters, MatchFilters as EolMatchFilters, ProductFilters as EolProductFilters
 from ..services.catalog_filters import CatalogFilters, PublisherFilters
+from ..services.os_inventory import HostSort as OsHostSort, OsFilters, ReleaseSort as OsReleaseSort
 from ..search import clean
 
 MaskText = Annotated[str | None, Field(max_length=200), AfterValidator(lambda v: v if v is None else clean(v))]     # текст поиска со звёздочкой: число звёздочек проверяется при приёме запроса
@@ -597,16 +598,23 @@ class QuickDevices(Params):
     table_desc: bool = False
 
 
-class QuickCatalog(Params, CatalogFilters, PublisherFilters):
-    view: Literal["products", "publishers"] = "products"
-    q: str = Field("", max_length=200)
+class QuickCatalog(Params, CatalogFilters, PublisherFilters, OsFilters):
+    view: Literal["products", "publishers", "os", "os_hosts"] = "products"
     publisher: str = Field("", max_length=160)
-    platform: Literal["", "windows", "linux"] = ""
     roots: bool = False
     components: bool = False
-    all_hosts: bool = False
     catalog_sort: Literal["hosts", "name", "publisher", "versions", "first_seen"] = "hosts"
     catalog_desc: bool = True
+    os_sort: OsReleaseSort | OsHostSort | Literal[""] = ""
+    os_desc: bool | None = None
+    connected_from: CalendarDate | None = None
+    connected_to: CalendarDate | None = None
+
+    @model_validator(mode="after")
+    def _catalog_platform(self):
+        if self.view in ("products", "publishers") and self.platform == "other":
+            raise ValueError("Для каталога программ выберите Windows или Linux")
+        return self
 
 
 class QuickBi(Params, BiPeopleColumns, BiDeviceColumns, BiMatchColumns):

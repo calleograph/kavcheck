@@ -27,6 +27,9 @@ export interface CatalogItem extends ScopedSource { key: string; name: string; p
 export interface CatalogVersion { version: string; branch: string; scheme: string; raw: string[]; names: string[]; platform: string[]; hosts: number; hosts_all: number; installs: number; records: number }
 export interface CatalogOverride { id: string; kind: "merge" | "split" | "rename"; from_key: string | null; match_name: string | null; to_key: string; to_name: string | null; to_publisher: string | null; note: string | null; created_by: string | null; created_at: string }
 export interface CatalogProductFull extends Omit<CatalogItem, "branches"> { note: string | null; names: [string, number][]; transform: string | null; versions: CatalogVersion[]; branches: { branch: string; hosts: number; hosts_active: number; hosts_shown: number; installs: number; versions: string[] }[]; builtin: boolean; overrides: CatalogOverride[]; state: CatalogState }
+export interface OsRelease { name: string; version: string; build: string; platform: string; computers: number }
+export interface OsHost { host_id: number; name: string; fqdn: string; ip: string; group: string; source: string; source_id: string; last_connected: string | null; os_name: string; version: string; build: string; platform: string }
+export interface OsSnapshot { source_id: string; source: string; built_at: string | null }
 export interface ProductHost { host_id: number; name: string; fqdn: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; activity: string; linux_release: string; versions: { app_name: string; app_version: string; compared_version: string; branch: string }[] }
 export type VersionOp = "lt" | "le" | "eq" | "ge" | "gt" | "range" | "any";
 export interface AuditItem { kind?: "product" | "pattern" | "rule"; product_key?: string | null; product_keys?: string[]; product_name?: string | null; op: VersionOp; value?: string | null; min?: string | null; max?: string | null; exclude?: string[]; branches?: string[]; target_version?: string | null; platform?: string | null; name_like?: string | null; name_regex?: string | null; publisher_like?: string | null; rule?: string | null }
@@ -613,6 +616,8 @@ export const api = {
     productHosts: (id: number, scope?: string) => req<{ items: Host[]; total: number; active: number; inactive: number; activity_days: number; fetched_at: string }>("GET", `/software/${id}/hosts`, undefined, { sourceId: scope }),
   },
   catalog: {
+    os: (params: Record<string, QueryValue>, scope: string) => req<Page<OsRelease> & { states: OsSnapshot[] }>("GET", `/catalog/os${qs(params)}`, undefined, { sourceId: scope }),
+    osHosts: (params: Record<string, QueryValue>, scope: string) => req<Page<OsHost>>("GET", `/catalog/os/hosts${qs(params)}`, undefined, { sourceId: scope }),
     list: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<CatalogItem> & { state: CatalogState; states?: (CatalogState & ScopedSource)[] }>("GET", `/catalog${qs(p)}`, undefined, { sourceId: scope }),
     publishers: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<ScopedSource & { publisher_key: string; publisher: string; products: number; max_hosts: number; top: string[] }>>("GET", `/catalog/publishers${qs(p)}`, undefined, { sourceId: scope }),
     state: () => req<CatalogState>("GET", "/catalog/state"),

@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,11 +18,12 @@ from ..bi.read import attach_owners
 from ..ksc import catalog as C
 from ..ksc.driver import KscError, Session
 from ..ksc.grouping import Rule
-from ..models import CatalogOverride, GroupingRule, KscSource
+from ..models import CatalogOverride, GroupingRule, KscSource, ZcSource
 from ..reports import audit
 from ..reports.runner import conn_params
 from ..services.catalog_filters import CatalogFilters, PublisherFilters
 from ..services import catalog as svc
+from ..services import os_inventory as O
 from ..services.audit import write_audit
 from ..services.sources import deduplicate_sources
 from .schemas import OverrideIn, PreviewIn
@@ -81,6 +84,40 @@ async def publishers(request: Request, q: str = Query("", max_length=200), all_h
 @router.get("/catalog/state")
 async def state(su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
     return await _state(db, src.id)
+
+
+class OsPage(O.OsFilters):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class OsReleasesPage(OsPage):
+    sort: O.ReleaseSort = "computers"
+    desc: bool = True
+
+
+class OsHostsPage(OsPage):
+    sort: O.HostSort = "name"
+    desc: bool = False
+
+
+@router.get("/catalog/os")
+async def os_releases(filters: Annotated[OsReleasesPage, Query()], sources: list[KscSource] = Depends(source_scope),
+                      db: AsyncSession = Depends(get_db)):
+    sources, _ = deduplicate_sources(sources)
+    ids = [src.id for src in sources]
+    out = await O.list_releases(db, ids, filters, sort=filters.sort, desc=filters.desc, offset=filters.offset, limit=filters.limit)
+    ready = dict((await db.execute(select(ZcSource.source_id, ZcSource.built_at).where(ZcSource.source_id.in_(ids), ZcSource.gen > 0))).all())
+    out["states"] = [{"source_id": str(src.id), "source": src.name, "built_at": ready.get(src.id)} for src in sources]
+    return out
+
+
+@router.get("/catalog/os/hosts")
+async def os_hosts(filters: Annotated[OsHostsPage, Query()], sources: list[KscSource] = Depends(source_scope),
+                   db: AsyncSession = Depends(get_db)):
+    sources, _ = deduplicate_sources(sources)
+    return await O.list_hosts(db, [src.id for src in sources], filters, sort=filters.sort, desc=filters.desc,
+                              offset=filters.offset, limit=filters.limit)
 
 
 @router.post("/catalog/rebuild")

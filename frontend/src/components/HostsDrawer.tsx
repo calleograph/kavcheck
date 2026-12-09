@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { BiOwnerBrief } from "../api";
 import { ActivityBadge, OnlineBadge } from "./Common";
 import { Modal } from "./Dialogs";
-import { ReportButton } from "./FilterBar";
+import { FilterBar, ReportButton } from "./FilterBar";
 import { Icon } from "./Icons";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "./Infinite";
 import { Empty, MaskHint, SkelRows, SortTh, ToTop } from "./ui";
@@ -19,13 +19,16 @@ export interface PanelQuery { q: string; sort: string; desc: boolean }
 /** Единая боковая панель устройств: открывается по щелчку на числе («Устройств», «Затронуто компьютеров», «Установки»…) в любом разделе.
  *  Серверные поиск, сортировка и постраничная выдача (бесконечный список с виртуализацией); имя ведёт в карточку устройства; Escape и крестик закрывают.
  *  Кнопка «Сформировать отчёт» запускает единый конструктор именно по этим устройствам. Состояние панели — в адресе страницы (кнопка «Назад» возвращает сюда). */
-export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, activityDays, foot, search, sortKeys, report, versions: showVersions, multiSource, defaultSort = "name" }: {
+export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, activityDays, foot, search, sortKeys, report, filters, versions: showVersions, showOs = true, showOwner = true, multiSource, defaultSort = "name" }: {
   title: string; lede?: ReactNode; listKey: string; deps: unknown[]; fetchPage: (offset: number, limit: number, query: PanelQuery) => Promise<Chunk<DrawerHost>>; onClose: () => void;
   activityDays: number; foot?: ReactNode;
   search?: string;                                              // подсказка поля поиска; без неё поиска в панели нет (сервер списка его не поддерживает)
-  sortKeys?: Partial<Record<"name" | "ip" | "os" | "group" | "last_connected", string>>;   // какие столбцы сортируются на сервере и под каким ключом
+  sortKeys?: Partial<Record<"name" | "ip" | "os" | "group" | "last_connected" | "source", string>>;   // какие столбцы сортируются на сервере и под каким ключом
   report?: { onClick: (query: PanelQuery) => void; disabled?: boolean; title?: string } | null;
+  filters?: Pick<ComponentProps<typeof FilterBar>, "more" | "moreActive" | "chips" | "onReset">;
   versions?: boolean;                                           // столбец «Установленная версия» (списки по программам)
+  showOs?: boolean;
+  showOwner?: boolean;
   multiSource?: boolean;                                        // столбец «Источник KSC» и ссылки в карточку «Устройств» (режим «Все источники»)
   defaultSort?: string;
 }) {
@@ -42,36 +45,45 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
   const th = (k: keyof NonNullable<typeof sortKeys>, label: string, cls = "") => (sortKeys?.[k] ? <SortTh k={sortKeys[k]!} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} /> : <th className={cls}>{label}</th>);
   const hasState = list.items.some((h) => h.online !== undefined || h.active !== undefined);        // столбец «Состояние» только если источник списка отдаёт признак сети или активности
-  const cols = 4 + (hasState ? 1 : 0) + (withVersions ? 1 : 0) + (multiSource ? 1 : 0);
+  const cols = 3 + Number(showOs) + Number(hasState) + Number(withVersions) + Number(!!multiSource);
   const cardLink = (h: DrawerHost) => h.href === undefined ? (h.source_id ? `/devices?card=${h.source_id}:${h.host_id}` : `/hosts/${h.host_id}`) : h.href;
+  const detailClass = filters ? "" : "hide-sm";
+  const reportAction = report && { onClick: () => report.onClick(query), disabled: report.disabled || applied !== q.trim() ||
+    (!!filters && (list.initial || list.refreshing || !!list.error)),
+    title: report.title ?? "Сформировать отчёт по устройствам этого списка" };
   return (
     <Modal side title={title} lede={lede} onClose={onClose} scrollRef={scroll}>
-      <div className="dp-bar">
+      {filters ? <FilterBar {...filters} search={search !== undefined ? { value: q, onChange: setQ, placeholder: search, label: "Поиск по списку устройств" } : undefined}
+        chips={[...(q ? [{ id: "host-search", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(filters.chips ?? [])]}
+        onReset={() => { setQ(""); filters.onReset?.(); }}
+        count={{ n: list.initial ? null : list.total, noun: ["устройство", "устройства", "устройств"] }}
+        onRefresh={list.reload} refreshing={list.refreshing} report={reportAction} /> : <div className="dp-bar">
         {search !== undefined && <div className="input-icon dp-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={search || "Имя компьютера или адрес"} aria-label="Поиск по списку устройств" /><MaskHint /></div>}
         <span className="dp-count" role="status" aria-live="polite">{list.initial ? "…" : <><b>{num(list.total)}</b> <span className="muted">{plural(list.total, "устройство", "устройства", "устройств")}</span></>}</span>
-        {report && <ReportButton onClick={() => report.onClick(query)} disabled={report.disabled || applied !== q.trim()}
-          title={report.title ?? "Сформировать отчёт по устройствам этого списка"} />}
-      </div>
+        {reportAction && <ReportButton {...reportAction} />}
+      </div>}
       {list.error && list.initial && <div className="alert error" role="alert"><div className="alert-body">{list.error}</div></div>}
       {!!sourceErrors?.length && <div className="alert warn" role="status"><div className="alert-body">Данные получены не из всех источников.
         <ul>{sourceErrors.map((reason) => <li key={reason}>{reason}</li>)}</ul></div></div>}
       {list.initial ? <SkelRows rows={8} cols={5} /> : !list.items.length ? <Empty icon="monitor" title="Устройств нет">{applied ? "По этому запросу в списке ничего не найдено." : "По этим условиям устройств не найдено."}</Empty> : (
+        <div className={filters ? "table-scroll flat" : undefined} role={filters ? "region" : undefined} aria-label={filters ? "Список компьютеров" : undefined} tabIndex={filters ? 0 : undefined}>
         <table className="table compact virt">
-          <thead><tr>{th("name", "Компьютер")}{hasState && <th>Состояние</th>}{withVersions && <th>Установленная версия</th>}{th("os", "ОС", "hide-sm")}{th("group", multiSource ? "Группа и зоны" : "Группа KSC", "hide-sm")}
-            {multiSource && <th className="hide-sm">Источник</th>}{th("last_connected", "Подключение к KSC")}</tr></thead>
+          <thead><tr>{th("name", "Компьютер")}{hasState && <th>Состояние</th>}{withVersions && <th>Установленная версия</th>}{showOs && th("os", "ОС", detailClass)}
+            {th("group", multiSource && !filters ? "Группа и зоны" : "Группа KSC", detailClass)}
+            {multiSource && th("source", "Источник", detailClass)}{th("last_connected", "Подключение к KSC")}</tr></thead>
           <tbody>
             <VirtualRows list={list} colSpan={cols} estimate={44} scrollEl={scroll} row={(h) => {
               const href = cardLink(h);
               return <tr><td>{href ? <Link to={href} className="strong-link">{h.name}</Link> : <b>{h.name}</b>}<span className="sub mono nowrap">{h.ip || "—"}</span>
-                <OwnerSub o={h.owner} />{h.hostNote}</td>
+                {showOwner && <OwnerSub o={h.owner} />}{h.hostNote}</td>
                 {hasState && <td>{h.online !== undefined ? <OnlineBadge online={h.online} seen={h.last_visible ?? null} /> : <span className="muted small">{h.active === false ? "давно не подключался" : h.active ? "активен" : "—"}</span>}</td>}
                 {withVersions && <td className="mono small">{vers(h).map((v, i) => <span key={i} className="block" title={v.app_name}>{v.app_version}</span>)}</td>}
-                <td className="small hide-sm">{h.os || "—"}</td><td className="small hide-sm">{[h.group, ...(h.zones ?? [])].filter(Boolean).join(" · ") || "—"}</td>
-                {multiSource && <td className="small hide-sm">{h.source ?? ""}</td>}
+                {showOs && <td className={`small ${detailClass}`}>{h.os || "—"}</td>}<td className={`small ${detailClass}`}>{[h.group, ...(h.zones ?? [])].filter(Boolean).join(" · ") || "—"}</td>
+                {multiSource && <td className={`small ${detailClass}`}>{h.source ?? ""}</td>}
                 <td className="nowrap small">{fmt(h.last_connected)}{h.days_since_connection !== undefined && <span className="sub"><ActivityBadge days={h.days_since_connection} activityDays={activityDays} /></span>}{h.note}</td></tr>;
             }} />
           </tbody>
-        </table>)}
+        </table></div>)}
       <ListFoot list={list} scrollEl={scroll} />
       <ToTop target={scroll} after={700} />
       {foot}
