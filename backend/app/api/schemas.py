@@ -26,9 +26,12 @@ from ..vdb.search import CatalogFilters as VdbCatalogFilters
 from ..vdb.plan import PlanFilters as VdbPlanFilters
 
 from ..eol.catalog import MappingFilters as EolMappingFilters, MatchFilters as EolMatchFilters, ProductFilters as EolProductFilters
+from ..eol.read import FindingHostSort
 from ..eol.catalog import CandidateSort as EolCandidateSort, MappingSort as EolMappingSort
 from ..services.catalog_filters import CatalogFilters, CatalogSort, PublisherFilters, PublisherSort
 from ..services.os_inventory import HostSort as OsHostSort, OsFilters, ReleaseSort as OsReleaseSort
+from ..overview.calc import HostSort as OverviewHostSort
+from ..reports.builder import InstallationHostSort
 from ..search import clean
 
 MaskText = Annotated[str | None, Field(max_length=200), AfterValidator(lambda v: v if v is None else clean(v))]     # текст поиска со звёздочкой: число звёздочек проверяется при приёме запроса
@@ -171,6 +174,8 @@ class RuleIn(BaseModel):
 
 class ReportParams(Params):
     """Параметры отчёта: выбор программ (идентификаторы, правило + ветки, шаблон названия), диапазон версий, активность, платформа, группа."""
+    install_host_sort: InstallationHostSort = ""
+    install_host_desc: bool = False
     product_ids: list[int] = []
     product_sources: dict[str, list[int]] = Field(default_factory=dict, max_length=50)
     publisher_contains: MaskText = None
@@ -271,6 +276,8 @@ class AuditItem(Params):
 
 class AuditParams(Params):
     """Параметры проверки версий (вид отчёта version_audit)."""
+    install_host_sort: InstallationHostSort = ""
+    install_host_desc: bool = False
     items: list[AuditItem] = Field(min_length=1, max_length=50)
     active_days: int | None = Field(default=None, ge=1, le=3650)
     include_inactive: bool = False
@@ -331,6 +338,8 @@ class QuickVulns(QuickScope, VulnDescriptionColumns, VulnHostColumns, VulnProduc
     source_refs: list[list[str]] = Field(default_factory=list, max_length=5000)
     severity: Literal["", "critical", "high", "warning"] = ""
     patchable: bool = False
+    drawer_sort: Literal["", "name", "os", "group", "online", "last_connected"] = ""
+    drawer_desc: bool = False
     describe_selection: bool = False
     describe_hosts: bool = False
     describe_products: bool = False
@@ -490,6 +499,8 @@ class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, 
     publisher: MaskText = None
     q: MaskText = None
     host_q: MaskText = None
+    host_sort: FindingHostSort = "name"
+    host_desc: bool = False
     include_inactive: bool = False
     devices: bool = True
     active_days: int | None = Field(default=None, ge=1, le=3650)
@@ -861,6 +872,8 @@ class QuickSessions(Params):
 class QuickOverview(Params):
     """Сводка инфраструктуры: условия главной страницы (период активности, показатель, источник)."""
     days: int = Field(default=30, ge=1, le=365)
+    host_sort: OverviewHostSort | Literal[""] = ""
+    host_desc: bool = False
     q: MaskText = None
     metric: str = Field(default="", max_length=20, pattern=r"^[a-z_]*$")
     source_id: str = Field(default="", max_length=40)

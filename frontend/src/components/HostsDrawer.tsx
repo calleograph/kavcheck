@@ -16,6 +16,10 @@ export interface DrawerHost { id?: string; host_id: number; name: string; ip: st
 
 export interface PanelQuery { q: string; sort: string; desc: boolean }
 
+export const INSTALL_HOST_SORT_KEYS = {
+  name: "name", app_version: "app_version", online: "online", os: "os", group: "group", source: "source", last_connected: "last_connected",
+} as const;
+
 /** Единая боковая панель устройств: открывается по щелчку на числе («Устройств», «Затронуто компьютеров», «Установки»…) в любом разделе.
  *  Серверные поиск, сортировка и постраничная выдача (бесконечный список с виртуализацией); имя ведёт в карточку устройства; Escape и крестик закрывают.
  *  Кнопка «Сформировать отчёт» запускает единый конструктор именно по этим устройствам. Состояние панели — в адресе страницы (кнопка «Назад» возвращает сюда). */
@@ -23,7 +27,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
   title: string; lede?: ReactNode; listKey: string; deps: unknown[]; fetchPage: (offset: number, limit: number, query: PanelQuery) => Promise<Chunk<DrawerHost>>; onClose: () => void;
   activityDays: number; foot?: ReactNode;
   search?: string;                                              // подсказка поля поиска; без неё поиска в панели нет (сервер списка его не поддерживает)
-  sortKeys?: Partial<Record<"name" | "ip" | "os" | "group" | "last_connected" | "source", string>>;   // какие столбцы сортируются на сервере и под каким ключом
+  sortKeys?: Partial<Record<"name" | "ip" | "os" | "group" | "last_connected" | "source" | "online" | "app_version", string>>;   // какие столбцы сортируются на сервере и под каким ключом
   report?: { onClick: (query: PanelQuery) => void; disabled?: boolean; title?: string } | null;
   filters?: Pick<ComponentProps<typeof FilterBar>, "more" | "moreActive" | "chips" | "onReset">;
   versions?: boolean;                                           // столбец «Установленная версия» (списки по программам)
@@ -43,7 +47,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
   const vers = (h: DrawerHost) => (h.versions ?? (h.app_name ? [{ app_name: h.app_name, app_version: h.app_version ?? "" }] : []));
   const withVersions = showVersions ?? list.items.some((h) => vers(h).length > 0);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
-  const th = (k: keyof NonNullable<typeof sortKeys>, label: string, cls = "") => (sortKeys?.[k] ? <SortTh k={sortKeys[k]!} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} /> : <th className={cls}>{label}</th>);
+  const th = (k: keyof NonNullable<typeof sortKeys>, label: string, cls = "", title?: string) => (sortKeys?.[k] ? <SortTh k={sortKeys[k]!} label={label} sort={sort} desc={desc} onSort={onSort} className={cls} title={title} /> : <th className={cls}>{label}</th>);
   const hasState = list.items.some((h) => h.online !== undefined || h.active !== undefined);        // столбец «Состояние» только если источник списка отдаёт признак сети или активности
   const cols = 3 + Number(showOs) + Number(hasState) + Number(withVersions) + Number(!!multiSource);
   const cardLink = (h: DrawerHost) => h.href === undefined ? (h.source_id ? `/devices?card=${h.source_id}:${h.host_id}` : `/hosts/${h.host_id}`) : h.href;
@@ -68,7 +72,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
       {list.initial ? <SkelRows rows={8} cols={5} /> : !list.items.length ? <Empty icon="monitor" title="Устройств нет">{applied ? "По этому запросу в списке ничего не найдено." : "По этим условиям устройств не найдено."}</Empty> : (
         <div className={filters ? "table-scroll flat" : undefined} role={filters ? "region" : undefined} aria-label={filters ? "Список компьютеров" : undefined} tabIndex={filters ? 0 : undefined}>
         <table className="table compact virt">
-          <thead><tr>{th("name", "Компьютер")}{hasState && <th>Состояние</th>}{withVersions && <th>Установленная версия</th>}{showOs && th("os", "ОС", detailClass)}
+          <thead><tr>{th("name", "Компьютер")}{hasState && th("online", "Состояние")}{withVersions && th("app_version", "Установленная версия", "", "Если версий несколько, используется наименьшая")}{showOs && th("os", "ОС", detailClass)}
             {th("group", multiSource && !filters ? "Группа и зоны" : "Группа KSC", detailClass)}
             {multiSource && th("source", "Источник", detailClass)}{th("last_connected", "Подключение к KSC")}</tr></thead>
           <tbody>

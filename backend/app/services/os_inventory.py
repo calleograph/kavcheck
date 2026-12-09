@@ -51,7 +51,7 @@ def _numeric(column):
     return case((column.regexp_match(r"^[0-9]{1,18}$"), cast(column, BigInteger)))
 
 
-def _version_order(db, version):
+def version_order(db, version):
     if db.get_bind().dialect.name == "postgresql":
         return [_numeric(func.split_part(version, ".", i)) for i in range(1, 5)]
     rest, parts = version, []
@@ -122,7 +122,7 @@ async def list_releases(db, source_ids, filters: OsFilters, *, sort="computers",
     groups = _groups(_population(db, source_ids, filters), filters)
     col = groups.c
     if sort == "version":
-        order = _version_order(db, col.version)
+        order = version_order(db, col.version)
     elif sort == "build":
         order = [_numeric(col.build)]
     elif sort in ("name", "platform"):

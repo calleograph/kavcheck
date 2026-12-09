@@ -417,7 +417,7 @@ function ReportDashboard({ ctx, canRefresh }: { ctx: Ctx; canRefresh: boolean })
       action={<Link to={DIAGNOSTICS} className="btn mini">Проверить источники</Link>}>Для расчёта нужны актуальный список сотрудников и наблюдения KSC.</Empty>}
 
     {drawer && data?.ready && <HostsDrawer title={drawer.title} activityDays={ctx.me.activity_days} listKey={`employee-protection-device-panel:${userId}`} deps={[drawer.filters, revision]}
-      multiSource versions onClose={() => setDrawer(null)} sortKeys={{ name: "name", os: "os", last_connected: "last_connected" }}
+      multiSource versions onClose={() => setDrawer(null)} sortKeys={{ name: "name", os: "os", app_version: "av_version", group: "device_zone", source: "device_source", last_connected: "last_connected" }}
       report={{ onClick: ({ sort, desc }) => { setReport({ filters: { ...drawer.filters, table_sort: sort, table_desc: String(desc) }, view: "devices" }); setDrawer(null); } }}
       fetchPage={async (offset, limit, { sort, desc }) => {
         const page = await req<Chunk<Device>>("GET", `${PATH}/devices${qs({ ...drawer.filters, table_sort: sort, table_desc: desc, offset, limit })}`);

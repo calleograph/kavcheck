@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Literal
 
 from ..ksc import hosts as H
 from ..ksc import queries as q
@@ -164,7 +164,7 @@ def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: 
         name, ver = p.get("name") or "", p.get("version") or ""
         cv = rule.compared_version(name, ver) if rule else versions.upstream(ver)
         br = (rule.branch(name, ver) if rule else versions.branch_of(ver)) or ""
-        rows.append({**{k: hr[k] for k in ("name", "fqdn", "ip", "os", "linux_release", "last_connected", "days_since_connection", "activity", "group", "host_id")},
+        rows.append({**{k: hr[k] for k in ("name", "fqdn", "ip", "os", "linux_release", "last_connected", "days_since_connection", "activity", "group", "host_id", "online")},
                      "platform": {1: "Windows", 2: "Linux"}.get(p.get("platform_mask"), ""), "app_name": name, "app_version": ver, "compared_version": cv, "branch": br,
                      "publisher": p.get("publisher") or "", "install_date": i.get("install_date"), "product_id": int(p["product_id"]), "install_id": int(i["install_id"])})
     rows.sort(key=lambda r: (r["name"].lower(), r["app_name"].lower(), versions.sort_key(r["app_version"])))
@@ -181,6 +181,36 @@ def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: 
                "active_days": active_days, "include_inactive": include_inactive, "fetched_at": now.isoformat(timespec="seconds")}
     progress(f"готово: строк {len(rows)}, компьютеров {summary['hosts']}")
     return rows, summary
+
+
+InstallationHostSort = Literal["", "name", "online", "app_version", "os", "group", "source", "last_connected"]
+
+
+def installation_hosts(rows, sort, desc):
+    grouped = {}
+    for row in rows:
+        key = row.get("source_id", row.get("source", "")), row["host_id"]
+        grouped.setdefault(key, []).append(row)
+    groups = list(grouped.values())
+    if not sort:
+        return groups
+
+    def value(rows):
+        if sort == "app_version":
+            return min((versions.sort_key(r["app_version"]) for r in rows if r.get("app_version")), default=None)
+        v = rows[0].get(sort)
+        return (v.casefold() or None) if isinstance(v, str) else v
+
+    groups.sort(key=lambda rows: (rows[0]["name"].casefold(), rows[0].get("source_id", rows[0].get("source", "")), rows[0]["host_id"]))
+    present, missing = [], []
+    for rows in groups:
+        key = value(rows)
+        if key is None:
+            missing.append(rows)
+        else:
+            present.append((key, rows))
+    present.sort(key=lambda entry: entry[0], reverse=desc)
+    return [rows for _, rows in present] + missing
 
 
 def software_params(params, sources):

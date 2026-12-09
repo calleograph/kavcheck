@@ -195,6 +195,9 @@ class Runner:
                     _, rows, summary = results[0]
                     if results[0][0].id != src.id:
                         raise KscError("params", "Источник отчёта изменился")
+                if sort := job.params.get("install_host_sort"):
+                    rows = [r for group in builder.installation_hosts(rows, sort, job.params.get("install_host_desc")) for r in group]
+                    summary["install_host_sort"] = sort
             else:
                 rows, summary = await asyncio.to_thread(work, src, job.params)
             d = job_dir(self._cfg, job.id)
@@ -480,7 +483,12 @@ class Runner:
                                                     cancelled=lambda: flag["cancel"], online_only=bool(params.get("online_only")), host_filter=zset)
                 all_rows += rows
                 per_source.append(summ)
-            return all_rows, audit.merge_summaries(per_source, items, active_days=params.get("active_days"), include_inactive=bool(params.get("include_inactive")), rows=all_rows, online_only=bool(params.get("online_only")))
+            if sort := params.get("install_host_sort"):
+                all_rows = [r for group in builder.installation_hosts(all_rows, sort, params.get("install_host_desc")) for r in group]
+            summary = audit.merge_summaries(per_source, items, active_days=params.get("active_days"), include_inactive=bool(params.get("include_inactive")), rows=all_rows, online_only=bool(params.get("online_only")))
+            if sort:
+                summary["install_host_sort"] = sort
+            return all_rows, summary
 
         expect = params.get("_expect")
         try:

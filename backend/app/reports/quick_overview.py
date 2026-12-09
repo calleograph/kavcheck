@@ -11,11 +11,11 @@ from ..models import KscSource
 from ..services.sources import deduplicate_sources
 from ..overview import calc as C, kes_patch
 from ..overview.service import DB_METRICS, _db_hosts, licenses_block
-from .quick import Ctx, col, metric
+from .quick import ONLINE_RU, Ctx, col, metric
 
 HOST_COLS = [col("source", "Источник"), col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("kind_ru", "Тип ОС"), col("group", "Группа администрирования"),
              col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("days", "Суток с подключения", "num"), col("av_ru", "Защитный продукт"), col("rtp_ru", "Постоянная защита"),
-             col("bases", "Базы (UTC)", "date"), col("info", "Сведения об устройстве обновлены (UTC)", "date")]
+             col("bases", "Базы (UTC)", "date"), col("info", "Сведения об устройстве обновлены (UTC)", "date"), col("online", "В сети сейчас")]
 KIND_RU = {"server": "сервер", "workstation": "рабочая станция", "other": "не определён"}
 SRC_COLS = [col("name", "Источник"), col("total", "Всего в KSC", "num"), col("active", "Активные", "num"), col("servers", "Серверы", "num"), col("workstations", "Рабочие станции", "num"),
             col("other_os", "Тип не определён", "num"), col("protected", "Защищены", "num"), col("no_av", "Без защиты", "num"), col("license", "Лицензии: использовано / лимит"), col("synced", "Данные получены (UTC)", "date")]
@@ -25,7 +25,7 @@ LIC_COLS = [col("product", "Продукт"), col("kind", "Тип"), col("limit"
             col("state_ru", "Состояние"), col("scope", "Принадлежность"), col("sources", "Источники"), col("basis", "Данные")]
 STATE_RU = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "unknown": "срок не указан", "perpetual": "бессрочная"}
 PATCH_COLS = [*HOST_COLS[:4], col("group", "Группа администрирования"),
-              col("classification", "Причина по данным KSC"), col("evidence", "Основание"), col("at", "Событие (UTC)", "date")]
+              col("classification", "Причина по данным KSC"), col("evidence", "Основание"), col("at", "Событие (UTC)", "date"), col("online", "В сети сейчас")]
 
 
 def _lic_rows(groups: list[dict]) -> list[dict]:
@@ -87,21 +87,27 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
             for r in selected:
                 av = r.get("av") or {}
                 hosts.append({"source": s.name, "name": r["name"], "ip": r["ip"], "os": r["os"], "kind_ru": r["kind_ru"], "group": r["group"], "last_connected": r["last_connected"],
-                              "days": r["days_since_connection"], "av_ru": av.get("product") or "нет", "rtp_ru": r.get("rtp_label") or "", "bases": av.get("bases"), "info": r.get("last_info_update")})
+                              "days": r["days_since_connection"], "online": r.get("online"), "av_ru": av.get("product") or "нет", "rtp_ru": r.get("rtp_label") or "", "bases": av.get("bases"), "info": r.get("last_info_update")})
         if len(hosts) > ctx.max_rows:
             raise KscError("too_many_rows", overflow)
+    sort = p.get("host_sort") or "name"
+    desc = bool(p.get("host_desc"))
+    if only and only not in DB_METRICS:
+        hosts = C.order_hosts(hosts, sort, desc)
     if only in DB_METRICS:                                              # устройства из подготовленных данных зон и результатов EOL (не из записей защиты)
         async with ctx.sm() as db:
-            view = await _db_hosts(db, scope, only, days, query, "name", False, 0, 500 if full else 0)
+            view = await _db_hosts(db, scope, only, days, query, sort, desc, 0, 500 if full else 0)
             list_n = view["total"]
             errors.extend(f"{s['name']}: {s['error']}" for s in view["errors"] if not any(e.startswith(s["name"] + ":") for e in errors))
             if full and list_n > ctx.max_rows:
                 raise KscError("too_many_rows", overflow)
             for offset in range(0, list_n if full else 0, 500):
-                page = view if offset == 0 else await _db_hosts(db, scope, only, days, query, "name", False, offset, 500, known_total=list_n)
+                page = view if offset == 0 else await _db_hosts(db, scope, only, days, query, sort, desc, offset, 500, known_total=list_n)
                 for h in page["items"]:
-                    hosts.append({"source": h["source"], "name": h["name"], "ip": h["ip"], "os": h["os"], "kind_ru": "", "group": h["group"], "last_connected": h["last_connected"], "days": h["days_since_connection"],
+                    hosts.append({"source": h["source"], "name": h["name"], "ip": h["ip"], "os": h["os"], "kind_ru": "", "group": h["group"], "last_connected": h["last_connected"], "days": h["days_since_connection"], "online": h.get("online"),
                                   "av_ru": "", "rtp_ru": "", "bases": None, "info": None})
+    for host in hosts:
+        host["online"] = ONLINE_RU[host.get("online")]
     lt = lic["totals"]
     metrics = [metric("hosts", (C.METRICS.get(only) or (DB_METRICS.get(only, ""),))[0] if only else f"Активные компьютеры за {days} сут", list_n, "в списке отчёта" if only else "Агент подключался к Серверу администрирования; основной показатель", "ok" if not only else ""),
                metric("active", f"Активные компьютеры за {days} сут", tot["active"], "Агент подключался к Серверу администрирования; основной показатель", "ok"),
@@ -152,11 +158,10 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
 async def _patch_report(db, scope, days, query, p, ctx, overflow):
     full = p.get("detail") != "summary"
     chunk = 20 if ctx.light else 500
-    sort = p.get("sort") or "name"
-    if sort not in ("name", "ip", "os", "group", "last_connected"):
-        sort = "name"
+    sort = p.get("host_sort") or p.get("sort") or "name"
+    desc = bool(p.get("host_desc") if p.get("host_sort") else p.get("desc"))
     load = kes_patch.page
-    view = await load(db, scope, days, query, sort, bool(p.get("desc")), 0, chunk)
+    view = await load(db, scope, days, query, sort, desc, 0, chunk)
     total = view["total"]
     if full and not ctx.light and total > ctx.max_rows:
         raise KscError("too_many_rows", overflow)
@@ -165,12 +170,12 @@ async def _patch_report(db, scope, days, query, p, ctx, overflow):
         for offset in range(chunk, total, chunk):
             if ctx.cancelled():
                 raise KscError("cancelled", "Отчёт отменён")
-            items.extend((await load(db, scope, days, query, sort, bool(p.get("desc")), offset, chunk))["items"])
+            items.extend((await load(db, scope, days, query, sort, desc, offset, chunk))["items"])
     rows = []
     for h in items:
         issue = h["patch_issue"]
         rows.append({**{key: h[key] for key in ("source", "source_id", "host_id", "name", "ip", "os", "group")},
-                     "classification": "Defender указан в событии" if issue["classification"] == "confirmed" else "Несовместимость ПО",
+                     "online": ONLINE_RU[h.get("online")], "classification": "Defender указан в событии" if issue["classification"] == "confirmed" else "Несовместимость ПО",
                      "at": issue["at"], "evidence": issue["evidence"]})
     notes = ["Список основан на событиях KSC за выбранный период. Событие может относиться к уже устранённой ошибке.",
              "Причина «Defender» показана, когда он прямо назван в событии несовместимости."]

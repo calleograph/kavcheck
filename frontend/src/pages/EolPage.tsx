@@ -196,13 +196,13 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
       <ListFoot list={list} />
       {toast}
       {panel && <HostsDrawer title={panel.title} lede={<>{EOL_STATUS_TEXT[panel.status]}{panel.kind === "app" ? ` · версия ${panel.version}` : ""}{multi ? ` · ${panel.source}` : ""}. {panel.condition}</>}
-        listKey={`eolhosts:${keyOf(panel)}`} deps={[zone, all]} search="Имя устройства" sortKeys={{ name: "name", os: "os", last_connected: "last_connected" }} activityDays={ctx.me.activity_days} multiSource={multi}
+        listKey={`eolhosts:${keyOf(panel)}`} deps={[zone, all]} search="Имя устройства" sortKeys={{ name: "name", os: "os", group: "group", online: "online", last_connected: "last_connected" }} activityDays={ctx.me.activity_days} multiSource={multi}
         fetchPage={async (offset, limit, qy) => {
           const r = await api.eol.hosts({ source_id: panel.source_id, kind: panel.kind, subject: panel.subject, version: panel.version, zone, all_hosts: all || undefined, q: qy.q, sort: qy.sort, desc: qy.desc || undefined, offset, limit });
           return { items: r.items.map((h) => ({ ...h, source_id: panel.source_id, source: panel.source, group: h.group ?? "", days_since_connection: undefined })), total: r.total } as unknown as Chunk<DrawerHost>;
         }}
         report={canReport ? { onClick: ({ q, sort, desc }) => setReport({ title: `EOL: ${panel.title}`, sourceIds: [panel.source_id], params: { finding: { source_id: panel.source_id, kind: panel.kind, subject: panel.subject, version: panel.version },
-          statuses: [panel.status], include_inactive: all || undefined, zone, host_q: q, sort, desc } }) } : null}
+          statuses: [panel.status], include_inactive: all || undefined, zone, host_q: q, host_sort: sort, host_desc: desc } }) } : null}
         onClose={() => setPanel(null)} />}
       {report && <QuickReportPanel kind="quick_eol" title={report.title} lede="Программы и ОС с закончившейся или приближающейся датой окончания поддержки и устройства, на которых они найдены" options={{ scope: false, eol: true, zoneFilter: true }}
         params={report.params} sourceIds={report.sourceIds ?? (ctx.all ? ctx.sources.filter((s) => s.is_active).map((s) => s.id) : [])} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}

@@ -195,14 +195,17 @@ async def page(db, scope, days, q="", sort="name", desc=False, offset=0, limit=1
     hosts = _hosts(names.keys(), days, now)
     h = hosts.c
     cols = {"name": func.lower(h.name), "ip": h.ip_num, "os": func.lower(h.os), "group": func.lower(h.group_name),
-            "last_connected": h.last_connected}
+            "last_connected": h.last_connected, "online": h.online, "source": func.lower(KscSource.name)}
     field = cols.get(sort, cols["name"])
     where = [h.rank == 1]
     terms = [h.ip_num.between(t.lo, t.hi) if t.is_net else any_of(t.text, h.name, h.os, h.group_name) for t in parse(q)]
     if terms:
         where.append(or_(*terms))
     total = await db.scalar(select(func.count()).select_from(hosts).where(*where))
-    rows = (await db.execute(select(hosts).where(*where).order_by((field.desc() if desc else field.asc()).nulls_last(), h.source_id, h.host_id)
+    query = select(hosts).where(*where)
+    if sort == "source":
+        query = query.join(KscSource, KscSource.id == h.source_id)
+    rows = (await db.execute(query.order_by((field.desc() if desc else field.asc()).nulls_last(), h.source_id, h.host_id)
                              .offset(offset).limit(limit))).mappings()
     items = []
     for row in rows:

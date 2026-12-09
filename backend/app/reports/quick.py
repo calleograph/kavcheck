@@ -145,6 +145,18 @@ VULN_COLS = [col("severity_ru", "Опасность", "sev"), col("kla_id", "У�
              col("fix", "Исправление"), col("binding", "Привязка к версии (KSC)")]
 
 
+def order_affected_hosts(doc: dict, params: dict) -> dict:
+    key = params.get("drawer_sort")
+    if not key:
+        return doc
+    from ..overview.calc import order_hosts
+
+    for table in doc["tables"]:
+        if table["id"] in ("rows", "hosts"):
+            table["rows"] = order_hosts(table["rows"], key, bool(params.get("drawer_desc")), online_field="online_raw")
+    return doc
+
+
 async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     descr_ids = [int(i) for i in p.get("descr_ids") or []]
     notes: list[str] = []
@@ -315,7 +327,7 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     # таблицы: основная, по компьютерам, по программам, по уязвимостям
     by_host: dict[int, dict] = {}
     for r in rows:
-        h = by_host.setdefault(r["host_id"], {**{k: r[k] for k in ("host_id", "name", "ip", "os", "group", "last_connected", "active", "online")}, "critical": 0, "high": 0, "warning": 0, "total": 0,
+        h = by_host.setdefault(r["host_id"], {**{k: r[k] for k in ("host_id", "name", "ip", "os", "group", "last_connected", "active", "online", "online_raw")}, "critical": 0, "high": 0, "warning": 0, "total": 0,
                                               "patchable": 0, "programs": set(), "worst": "", "_w": 0})
         h[r["severity"]] += 1
         h["total"] += 1
@@ -848,7 +860,8 @@ def doc_from_audit(rows: list[dict], summary: dict, ctx_info: dict) -> dict:
         g = by_host.setdefault((r.get("source"), r["host_id"]), {**{k: r.get(k) for k in ("source", "name", "ip", "os", "group", "last_connected", "active", "online")}, "programs": set(), "n": 0})
         g["programs"].add(f"{r['program']} {r['app_version']}")
         g["n"] += 1
-    host_rows = [{**g, "programs": "; ".join(sorted(g["programs"]))[:500]} for g in sorted(by_host.values(), key=lambda g: g["name"].lower())]
+    groups = by_host.values() if summary.get("install_host_sort") else sorted(by_host.values(), key=lambda g: g["name"].lower())
+    host_rows = [{**g, "programs": "; ".join(sorted(g["programs"]))[:500]} for g in groups]
     return {"kind": "version_audit", "org": ctx_info.get("org") or {}, "title": ctx_info.get("title") or "Проверка версий", "subtitle": "Компьютеры, версия программы на которых соответствует условию проверки", "conditions": conds, "metrics": metrics, "severity": None,
             "notes": notes, "tables": [
                 {"id": "rows", "title": "Компьютеры и установки", "columns": AUDIT_VIEW_COLS, "rows": view, "note": "Одна строка — одна установка, подходящая под условие."},
@@ -944,6 +957,8 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
         doc["notes"].append("Предпросмотр показывает образец строк. Сортировка и группировка применяются ко всему готовому отчёту.")
         params = {**params, "sort": "", "group_by": ""}
     doc.update(kind=kind, generated_at=ctx.now.isoformat(timespec="seconds"), source="" if kind in NO_KSC else ctx.source_name, org=ctx.org)      # автономный Pentest не принадлежит источнику KSC
+    if kind == "quick_vulns":
+        doc = order_affected_hosts(doc, params)
     return shape(kind, doc, params)
 
 

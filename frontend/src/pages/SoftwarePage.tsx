@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type Product, type ReportParams, type ScopedSourceError } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { FilterBar, FilterRange } from "../components/FilterBar";
-import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
+import { HostsDrawer, INSTALL_HOST_SORT_KEYS, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
@@ -14,6 +14,7 @@ import { fmtDate, num, plural } from "../util";
 
 export { SortTh };
 
+const installOrder = ({ sort, desc }: PanelQuery) => ({ install_host_sort: sort, install_host_desc: desc });
 const reportHref = (params: ReportParams, title?: string, sourceIds: string[] = []) => `/reports?kind=software_hosts&params=${encodeURIComponent(JSON.stringify(params))}${title ? `&title=${encodeURIComponent(title)}` : ""}${sourceIds.length ? `&sources=${sourceIds.join(",")}` : ""}`;
 
 
@@ -155,15 +156,15 @@ function Registry({ ctx }: { ctx: Ctx }) {
           <button className="btn mini icon" onClick={() => setSelected({})} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
         </Dock>
       )}
-      {rec && <HostsDrawer title={sp.get("rn") ?? "Запись реестра"} lede={all ? "Все устройства с этой записью реестра KSC" : `Компьютеры, активные за ${ctx.me.activity_days} сут`} listKey={`registry-rec:${recSource}:${rec}`} deps={[rec, recSource, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.software.hosts({ product_ids: [Number(rec)], include_inactive: all }, offset, limit, recSource) as unknown as Promise<Chunk<DrawerHost>>}
-        report={ctx.me.user.role !== "viewer" ? { onClick: () => navigate(reportHref({ product_ids: [Number(rec)], include_inactive: all }, `Компьютеры: ${sp.get("rn") ?? "запись реестра"}`, [recSource])) } : null}
+      {rec && <HostsDrawer sortKeys={INSTALL_HOST_SORT_KEYS} title={sp.get("rn") ?? "Запись реестра"} lede={all ? "Все устройства с этой записью реестра KSC" : `Компьютеры, активные за ${ctx.me.activity_days} сут`} listKey={`registry-rec:${recSource}:${rec}`} deps={[rec, recSource, all]} activityDays={ctx.me.activity_days}
+        fetchPage={(offset, limit, order) => api.software.hosts({ product_ids: [Number(rec)], include_inactive: all, ...installOrder(order) }, offset, limit, recSource) as unknown as Promise<Chunk<DrawerHost>>}
+        report={ctx.me.user.role !== "viewer" ? { onClick: (order) => navigate(reportHref({ product_ids: [Number(rec)], include_inactive: all, ...installOrder(order) }, `Компьютеры: ${sp.get("rn") ?? "запись реестра"}`, [recSource])) } : null}
         onClose={() => setParam("rec", null, { rn: "", rec_source: "" })} />}
-      {found && ids.length > 0 && <HostsDrawer title={`Компьютеры с выбранными версиями (${ids.length})`}
-        lede={<>Установки отмеченных записей реестра; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}. {ctx.me.user.role !== "viewer" && <Link to={reportHref(params, `Компьютеры с выбранными версиями (${ids.length})`, reportIds)}>Сформировать отчёт</Link>}</>}
+      {found && ids.length > 0 && <HostsDrawer sortKeys={INSTALL_HOST_SORT_KEYS} title={`Компьютеры с выбранными версиями (${ids.length})`}
+        lede={<>Установки отмеченных записей реестра; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.</>}
         listKey={`registry-found:${scope}:${ids.join(",")}:${all}`} multiSource={reportIds.length > 1} versions deps={[ids, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.software.hosts(params, offset, limit, scope) as unknown as Promise<Chunk<DrawerHost>>}
-        report={ctx.me.user.role !== "viewer" ? { onClick: () => navigate(reportHref(params, `Компьютеры с выбранными версиями (${ids.length})`, reportIds)) } : null}
+        fetchPage={(offset, limit, order) => api.software.hosts({ ...params, ...installOrder(order) }, offset, limit, scope) as unknown as Promise<Chunk<DrawerHost>>}
+        report={ctx.me.user.role !== "viewer" ? { onClick: (order) => navigate(reportHref({ ...params, ...installOrder(order) }, `Компьютеры с выбранными версиями (${ids.length})`, reportIds)) } : null}
         onClose={() => setParam("found", null)} />}
     </>
   );

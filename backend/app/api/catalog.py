@@ -20,6 +20,7 @@ from ..ksc.driver import KscError, Session
 from ..ksc.grouping import Rule
 from ..models import CatalogOverride, GroupingRule, KscSource, ZcSource
 from ..reports import audit
+from ..reports.builder import InstallationHostSort, installation_hosts
 from ..reports.runner import conn_params
 from ..services.catalog_filters import CatalogFilters, CatalogSort, PublisherFilters, PublisherSort
 from ..services import catalog as svc
@@ -149,7 +150,8 @@ async def search(q: str = Query("", max_length=200), source_ids: str = Query("",
 
 @router.get("/catalog/products/{key:path}/hosts")
 async def product_hosts(key: str, request: Request, version: str = Query("", max_length=200), branch: str | None = Query(None, max_length=60), all_hosts: bool = False, zone: str = Query("", max_length=40),
-                        offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
+                        sort: InstallationHostSort = "name", desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                        su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
                         db: AsyncSession = Depends(get_db)):
     """Компьютеры с продуктом (всеми версиями, одной версией или веткой) — живой запрос к KSC по записям реестра продукта."""
     p = await svc.product(db, src.id, key)
@@ -164,12 +166,7 @@ async def product_hosts(key: str, request: Request, version: str = Query("", max
         item["product_ids"] = sorted({pid for v in p.versions for pid in v["product_ids"]})
     async def make() -> tuple[list[dict], dict]:
         rows, summ = await run_one(request, db, src, [item], all_hosts=all_hosts, max_rows=20_000)
-        by_host: dict[int, dict] = {}
-        for r in rows:
-            h = by_host.setdefault(r["host_id"], {**{k: r.get(k) for k in ("host_id", "name", "fqdn", "ip", "os", "group", "last_connected", "days_since_connection", "activity",
-                                                                           "linux_release", "online")}, "versions": []})
-            h["versions"].append({"app_name": r["app_name"], "app_version": r["app_version"], "compared_version": r["compared_version"], "branch": r["branch"]})
-        return sorted(by_host.values(), key=lambda h: h["name"].lower()), summ
+        return rows, summ
 
     # список собирается одним запросом к KSC и кэшируется: порции бесконечной прокрутки берутся из кэша, а не повторяют запрос
     (items, summ), _at = await request.app.state.cache.get((str(src.id), "product_hosts", key, version, branch, all_hosts, p.built_at.isoformat() if p.built_at else ""),
@@ -179,9 +176,13 @@ async def product_hosts(key: str, request: Request, version: str = Query("", max
 
         zids = await zone_host_ids(request, db, src, zone)
         items = [h for h in items if h["host_id"] in zids]
-    page = [dict(h) for h in items[offset:offset + limit]]
+    grouped = installation_hosts(items, sort, desc)
+    host_fields = ("host_id", "name", "fqdn", "ip", "os", "group", "last_connected", "days_since_connection", "activity", "linux_release", "online")
+    page = [{**{k: group[0].get(k) for k in host_fields},
+             "versions": [{k: row[k] for k in ("app_name", "app_version", "compared_version", "branch")} for row in group]}
+            for group in grouped[offset:offset + limit]]
     await attach_owners(db, page, source_id=src.id, pd=su.is_analyst)
-    return {"items": page, "total": len(items), "offset": offset, "limit": limit, "hidden_hosts": summ["hidden_inactive_hosts"],
+    return {"items": page, "total": len(grouped), "offset": offset, "limit": limit, "hidden_hosts": summ["hidden_inactive_hosts"],
             "fetched_at": summ["fetched_at"]}
 
 
@@ -329,5 +330,9 @@ async def audit_preview(request: Request, db: AsyncSession, su: SessionUser, par
     merged = audit.merge_summaries(per_source, items, active_days=params.get("active_days") or general.activity_days, include_inactive=params["include_inactive"], rows=rows_all, online_only=params.get("online_only", False))
     merged["notes"] = notes + ([f"Каталог ещё строится: {', '.join(not_ready)} — источники пропущены"] if not_ready else [])
     merged["errors"] = errors
-    rows_all.sort(key=lambda r: (r["program"].lower(), r["source"], r["name"].lower()))
+    if sort := params.get("install_host_sort"):
+        rows_all = [r for group in installation_hosts(rows_all, sort, params.get("install_host_desc")) for r in group]
+        merged["install_host_sort"] = sort
+    else:
+        rows_all.sort(key=lambda r: (r["program"].lower(), r["source"], r["name"].lower()))
     return merged, rows_all

@@ -190,13 +190,13 @@ function HostsView({ ctx }: { ctx: Ctx }) {
 /** Боковая панель компьютеров уязвимости или программы: серверные поиск, сортировка и страницы; имя ведёт в карточку, отчёт — по этим же компьютерам. */
 function VulnHostsPanel({ title, lede, filters, all, ctx, sourceId, onClose, report }: { title: string; lede: string; filters: Record<string, string | number | boolean | undefined>; all: boolean; ctx: Ctx; sourceId?: string; onClose: () => void; report?: (query: PanelQuery) => void }) {
   return (
-    <HostsDrawer title={title} lede={lede} listKey={`vuln-panel:${sourceId ?? ctx.current?.id}:${JSON.stringify(filters)}:${all}`} deps={[filters, all, sourceId]} search="Компьютер или IP-адрес" sortKeys={{ name: "name", last_connected: "last_connected" }}
+    <HostsDrawer title={title} lede={lede} listKey={`vuln-panel:${sourceId ?? ctx.current?.id}:${JSON.stringify(filters)}:${all}`} deps={[filters, all, sourceId]} search="Компьютер или IP-адрес" sortKeys={{ name: "name", os: "os", group: "group", online: "online", last_connected: "last_connected" }}
       activityDays={ctx.me.activity_days} defaultSort="name"
       fetchPage={async (offset, limit, qy) => {
-        const r = await api.vulns.hosts({ ...filters, q: qy.q, all_hosts: all, sort: qy.sort === "last_connected" ? "last_connected" : "name", desc: qy.desc, offset, limit }, sourceId) as unknown as Chunk<VulnHost>;
+        const r = await api.vulns.hosts({ ...filters, q: qy.q, all_hosts: all, sort: qy.sort, desc: qy.desc, offset, limit }, sourceId) as unknown as Chunk<VulnHost>;
         return { items: r.items.map((h) => ({ ...h, source_id: sourceId ?? h.source_id, note: <span className="sub"><SevCounts critical={h.critical} high={h.high} warning={h.warning} compact /></span> })), total: r.total } as unknown as Chunk<DrawerHost>;
       }}
-      report={report ? { onClick: (query) => report({ ...query, desc: query.sort === "name" ? !query.desc : query.desc }) } : null} onClose={onClose} />
+      report={report ? { onClick: report } : null} onClose={onClose} />
   );
 }
 
@@ -312,7 +312,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
       {panel && <VulnHostsPanel title={panel.cve[0] ?? panel.kla_id} lede={`${panel.severity_label ?? ""} · ${panel.products.slice(0, 3).join(", ")}${panel.products.length > 3 ? ` и ещё ${panel.products.length - 3}` : ""}. ${all ? "Все устройства" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.`}
         filters={{ descr_id: panel.descr_id }} all={all} ctx={ctx} sourceId={panel.source_id ?? sid} onClose={() => setPanel(null)} report={canReport ? (query) => {
           const r = reportFor([vkey(panel)], `Отчёт по уязвимости ${panel.cve[0] ?? panel.kla_id}`);
-          setReport({ ...r, params: { ...r.params, ...query } });
+          setReport({ ...r, params: { ...r.params, q: query.q, drawer_sort: query.sort, drawer_desc: query.desc } });
         } : undefined} />}
       {report && <QuickReportPanel {...report} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
     </>
@@ -396,7 +396,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
         filters={{ ...(panel.product_id ? { product_id: panel.product_id } : { product_name: panel.name }), severity, cve: applied.cve }} all={all} ctx={ctx} sourceId={panel.source_id ?? sid} onClose={() => setPanel(null)}
         report={canReport ? (query) => {
           const r = reportFor([pk(panel)], `Уязвимости программы: ${panel.name}`);
-          setReport({ ...r, params: { ...r.params, ...query } });
+          setReport({ ...r, params: { ...r.params, q: query.q, drawer_sort: query.sort, drawer_desc: query.desc } });
         } : undefined} />}
       {report && <QuickReportPanel {...report} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
     </>

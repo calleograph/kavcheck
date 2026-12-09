@@ -249,7 +249,7 @@ async def _pentest_block(db: AsyncSession) -> dict | None:
 
 @router.get("/hosts")
 async def overview_hosts(request: Request, metric: str = Query(..., max_length=20), days: int = Query(30, ge=1, le=365), q: str = Query("", max_length=200),
-                         sort: str = Query("name", pattern=r"^(name|ip|os|group|last_connected)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                         sort: C.HostSort = "name", desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
                          su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Устройства показателя главной для боковой панели: те же предикаты, что и в числах (серверная сортировка, поиск и страницы)."""
     from ..bi.read import attach_owners  # noqa: PLC0415
@@ -268,11 +268,15 @@ async def overview_hosts(request: Request, metric: str = Query(..., max_length=2
             errors.append(_source_row(s, at, err))
         for r in C.pick(recs or [], metric, days, at, q=q):
             items.append({**r, "source_id": str(s.id), "source": s.name})
-    items.sort(key=C.sort_key(sort), reverse=desc)
+    if sort == "os":
+        for src in scope:
+            await attach_os_labels(db, src.id, [row for row in items if row["source_id"] == str(src.id)])
+    items = C.order_hosts(items, sort, desc)
     page = [{"host_id": r["host_id"], "name": r["name"], "ip": r["ip"], "os": r["os"], "group": r["group"], "last_connected": r["last_connected"], "days_since_connection": r["days_since_connection"],
              "online": r.get("online"), "source_id": r["source_id"], "source": r["source"]} for r in items[offset:offset + limit]]
-    for src in scope:
-        await attach_os_labels(db, src.id, [row for row in page if row["source_id"] == str(src.id)])
+    if sort != "os":
+        for src in scope:
+            await attach_os_labels(db, src.id, [row for row in page if row["source_id"] == str(src.id)])
     await attach_owners(db, page, pd=su.is_analyst)                  # владелец по BI: к кому обращаться (например, по «Защита не работает»)
     return {"items": page, "total": len(items), "offset": offset, "limit": limit, "title": C.METRICS[metric][0], "errors": errors}
 

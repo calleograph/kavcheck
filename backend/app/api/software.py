@@ -161,7 +161,7 @@ async def hosts_for_selection(request: Request, body: ReportParams, offset: int 
     rule = await load_rule(db, body.rule) if body.rule else None
     general = await request.app.state.settings_svc.get(db, "general")
     rcfg = await request.app.state.settings_svc.get(db, "reports")
-    params = body.model_dump()
+    params = body.model_dump(exclude={"install_host_sort", "install_host_desc"})
     if params.get("active_days") is None:
         params["active_days"] = general.activity_days
     settings = request.app.state.settings
@@ -196,12 +196,9 @@ async def hosts_for_selection(request: Request, body: ReportParams, offset: int 
         rows, summary = builder.merge_software(results, cap)
     except KscError as exc:
         raise _ksc(exc) from None
-    hosts = {}
-    for r in rows:
-        key = r["source_id"], r["host_id"]
-        h = hosts.setdefault(key, {**r, "versions": []})
-        h["versions"].append({"app_name": r["app_name"], "app_version": r["app_version"], "compared_version": r["compared_version"], "branch": r["branch"]})
-    page = list(hosts.values())[offset:offset + limit]
+    hosts = builder.installation_hosts(rows, body.install_host_sort, body.install_host_desc)
+    page = [{**group[0], "versions": [{k: row[k] for k in ("app_name", "app_version", "compared_version", "branch")} for row in group]}
+            for group in hosts[offset:offset + limit]]
     for src, _picked in scopes:
         await attach_owners(db, [r for r in page if r["source_id"] == str(src.id)], source_id=src.id, pd=su.is_analyst)
     return {"items": page, "total": len(hosts), "offset": offset, "limit": limit, "summary": {k: v for k, v in summary.items() if k != "branches"},

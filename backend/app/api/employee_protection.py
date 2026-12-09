@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import and_, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_admin, require_user
@@ -82,6 +82,10 @@ async def diagnostics(filters: Annotated[DiagnosticQuery, Query()], db: AsyncSes
 @router.get("/workplaces", dependencies=[Depends(require_allowed)])
 async def workplaces(filters: Annotated[PageFilters, Query()], db: AsyncSession = Depends(get_db),
                      su: SessionUser = Depends(require_user)):
+    if filters.table_sort == "workplace_proposals" and db.bind.dialect.name == "postgresql":
+        # A later page counts ranks and reads the rows from the same inventory snapshot.
+        await db.rollback()
+        await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
     current = await service.state(db)
     generation, meta = await read.snapshot(db, current=current)
     items, total = [], 0

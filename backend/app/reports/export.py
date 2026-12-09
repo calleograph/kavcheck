@@ -202,7 +202,8 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
         by_host: dict[tuple, list[dict]] = {}
         for r in rows:
             by_host.setdefault((r.get("source_id"), r["host_id"]), []).append(r)
-        for rs in sorted(by_host.values(), key=lambda rs: rs[0]["name"].lower()):
+        groups = by_host.values() if summary.get("install_host_sort") else sorted(by_host.values(), key=lambda rs: rs[0]["name"].lower())
+        for rs in groups:
             f = rs[0]
             branches = sorted({r["branch"] for r in rs if r["branch"]})
             hs.append([_cell(x) for x in (*([f.get("source")] if multi else []), f["name"], f["fqdn"], f["ip"], f["os"], f["linux_release"], f["group"], f["last_connected"], f["activity"], ", ".join(branches), len(rs),

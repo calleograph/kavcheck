@@ -88,6 +88,8 @@ async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: 
     display = os_display(H)
     cols = (H.source_id, H.host_id, H.name, H.ip_num, display.label("os"), H.last_connected, H.days_since, H.online, H.data)
     joined = H.__table__.outerjoin(EolOsLabel, label_join(H))
+    if sort == "source":
+        joined = joined.join(KscSource, KscSource.id == H.source_id)
     if metric == "crit_vuln":
         base = select(*cols).select_from(joined).where(H.k_crit > 0)
     else:
@@ -103,8 +105,8 @@ async def _db_hosts(db: AsyncSession, srcs: list[KscSource], metric: str, days: 
     if known_total is None:
         known_total = int(await db.scalar(select(func.count()).select_from(base.where(*cond_all).subquery())))
     order = {"name": func.lower(H.name), "ip": H.ip_num, "os": func.lower(display), "last_connected": H.last_connected,
-             "group": func.lower(H.data["group"].as_string())}[sort]
-    rows = (await db.execute(base.where(*cond_all).order_by(order.desc() if desc else order.asc(), H.host_id, H.source_id).offset(offset).limit(limit))).all()
+             "group": func.lower(H.data["group"].as_string()), "source": func.lower(KscSource.name), "online": H.online}[sort]
+    rows = (await db.execute(base.where(*cond_all).order_by((order.desc() if desc else order.asc()).nulls_last(), H.host_id, H.source_id).offset(offset).limit(limit))).all()
     items = [{"host_id": r.host_id, "name": r.name, "ip": ip_str(r.ip_num), "os": r.os, "group": (r.data or {}).get("group", ""), "last_connected": r.last_connected, "days_since_connection": r.days_since,
               "online": r.online, "source_id": str(r.source_id), "source": names.get(r.source_id, "")} for r in rows]
     return {"items": items, "total": known_total, **meta}

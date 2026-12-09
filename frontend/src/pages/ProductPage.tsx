@@ -3,7 +3,7 @@ import { CompactList } from "../components/CompactList";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, isSecurity, type ApiError, type CatalogProductFull } from "../api";
 import { NoSource, type Ctx } from "../App";
-import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
+import { HostsDrawer, INSTALL_HOST_SORT_KEYS, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
 import { type Chunk } from "../components/Infinite";
 import { ConfirmDialog, Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
@@ -49,8 +49,8 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
   const checkHref = (extra = "") => `/reports?product=${encodeURIComponent(p.key)}&name=${encodeURIComponent(p.name)}${p.latest_version ? `&latest=${encodeURIComponent(p.latest_version)}` : ""}${extra}`;
   const hiddenTotal = p.hosts_all - p.hosts_active;
   /** Отчёт об установках продукта: всех версий, одной версии или одной ветки; выбор версии и ветки — из боковой панели. */
-  const installs = (title: string, over: Record<string, unknown> = {}) => setInst({ title, params: { items: [{ kind: "product", product_key: p.key, product_keys: [], product_name: p.name, op: "any", exclude: [], branches: [], ...over }],
-    include_inactive: all, active_days: null, group_contains: null } });
+  const installs = (title: string, over: Record<string, unknown> = {}, order?: PanelQuery) => setInst({ title, params: { items: [{ kind: "product", product_key: p.key, product_keys: [], product_name: p.name, op: "any", exclude: [], branches: [], ...over }],
+    include_inactive: all, active_days: null, group_contains: null, install_host_sort: order?.sort, install_host_desc: order?.desc } });
   const segs = p.branches.map((b) => ({ key: b.branch || "∅", label: b.branch || "не определена", value: b.hosts_shown, undef: !b.branch, note: `${num(b.versions.length)} верс.` })).filter((s) => s.value > 0);
   return (
     <section>
@@ -104,14 +104,14 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
       <HiddenNote hidden={hiddenTotal} days={ctx.me.activity_days} all={all} onToggle={() => setAll(!all)} />
       {whole && !sel && <HostsDrawer title={`Где установлено: ${p.name}`} lede={<>Компьютеры со всеми версиями продукта; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.</>}
         listKey={`product-hosts:${sid}:${p.key}:all`} deps={[p.key, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { all_hosts: all, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
-        report={canEdit ? { onClick: () => installs(`Установки: ${p.name}`) } : null} onClose={() => setSel(null)} />}
+        sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(p.key, { all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
+        report={canEdit ? { onClick: (order) => installs(`Установки: ${p.name}`, {}, order) } : null} onClose={() => setSel(null)} />}
       {sel && <HostsDrawer title={sel.version !== undefined ? `${p.name} ${sel.version}` : `${p.name}: ветка ${sel.branch || "не определена"}`}
         lede={<>Компьютеры с {sel.version !== undefined ? "этой версией" : "этой веткой"}; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.
           {canEdit && sel.version && <> <Link to={checkHref(`&value=${encodeURIComponent(sel.version)}&op=le`)}>Проверить эту версию и ниже</Link></>}</>}
         listKey={`product-hosts:${sid}:${p.key}:${sel.version ?? ""}:${sel.branch ?? ""}`} deps={[p.key, sel.version, sel.branch, all]} activityDays={ctx.me.activity_days}
-        fetchPage={(offset, limit) => api.catalog.productHosts(p.key, { version: sel.version, branch: sel.branch, all_hosts: all, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
-        report={canEdit ? { onClick: () => (sel.version !== undefined ? installs(`${p.name} ${sel.version}`, { op: "eq", value: sel.version }) : installs(`${p.name}: ветка ${sel.branch || "не определена"}`, { branches: [sel.branch ?? ""] })) } : null}
+        sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(p.key, { version: sel.version, branch: sel.branch, all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
+        report={canEdit ? { onClick: (order) => (sel.version !== undefined ? installs(`${p.name} ${sel.version}`, { op: "eq", value: sel.version }, order) : installs(`${p.name}: ветка ${sel.branch || "не определена"}`, { branches: [sel.branch ?? ""] }, order)) } : null}
         onClose={() => setSel(null)} />}
       {inst && <QuickReportPanel kind="version_audit" title={inst.title} lede="Компьютеры, где установлена программа (с учётом версии или ветки, если выбраны)" params={inst.params} sourceIds={[sid]} options={{ scope: true }}
         activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setInst(null)} />}

@@ -94,7 +94,7 @@ async def build_employee_protection(_client, p: dict, ctx: Ctx) -> dict:
             raise KscError("no_data", "Для формирования отчёта нужен готовый срез защиты сотрудников")
         selection = read.Selection(generation, filters, workplaces=workplaces, pairs=p.get("pairs") or [])
         proposal_rows = None
-        if workplaces and filters.proposal_text:
+        if workplaces and (filters.proposal_text or filters.table_sort == "workplace_proposals"):
             retain = 0 if p.get("detail") == "summary" else 20 if ctx.light else ctx.max_rows
             n, proposal_rows = await read.workplace_page(db, selection, 0, retain, filters.proposal_text, cancelled=ctx.cancelled)
         else:

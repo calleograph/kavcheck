@@ -211,7 +211,7 @@ export function WorkplaceReview({ inventory, assetId, employeeId, deviceId }: {
         <SortTh k="name" label="Сотрудник" sort={sort} desc={desc} onSort={onSort} />
         <SortTh k="workplace_device" label="Компьютер" sort={sort} desc={desc} onSort={onSort} />
         <SortTh k="workplace_confidence" label="Оценка и основания" sort={sort} desc={desc} onSort={onSort} />
-        <th>Предложения по учёту</th>
+        <SortTh k="workplace_proposals" label="Предложения по учёту" title="По числу предложений" sort={sort} desc={desc} onSort={onSort} />
       </tr></thead><tbody><VirtualRows list={list} colSpan={canEdit ? 5 : 4} estimate={86} row={(r) => {
         const d = r.device;
         const href = workplaceDeviceHref(d, "place");

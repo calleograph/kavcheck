@@ -11,7 +11,7 @@ from ..eol.os_labels import label_join, os_display
 from ..ksc.driver import KscError, SourceClient
 from ..models import EolFinding, EolHost, EolOsLabel, KscSource, ZcHost, ZcHostZone, ZcSource
 from ..search import any_of
-from .quick import Ctx, col, metric
+from .quick import ONLINE_RU, Ctx, col, metric
 
 SEV_LABEL = {"critical": "Критическая", "high": "Высокая", "warning": "Предупреждение"}
 FINDING_COLS = [col("severity_ru", "Критичность", "sev"), col("source", "Источник"), col("kind_ru", "Тип"), col("title", "Программа или ОС"), col("publisher", "Производитель"), col("version", "Версия", "mono"),
@@ -20,7 +20,7 @@ FINDING_COLS = [col("severity_ru", "Критичность", "sev"), col("source
                 col("link", "Ссылка на политику поддержки")]
 DEVICE_COLS = [col("severity_ru", "Критичность", "sev"), col("source", "Источник"), col("name", "Устройство"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("group", "Группа администрирования"),
                col("zones", "Зоны ответственности"), col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("active", "Связь за период"), col("kind_ru", "Тип"), col("title", "Программа или ОС"),
-               col("version", "Версия", "mono"), col("status_ru", "Состояние поддержки"), col("eol_from", "Стандартная поддержка до", "date")]
+               col("version", "Версия", "mono"), col("status_ru", "Состояние поддержки"), col("eol_from", "Стандартная поддержка до", "date"), col("online", "В сети сейчас")]
 
 
 async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
@@ -98,15 +98,20 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         agg_hosts: tuple[int, dict[int, int]] | None = None
         if p.get("devices", True):
             # одним потоковым запросом
+            if fnd:
+                order = R.finding_host_order(p.get("host_sort") or "name")
+                sort = ((order.desc() if p.get("host_desc") else order.asc()).nulls_last(), EolHost.host_id)
+            else:
+                sort = (R.SEV_ORDER.desc(), func.lower(ZcHost.name), EolFinding.title, EolHost.host_id)
             q = (select(EolHost.source_id, EolHost.host_id, EolFinding.severity, EolFinding.kind, EolFinding.title, EolFinding.version, EolFinding.status, EolFinding.eol_from, ZcHost.host_id.label("zh"), ZcHost.name,
-                        os_display(ZcHost).label("os"), ZcHost.last_connected, ZcHost.active, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
+                        os_display(ZcHost).label("os"), ZcHost.last_connected, ZcHost.active, ZcHost.online, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
                  .select_from(J.outerjoin(EolOsLabel, label_join(EolHost))).where(*dcond)
-                 .order_by(R.SEV_ORDER.desc(), func.lower(ZcHost.name), EolFinding.title, EolHost.host_id))
+                 .order_by(*sort))
             async for r in await db.stream(q.execution_options(yield_per=5000)):
                 hid, known = int(r.host_id), r.zh is not None
                 devices.append({"severity": r.severity, "severity_ru": R.SEV_RU.get(r.severity, ""), "source": names.get(r.source_id, ""), "name": (r.name if known else f"#{hid}"), "ip": r.ip or "",
                                 "os": (r.os if known else "") or "", "group": r.grp or "", "zones": ", ".join(str(z) for z in (r.zones or [])), "last_connected": r.last_connected if known else None,
-                                "active": ("да" if r.active else "нет") if known else "нет данных", "kind_ru": R.KIND_RU.get(r.kind, r.kind), "title": r.title, "version": r.version,
+                                "online": ONLINE_RU[r.online], "active": ("да" if r.active else "нет") if known else "нет данных", "kind_ru": R.KIND_RU.get(r.kind, r.kind), "title": r.title, "version": r.version,
                                 "status_ru": R.STATUS_RU.get(r.status, r.status), "eol_from": r.eol_from, "host_key": (str(r.source_id), hid)})
         else:                                           # краткий отчёт: число устройств и распределение по наихудшей критичности — агрегатом в самой базе, без построчного списка
             sub = select(EolHost.source_id, EolHost.host_id, func.max(R.SEV_ORDER).label("w")).select_from(J).where(*dcond).group_by(EolHost.source_id, EolHost.host_id).subquery()

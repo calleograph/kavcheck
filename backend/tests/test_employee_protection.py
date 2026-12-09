@@ -41,13 +41,13 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
         protected = {"last_connected": connected, "av": {"has_rtp": True, "state": 3, "bases": now}, "rtp_state": 4}
         absent = {"last_connected": connected, "mask": 32}
         shared = {"id": "first:1", "host_id": 1, "source_id": first, "name": "shared-example", "os": "Linux", "kind": "Ноутбук",
-                  "ownership": "corporate", "last_connected": connected, "snapshot_at": now, "protection": protected}
+                  "ownership": "corporate", "last_connected": connected, "snapshot_at": now, "av_version": "10.1", "protection": protected}
         yield shared, {a: {"confidence": "confirmed", "evidence": ["Учёт", "Учёт"]},
                        b: {"confidence": "likely", "evidence": ["Наблюдение KSC"]},
                        c: {"confidence": "possible", "evidence": ["Наблюдение KSC"]}}
         yield {"id": "inventory:1", "name": "personal-example", "os": "Windows", "ownership": "personal"}, {
             a: {"confidence": "confirmed", "evidence": ["Учёт"]}}
-        yield {**shared, "id": "second:1", "asset_id": aid, "source_id": second, "name": "unprotected-example", "protection": absent}, {
+        yield {**shared, "id": "second:1", "asset_id": aid, "source_id": second, "name": "unprotected-example", "av_version": "2.3", "protection": absent}, {
             d: {"confidence": "confirmed", "evidence": ["Учёт"]}}
 
     monkeypatch.setattr(sources, "employees", people)
@@ -66,6 +66,12 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
     assert ordered.status_code == 200 and [row["id"] for row in ordered.json()["items"]] == [a, b, d, c]
     related = (await client.get(f"{URL}/devices", params={"table_sort": "employees", "table_desc": True, "limit": 1})).json()
     assert related["total"] == 3 and related["items"][0]["id"] == "second:1"
+    av_order = {"table_sort": "av_version"}
+    by_version = (await client.get(f"{URL}/devices", params={**av_order, "limit": 1})).json()
+    assert by_version["total"] == 3 and by_version["items"][0]["id"] == "second:1"
+    by_version_report = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "devices", **av_order}})
+    assert by_version_report.status_code == 200 and [row["name"] for row in by_version_report.json()["items"]] == [
+        "unprotected-example", "shared-example", "personal-example"]
     pending = next(p for p in employees["items"] if p["id"] == c)
     assert pending["reason"] == "workplace_review" and pending["pending_device_count"] == 1
     devices = (await client.get(f"{URL}/devices", params={"employee_id": a, "os": "Linux", "limit": 1})).json()
@@ -108,6 +114,18 @@ async def test_snapshot_deduplicates_devices_and_reuses_report_selection(client,
     assert ordered.status_code == 200 and ordered.json()["items"][0]["device"] == page["items"][0]["device"]["name"]
     confidence = (await client.get(f"{URL}/workplaces", params={"table_sort": "workplace_confidence", "limit": 1})).json()
     assert confidence["items"][0]["employee"]["id"] == c
+    order = {"table_sort": "workplace_proposals", "table_desc": True}
+    page = (await client.get(f"{URL}/workplaces", params={**order, "limit": 1})).json()
+    assert page["total"] == 5 and page["items"][0]["employee"]["id"] == d
+    assert len(page["items"][0]["proposals"]) == 2
+    next_page = (await client.get(f"{URL}/workplaces", params={**order, "limit": 1, "offset": 1})).json()
+    assert next_page["items"][0]["device"]["id"] == "inventory:1"
+    ascending = (await client.get(f"{URL}/workplaces", params={**order, "table_desc": False, "limit": 1})).json()
+    assert ascending["items"][0]["device"]["id"] == "inventory:1"
+    filtered = (await client.get(f"{URL}/workplaces", params={**order, "proposal_text": "Ops"})).json()
+    assert filtered["total"] == 1 and filtered["items"][0]["employee"]["id"] == d
+    ordered = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "workplaces", **order}})
+    assert ordered.status_code == 200 and [row["employee"] for row in ordered.json()["items"]] == ["Delta", "Alpha", "Alpha", "Bravo", "Charlie"]
     chosen = f"{c}|first:1"
     preview = await client.post("/api/v1/quick/preview", json={"kind": KIND, "params": {"view": "workplaces", "pairs": [chosen]}})
     assert preview.status_code == 200, preview.text

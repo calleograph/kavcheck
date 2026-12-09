@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 from datetime import date
 
 from sqlalchemy import and_, case, func, or_, select
@@ -145,6 +146,15 @@ async def _list_zone(db, sids, src_names, zone, *, q, kind, product, publisher, 
     return {"total": len(sel), "by_status": by_status, "items": [finding_out(f, n, na, src_names, labels) for f, n, na in page]}
 
 
+FindingHostSort = Literal["name", "os", "group", "online", "last_connected"]
+
+
+def finding_host_order(sort):
+    return {"name": func.lower(ZcHost.name), "os": func.lower(os_display(ZcHost)),
+            "group": func.lower(ZcHost.data["group"].as_string()), "online": ZcHost.online,
+            "last_connected": ZcHost.last_connected}[sort]
+
+
 async def finding_hosts(db: AsyncSession, sid: uuid.UUID, kind: str, subject: str, version: str, *, q: str = "", zone: str = "", active_only: bool = True, offset: int = 0, limit: int = 100,
                         sort: str = "name", desc: bool = False) -> dict:
     """Устройства находки: имя, адрес, ОС, последнее подключение, зоны — из подготовленных данных зон (если расчёта зон ещё нет, возвращаются только идентификаторы).
@@ -165,15 +175,15 @@ async def finding_hosts(db: AsyncSession, sid: uuid.UUID, kind: str, subject: st
             j = j.join(ZcHost.__table__, and_(ZcHost.source_id == E.source_id, ZcHost.host_id == E.host_id, ZcHost.gen == gen))
             cond.append(any_of(q, ZcHost.name, ZcHost.search))
     display = os_display(ZcHost)
-    order = {"name": func.lower(ZcHost.name), "os": func.lower(display), "last_connected": ZcHost.last_connected}.get(sort)
-    if order is not None and gen:
+    order = finding_host_order(sort)
+    if gen:
         if not q:                                           # данные устройств нужны для порядка: присоединяются без потери устройств, которых в подготовленных данных ещё нет
             j = j.outerjoin(ZcHost.__table__, and_(ZcHost.source_id == E.source_id, ZcHost.host_id == E.host_id, ZcHost.gen == gen))
         if sort == "os":
             j = j.outerjoin(EolOsLabel, label_join(E))
     else:
         order = E.host_id
-    order_by = [order.desc() if desc else order.asc(), E.host_id]
+    order_by = [(order.desc() if desc else order.asc()).nulls_last(), E.host_id]
     total = int((await db.execute(select(func.count()).select_from(j).where(*cond))).scalar_one())
     ids = [int(h) for (h,) in (await db.execute(select(E.host_id).select_from(j).where(*cond).order_by(*order_by).offset(offset).limit(limit))).all()]
     det = {}

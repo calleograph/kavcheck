@@ -12,6 +12,7 @@ from ..models import InvAsset, InvPerson, InvRef, KscSource, utcnow
 from ..inventory import geography as geo
 from ..inventory.model import AUTO_FILL_FIELDS, FIELD_RU, OWNERSHIP_RU, ST_ACTIVE
 from ..search import any_field, any_of, clean, column_like, matcher
+from ..services.os_inventory import version_order
 from ..services.resources import RES
 from . import classify, service
 from .filters import DIAGNOSTIC_NUMBERS, Filters
@@ -279,6 +280,13 @@ async def rows(db, selection: Selection, view: str, offset: int, limit: int) -> 
         order = table.data[key].as_integer()
     elif view == "devices" and key in ("os", "av_product", "last_connected"):
         order = func.lower(func.nullif(_val(table, key), ""))
+    elif view == "devices" and key == "av_version":
+        order = [*version_order(db, _val(D, "av_version")), func.lower(func.nullif(_val(D, "av_version"), ""))]
+    elif view == "devices" and key == "device_zone":
+        order = func.lower(D.data["zones"][0]["name"].as_string())
+    elif view == "devices" and key == "device_source":
+        order = (select(func.lower(KscSource.name)).where(func.replace(cast(KscSource.id, String), "-", "") == func.replace(_val(D, "source_id"), "-", ""))
+                 .correlate(D).scalar_subquery())
     elif view == "devices" and key == "assignment":
         order = func.lower(func.coalesce(D.data["assignment"]["employee_name"].as_string(),
                                          case((_val(D, "shared_reason") != "", "Общее устройство"), else_="Сотрудник не закреплён")))
@@ -287,7 +295,8 @@ async def rows(db, selection: Selection, view: str, offset: int, limit: int) -> 
         order = (select(func.min(func.lower(_val(P, "name")))).select_from(selection.pairs)
                  .join(P, and_(P.id == pairs.person_id, P.generation == selection.generation))
                  .where(pairs.device_id == D.id).correlate(D).scalar_subquery())
-    ordered = (select(table.data).where(*where).order_by((order.desc() if selection.desc else order.asc()).nulls_last(), name, table.id)
+    columns = order if isinstance(order, list) else [order]
+    ordered = (select(table.data).where(*where).order_by(*[(col.desc() if selection.desc else col.asc()).nulls_last() for col in columns], name, table.id)
                .offset(offset).limit(limit))
     out = list(await db.scalars(ordered))
     if view == "employees" or not out:
@@ -314,7 +323,7 @@ async def workplace_count(db, selection):
     return await db.scalar(select(func.count()).select_from(selection.pairs)) or 0
 
 
-async def workplace_rows(db, selection, offset, limit, *, include_network=True):
+async def workplace_rows(db, selection, offset, limit, *, include_network=True, now=None):
     pairs = selection.pairs.c
     employee_name, device_name = func.lower(_val(P, "name")), func.lower(_val(D, "name"))
     assessment = case(
@@ -326,43 +335,78 @@ async def workplace_rows(db, selection, offset, limit, *, include_network=True):
     q = (select(P.data, D.data, pairs.evidence, pairs.assessment).select_from(selection.pairs)
          .join(P, and_(P.id == pairs.person_id, P.generation == selection.generation))
          .join(D, and_(D.id == pairs.device_id, D.generation == selection.generation))
-         .order_by(order.desc() if selection.desc else order.asc(), employee_name, P.id, device_name, D.id)
+         .order_by(order.desc() if selection.desc and selection.sort != "workplace_proposals" else order.asc(),
+                   employee_name, P.id, device_name, D.id)
          .offset(offset).limit(limit))
     rows = [{"id": f"{person['id']}|{device['id']}", "employee": person, "device": device, "evidence": evidence, "confidence": "likely",
              "primary": person.get("primary_device_id") == device["id"],
              "decision": None, **assessment} for person, device, evidence, assessment in await db.execute(q)]
-    await _proposals(db, rows, include_network=include_network)
+    await _proposals(db, rows, include_network=include_network, now=now)
     return rows
 
 
 
 async def workplace_page(db, selection, offset, limit, proposal_text="", *, cancelled=lambda: False):
     matches = matcher(proposal_text)
-    if matches is None:
-        return await workplace_count(db, selection), await workplace_rows(db, selection, offset, limit)
-    total = 0
-    kept = []
+    by_proposals = selection.sort == "workplace_proposals"
+    count = await workplace_count(db, selection)
+    if matches is None and (not by_proposals or not limit or offset >= count):
+        return count, await workplace_rows(db, selection, offset, limit) if limit and offset < count else []
+    now = utcnow()
     step = 250
-    for start in range(0, await workplace_count(db, selection), step):
-        if cancelled():
-            from ..ksc.driver import KscError
 
-            raise KscError("cancelled", "Формирование отчёта отменено")
-        rows = await workplace_rows(db, selection, start, step)
-        for row in rows:
-            if any(matches(f["label"]) or matches(f["value"]) for f in row.get("proposals", {}).values()):
-                if offset <= total < offset + limit:
-                    kept.append(row)
-                total += 1
-        await RES.breathe("отбор предложений по учёту")
-    return total, kept
+    async def matching_rows():
+        for start in range(0, count, step):
+            if cancelled():
+                from ..ksc.driver import KscError
+
+                raise KscError("cancelled", "Формирование отчёта отменено")
+            for row in await workplace_rows(db, selection, start, step, now=now):
+                proposals = row.get("proposals", {})
+                if matches is None or any(matches(field["label"]) or matches(field["value"]) for field in proposals.values()):
+                    yield len(proposals) if by_proposals else 0, row
+            await RES.breathe("отбор предложений по учёту")
+
+    counts = Counter()
+    buckets = defaultdict(list)
+    async for rank, row in matching_rows():
+        if not by_proposals and offset <= counts[rank] < offset + limit:
+            buckets[rank].append(row)
+        if by_proposals and not offset and counts[rank] < limit:
+            buckets[rank].append(row)
+        counts[rank] += 1
+    total = counts.total()
+    if not by_proposals:
+        return total, buckets[0]
+    ranks = sorted(counts, reverse=selection.desc)
+    if offset and limit and offset < total:
+        # A later page needs each rank's starting position before reading that page's rows.
+        windows = {}
+        start = 0
+        for rank in ranks:
+            end = start + counts[rank]
+            if offset < end and start < offset + limit:
+                windows[rank] = max(0, offset - start), min(counts[rank], offset + limit - start)
+            start = end
+        seen = Counter()
+        remaining = min(total - offset, limit)
+        async for rank, row in matching_rows():
+            window = windows.get(rank)
+            if window and window[0] <= seen[rank] < window[1]:
+                buckets[rank].append(row)
+                remaining -= 1
+                if not remaining:
+                    break
+            seen[rank] += 1
+    rows = [row for rank in ranks for row in buckets[rank]]
+    return total, rows[:limit]
 
 
-async def _proposals(db, rows, *, include_network=True):
+async def _proposals(db, rows, *, include_network=True, now=None):
     ids = {r["device"]["asset_id"] for r in rows if r["device"].get("asset_id")}
     if not ids:
         return
-    now = utcnow()
+    now = now or utcnow()
     assets = {a.id: a for a in await db.scalars(select(InvAsset).where(InvAsset.id.in_(ids)))}
     emails = {r["employee"]["email"] for r in rows if r["employee"].get("email_verified") and r["employee"].get("email")}
     logins = {}

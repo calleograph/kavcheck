@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
+
 from datetime import datetime, timedelta, timezone
 
 from ..ksc import protection as P
@@ -108,7 +110,18 @@ def summarize(records: list[dict], days: int, now: datetime | None = None) -> di
     return out
 
 
+HostSort = Literal["name", "ip", "os", "group", "online", "source", "last_connected"]
+
+
 def sort_key(sort: str):
     floor = datetime.min.replace(tzinfo=timezone.utc)
     return {"name": lambda r: (r.get("name") or "").lower(), "last_connected": lambda r: r.get("last_connected") or floor, "os": lambda r: (r.get("os") or "").lower(),
-            "ip": lambda r: tuple(int(x) for x in re.findall(r"\d+", r.get("ip") or "")) or (0,), "group": lambda r: (r.get("group") or "").lower()}[sort]
+            "ip": lambda r: tuple(int(x) for x in re.findall(r"\d+", r.get("ip") or "")) or (0,), "group": lambda r: (r.get("group") or "").lower(),
+            "source": lambda r: (r.get("source") or "").lower()}[sort]
+
+
+def order_hosts(rows: list[dict], sort: str, desc: bool, *, online_field: str = "online") -> list[dict]:
+    if sort == "online":
+        known = [r for r in rows if r.get(online_field) is not None]
+        return sorted(known, key=lambda r: r[online_field], reverse=desc) + [r for r in rows if r.get(online_field) is None]
+    return sorted(rows, key=sort_key(sort), reverse=desc)

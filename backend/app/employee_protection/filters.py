@@ -9,7 +9,7 @@ Freshness = Literal["", "fresh", "stale", "unknown"]
 
 class Filters(BaseModel):
     table_sort: Literal["name", "department", "login", "device_count", "status", "last_seen", "employees", "assignment",
-                        "os", "av_product", "last_connected", "workplace_device", "workplace_confidence"] = "name"
+                        "os", "av_product", "av_version", "device_zone", "device_source", "last_connected", "workplace_device", "workplace_confidence", "workplace_proposals"] = "name"
     table_desc: bool = False
     q: str = Field(default="", max_length=200)
     organization: str = Field(default="", max_length=300)

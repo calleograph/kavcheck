@@ -339,6 +339,9 @@ async def test_overview_report_matches_page_and_respects_detail(client, app, mon
     filtered = (await client.get("/api/v1/overview/hosts", params={"metric": "active", "days": 30, "q": "pc2"})).json()
     matched = (await client.post("/api/v1/quick/preview", json={**body, "params": {"metric": "active", "days": 30, "q": "pc2"}})).json()
     assert filtered["total"] == matched["total"] == 1 and matched["items"][0]["name"] == filtered["items"][0]["name"] == "pc2"
+    sorted_page = (await client.get("/api/v1/overview/hosts", params={"metric": "active", "sort": "online", "desc": True, "limit": 4})).json()
+    sorted_report = (await client.post("/api/v1/quick/preview", json={**body, "params": {"metric": "active", "host_sort": "online", "host_desc": True}})).json()
+    assert [row["name"] for row in sorted_page["items"]] == [row["name"] for row in sorted_report["items"][:4]]
     assert [t["id"] for t in full["doc"]["tables"]] == ["hosts", "sources", "periods", "licenses"]
     short = (await client.post("/api/v1/quick/preview", json={**body, "params": {"days": 30, "detail": "summary"}})).json()
     assert "hosts" not in [t["id"] for t in short["doc"]["tables"]] and short["doc"]["tables"][-1]["id"] == "summary"

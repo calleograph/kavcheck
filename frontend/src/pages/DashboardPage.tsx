@@ -70,7 +70,7 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
   return <>
     <HostsDrawer title={title} lede={[ctx.all ? "Все источники" : ctx.current?.name, metric === "total" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
       listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={ctx.all} activityDays={days}
-      sortKeys={{ name: "name", ip: "ip", os: "os", group: "group", last_connected: "last_connected" }}
+      sortKeys={{ name: "name", os: "os", group: "group", online: "online", source: "source", last_connected: "last_connected" }}
       fetchPage={async (offset, limit, q) => {
         const r = await api.overviewHosts(metric, days, offset, limit, q.q, q.sort, q.desc, scope);
         return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: ctx.all ? h.source_id : undefined,
@@ -83,7 +83,7 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
       }}
       report={canReport ? { onClick: onReport ?? setReport } : null} onClose={onClose} />
     {report && <QuickReportPanel kind="quick_overview" title={`Сводка: ${title}`} options={{ scope: false }}
-      params={{ days, metric, ...report }} sourceIds={sourceIds} activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
+      params={{ days, metric, q: report.q, host_sort: report.sort, host_desc: report.desc }} sourceIds={sourceIds} activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
   </>;
 }
 
@@ -321,7 +321,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
         canReport={canReport} onReport={(query) => setReport({ metric: panel.metric, title: panel.title, ...query })} onClose={() => setPanel(null)} />}
       {report && <QuickReportPanel kind="quick_overview" title={report.title ? `Сводка: ${report.title}` : "Сводка инфраструктуры"}
         lede="Активные компьютеры, серверы и станции, защита, лицензии и источники данных — с условиями главной страницы" options={{ scope: false }}
-        params={{ days, metric: report.metric, q: report.q, sort: report.sort, desc: report.desc }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
+        params={{ days, metric: report.metric, q: report.q, host_sort: report.sort, host_desc: report.desc }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
         activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
       <p className="sr-only" role="status">{d ? `Активных компьютеров за ${days} суток: ${d.totals?.active ?? "нет данных"}` : "Загрузка"}</p>
     </section>

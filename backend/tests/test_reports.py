@@ -72,3 +72,12 @@ def test_version_range_and_export(tmp_path):
     assert wb["Установки"].max_row == len(rows) + 1
     assert export.read_jsonl(tmp_path / "rows.jsonl", 1, 1)[0]["app_name"] == rows[1]["app_name"]
     assert (tmp_path / "r.csv").read_text(encoding="utf-8-sig").startswith("Компьютер;FQDN;IP-адрес")
+
+
+def test_installation_hosts_sort_by_lowest_version_without_splitting_device_rows():
+    rows = [{"host_id": hid, "name": label, "app_version": version}
+            for hid, label, version in ((1, "alpha", "10.1"), (2, "beta", "2.3"), (3, "gamma", ""), (2, "beta", "11.1"))]
+    ascending = builder.installation_hosts(rows, "app_version", False)
+    descending = builder.installation_hosts(rows, "app_version", True)
+    assert [[r["app_version"] for r in group] for group in ascending] == [["2.3", "11.1"], ["10.1"], [""]]
+    assert [group[0]["name"] for group in descending] == ["alpha", "beta", "gamma"]

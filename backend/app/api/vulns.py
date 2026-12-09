@@ -17,6 +17,7 @@ from ..ksc import queries as q
 from ..ksc import vulns as V
 from ..ksc.driver import KscError
 from ..models import KscSource
+from ..overview.calc import order_hosts
 from ..services.sources import deduplicate_sources
 from .schemas import VulnDescriptionColumns, VulnHostColumns, VulnProductColumns
 
@@ -86,7 +87,7 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                 product_id: int | None = Query(None, ge=1), product_name: str | None = Query(None, max_length=300), cve: str = Query("", max_length=100),
                 descr_id: int | None = Query(None, ge=1, le=2**31 - 1),
                 severity: str = Query("", pattern=r"^(|critical|high|warning)$"), patchable: bool = False,
-                sort: str = Query("risk", pattern=r"^(risk|total|critical|high|name|os|group|last_connected|patchable)$"), desc: bool = True, all_hosts: bool = False, zone: str = Query("", max_length=40),
+                sort: str = Query("risk", pattern=r"^(risk|total|critical|high|name|os|group|online|last_connected|patchable)$"), desc: bool = True, all_hosts: bool = False, zone: str = Query("", max_length=40),
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), refresh: bool = False,
                 su: SessionUser = Depends(require_user), sources: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db),
                 columns: VulnHostColumns = Depends()):
@@ -131,11 +132,11 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                "critical": sum(i["critical"] for i in summary_items), "high": sum(i["high"] for i in summary_items), "warning": sum(i["warning"] for i in summary_items),
                "patchable": sum(i["patchable"] for i in summary_items), "activity_days": general.activity_days,
                "fetched_at": oldest(parts)}
-    keyf = {"risk": lambda i: (i["critical"], i["high"], i["total"]), "total": lambda i: i["total"], "critical": lambda i: i["critical"], "high": lambda i: i["high"],
-            "patchable": lambda i: i["patchable"], "name": lambda i: i["name"].casefold(),
-            "os": lambda i: (i.get("os") or "").casefold(), "group": lambda i: (i.get("group") or "").casefold(),
-            "last_connected": lambda i: i["last_connected"] or datetime.min.replace(tzinfo=timezone.utc)}[sort]
-    items.sort(key=keyf, reverse=desc)
+    if sort in ("name", "os", "group", "online", "last_connected"):
+        items = order_hosts(items, sort, desc)
+    else:
+        key = (lambda i: (i["critical"], i["high"], i["total"])) if sort == "risk" else (lambda i: i[sort])
+        items.sort(key=key, reverse=desc)
     page = items[offset:offset + limit]
     from .zones import zone_labels  # noqa: PLC0415
 
