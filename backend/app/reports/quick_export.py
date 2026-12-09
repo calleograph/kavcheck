@@ -9,6 +9,7 @@ import html
 from datetime import date, datetime
 from pathlib import Path
 
+from ..inventory.cities import POINT_CREDIT
 from ..inventory.geography import DBIP_CREDIT, GEOLITE_CREDIT, GEOIP_CREDITS
 from . import layout as L
 from .export import _cell, _text, write_csv
@@ -39,9 +40,10 @@ def write_csv_main(path: Path, doc: dict) -> None:
     rows = t["rows"]
     columns = [(c["key"], c["title"]) for c in t["columns"]]
     credits = {provider: credit for provider, credit in GEOIP_CREDITS.items() if credit in doc.get("notes", [])}
-    if credits and any(row.get("provider") in credits for row in rows):
+    if any(row.get("provider") in credits or row.get("account_geo_credit") for row in rows):
         columns.append(("geo_credit", "Атрибуция геоданных"))
-        rows = [{**row, "geo_credit": credits.get(row.get("provider"), "")} for row in rows]
+        rows = [{**row, "geo_credit": " · ".join(filter(None, (credits.get(row.get("provider")), row.get("account_geo_credit"))))}
+                for row in rows]
     write_csv(path, rows, columns)
 
 
@@ -276,6 +278,9 @@ def _host_card(d: dict, esc=html.escape) -> str:
 
 
 def _note_html(note: str) -> str:
+    if note == POINT_CREDIT:
+        return ('<a href="https://www.geonames.org/">GeoNames</a> · '
+                '<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>')
     if note == DBIP_CREDIT:
         return ('<a href="https://db-ip.com/">IP Geolocation by DB-IP</a> · '
                 '<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>')

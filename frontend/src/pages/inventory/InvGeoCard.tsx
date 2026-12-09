@@ -1,15 +1,22 @@
 import { useEffect, useState } from "react";
 import { type ApiError, req } from "../../api";
-import { GeoIpAttribution } from "../../components/DbIpAttribution";
+import { GEONAMES, GeoIpAttribution } from "../../components/DbIpAttribution";
 import { ReportButton } from "../../components/FilterBar";
 import { fmt } from "../../util";
 import { useInv } from "./InvBits";
 import { useInvReport } from "./InvReport";
+import type { AccountCity } from "./invApi";
 
 export const GEO_STATUS: Record<string, string> = {
   unknown: "Недостаточно данных", site: "Площадка по правилу", approx: "Примерно по IP подключения",
   vpn: "VPN или прокси по правилу", conflict: "Противоречивые правила",
 };
+export const ACCOUNT_CITY_SOURCE: Record<AccountCity["source"], string> = {
+  location: "По учётному местоположению", zone: "По зоне ответственности", ad: "По данным Active Directory", rule: "По правилу принадлежности",
+};
+export function accountCityBasis(city: AccountCity) {
+  return [ACCOUNT_CITY_SOURCE[city.source], city.basis].filter(Boolean).join(" · ");
+}
 const ADDRESS_KIND: Record<string, string> = { reported: "Сводный IP KSC", device: "IP, сообщённый устройством", discovered: "IP сетевого опроса", connection: "IP подключения агента" };
 const ADDRESS_SCOPE = { public: "публичный", private: "частный", shared: "общий диапазон операторов (CGNAT)", special: "служебный" };
 type ConnectionScope = keyof typeof ADDRESS_SCOPE | "missing" | "ambiguous";
@@ -24,6 +31,7 @@ const CONNECTION_SCOPE: Record<ConnectionScope, [string, string]> = {
 export interface GeoObservation {
   status: string; source_id: string | null; source?: string; observed_at: string | null; checked_at: string | null; fresh: boolean;
   reason?: string; reason_label?: string;
+  account_city?: AccountCity | null; geonames_attribution?: boolean;
   site?: string; site_id?: number; country?: string; region?: string; city?: string; network?: string; lat?: number | null; lon?: number | null;
   radius_km?: number | null; asn?: number; operator?: string; provider?: string; database_at?: string;
   connection_ip?: { scope: ConnectionScope; ip?: string; source?: string; observed_at?: string | null };
@@ -71,13 +79,20 @@ export default function InvGeoCard({ id, onApplied }: { id: number; onApplied?: 
   const connection = row?.connection_ip;
   return <section className="card">
     <div className="card-head">
-      <h2>Последнее сетевое местоположение</h2><div className="spacer" />
-      <ReportButton onClick={() => report.open(["geography_card"], { asset_id: id })} disabled={!row} title="Сформировать отчёт по сетевому наблюдению этого оборудования" />
+      <h2>География оборудования</h2><div className="spacer" />
+      <ReportButton onClick={() => report.open(["geography_card"], { asset_id: id })} disabled={!row} title="Сформировать отчёт по городу и сетевому наблюдению этого оборудования" />
     </div>
     {error && <p className="field-err" role="alert">{error}</p>}
     {!row && !error && <p className="muted">Загрузка…</p>}
     {row && <>
-      <div className="row wrap"><b>{placeOf(row) || GEO_STATUS[row.status]}</b><span className="badge">{GEO_STATUS[row.status]}</span>
+      {row.account_city && <div className="stack tight">
+        <h3>Город по данным организации</h3>
+        <p><b>{row.account_city.city}</b>{[row.account_city.region, row.account_city.country].filter(Boolean).map((part) => ` · ${part}`).join("")}
+          <span className="block muted small">{accountCityBasis(row.account_city)}</span></p>
+        {row.geonames_attribution && <p className="muted small"><GeoIpAttribution provider={GEONAMES} /></p>}
+      </div>}
+      <h3 className={row.account_city ? "mt-sm" : undefined}>Сетевое местоположение</h3>
+      <div className="row wrap">{placeOf(row) && <b>{placeOf(row)}</b>}<span className="badge">{GEO_STATUS[row.status]}</span>
         {!row.fresh && row.observed_at && <span className="badge">Устарело</span>}</div>
       {row.source && <p className="muted small">{row.source} · наблюдение {fmt(row.observed_at)} · обработано {fmt(row.checked_at)}</p>}
       {connection && <div className="small">

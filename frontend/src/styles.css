@@ -2265,6 +2265,7 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .inv-geo-groups .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .inv-geo-pin { position: absolute; transform: translate(-50%, -50%); border: 1px solid var(--accent); border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); padding: 2px 6px; cursor: pointer; }
 .inv-geo-pin.approx { background: var(--surface); color: var(--ink); }
+.inv-geo-pin.account { border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); }
 .inv-geo-pin.old { border-style: dashed; }
 .inv-geo-pin:focus-visible { z-index: 1; }
 

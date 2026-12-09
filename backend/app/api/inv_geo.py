@@ -8,17 +8,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import Field
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import get_db
 from ..db import xact_lock
-from ..inventory import core as C
+from ..inventory import cities, core as C
 from ..inventory import geography as G
 from ..inventory.geo_service import REQUEST, request_refresh, state_key
 from ..inventory import geo_updater
 from ..inventory.query import where_of
-from ..models import AppSetting, InfraSource, InvAsset, InvGeo, InvGeoRule, InvLocation, KscSource, utcnow
+from ..models import AppSetting, InfraSource, InvAsset, InvAssetCity, InvGeo, InvGeoRule, InvLocation, KscSource, utcnow
 from ..services.sources import visible_sources
 from .inv import Ix, audit, bad, filters_from, get_asset, inv_ctx
 
@@ -54,14 +54,16 @@ class GeoPage(G.GeoFilters):
 async def geography(request: Request, filters: Annotated[GeoPage, Query()], ctx: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     now = utcnow()
     w = await query_conditions(db, request, filters, ctx, now)
-    join = G.selection(allowed_sources(ctx.su))
-    base = select(InvAsset, InvGeo).outerjoin(InvGeo, join).where(*w)
-    total = (await db.scalar(select(func.count()).select_from(InvAsset).outerjoin(InvGeo, join).where(*w))) or 0
-    page = (await db.execute(base.order_by(InvAsset.inv_no, InvAsset.id).offset(filters.offset).limit(filters.limit))).all()
-    names = await C.names_for(db, [a for a, _ in page], props=False)
+    source_ids = allowed_sources(ctx.su)
+    scope = (select(InvAsset.id).outerjoin(InvGeo, G.selection(source_ids))
+             .outerjoin(InvAssetCity, cities.selection(source_ids)).where(*w))
+    total = (await db.scalar(scope.with_only_columns(func.count(), maintain_column_froms=True))) or 0
+    page = (await db.execute(scope.with_only_columns(InvAsset, InvGeo, InvAssetCity, maintain_column_froms=True)
+                             .order_by(InvAsset.inv_no, InvAsset.id).offset(filters.offset).limit(filters.limit))).all()
+    names = await C.names_for(db, [a for a, _, _ in page], props=False)
     items = [{"id": a.id, "inv_no": a.inv_no, "name": a.name or a.hostname, "account_location": names.loc(a.location_id),
-              "proposal_fields": G.empty_proposal_labels(a, g, now),
-              **observation(g, now)} for a, g in page]
+              "proposal_fields": G.empty_proposal_labels(a, g, now), "account_city": cities.output(city),
+              **observation(g, now)} for a, g, city in page]
     if not filters.overview:
         locations = {k: v for k, v in (await db.execute(select(InvLocation.id, InvLocation.path).where(
             InvLocation.id.in_({i["site_id"] for i in items if i.get("site_id")})))).all()}
@@ -69,17 +71,23 @@ async def geography(request: Request, filters: Annotated[GeoPage, Query()], ctx:
             row["site"] = locations.get(row.get("site_id"), "")
         return {"items": items, "total": total}
     reason = G.geo_reason_field(now)
-    keys = [G.geo_field(k, now) for k in ("country", "region", "city")] + [InvGeo.result["site_id"].as_integer(), G.geo_field("status", now), reason]
-    lat, lon = G.geo_field("lat", now), G.geo_field("lon", now)
+    basis = G.point_basis(now)
+    account_point = basis == "account"
+    keys = [G.map_field(k, now) for k in ("country", "region", "city")] + [
+        case((account_point, None), else_=InvGeo.result["site_id"].as_integer()),
+        case((account_point, "unknown"), else_=G.geo_field("status", now)),
+        case((account_point, ""), else_=reason), basis]
+    lat, lon = G.map_field("lat", now), G.map_field("lon", now)
     count = func.count()
-    grouped = (await db.execute(select(*keys, count, func.avg(lat), func.avg(lon), func.max(lat) - func.min(lat), func.max(lon) - func.min(lon),
-                                       func.max(G.geo_field("radius_km", now)), func.sum(case((InvGeo.observed_at >= now - G.FRESH, 1), else_=0)))
-                                .select_from(InvAsset).outerjoin(InvGeo, join).where(*w).group_by(*keys)
-                                .order_by(reason.in_(G.POINT_REASONS).desc(), count.desc(), *keys).limit(501))).all()
+    grouped = (await db.execute(scope.with_only_columns(*keys, count, func.avg(lat), func.avg(lon), func.max(lat) - func.min(lat), func.max(lon) - func.min(lon),
+                                       func.max(case((basis == "network", G.geo_field("radius_km", now)))),
+                                       func.sum(case((and_(basis == "network", InvGeo.observed_at >= now - G.FRESH), 1), else_=0)),
+                                       maintain_column_froms=True)
+                                .group_by(*keys).order_by((basis != "none").desc(), count.desc(), *keys).limit(501))).all()
     groups = []
-    for country, region, city, site_id, status, code, n, y, x, dlat, dlon, radius, fresh_n in grouped[:500]:
+    for country, region, city, site_id, status, code, point_kind, n, y, x, dlat, dlon, radius, fresh_n in grouped[:500]:
         groups.append({"country": country or "", "region": region or "", "city": city or "", "site_id": site_id, "status": status or "unknown",
-                       "reason": code, "n": n, "lat": y, "lon": x, "fresh_n": fresh_n,
+                       "reason": code, "point_basis": "" if point_kind == "none" else point_kind, "n": n, "lat": y, "lon": x, "fresh_n": fresh_n,
                        "radius_km": round(radius + 112 * hypot(dlat or 0, dlon or 0)) if radius is not None else None})
     srcs = await visible_sources(db, ctx.su)
     states = {x.group: x.value for x in (await db.scalars(select(AppSetting).where(AppSetting.group.in_([state_key(s.id) for s in srcs])))).all()}
@@ -88,12 +96,16 @@ async def geography(request: Request, filters: Annotated[GeoPage, Query()], ctx:
     for row in groups + items:
         row["site"] = locations.get(row.get("site_id"), "")
     provider = G.geo_field("provider", now)
-    attributions = list((await db.scalars(select(provider).select_from(InvAsset).outerjoin(InvGeo, join)
-                                        .where(*w, provider.in_(G.GEOIP_CREDITS)).distinct())).all())
-    reasons = dict((await db.execute(select(reason, count).select_from(InvAsset).outerjoin(InvGeo, join).where(*w).group_by(reason))).all())
+    attributions = list((await db.scalars(scope.with_only_columns(provider, maintain_column_froms=True)
+                                        .where(provider.in_(G.GEOIP_CREDITS)).distinct())).all())
+    reasons = dict((await db.execute(scope.with_only_columns(reason, count, maintain_column_froms=True).group_by(reason))).all())
+    points, account_points, account_cities, geonames = (await db.execute(scope.with_only_columns(
+        count.filter(basis != "none"), count.filter(basis == "account"), count.filter(InvAssetCity.asset_id.is_not(None)),
+        count.filter(InvAssetCity.geonames.is_(True)), maintain_column_froms=True))).one()
     return {"items": items, "total": total, "groups": groups, "groups_limited": len(grouped) > len(groups),
             "dbip_attribution": G.DBIP_LABEL in attributions, "geo_attributions": attributions,
-            "with_coordinates": sum(reasons.get(code, 0) for code in G.POINT_REASONS),
+            "with_coordinates": points, "with_account_city": account_cities, "with_account_coordinates": account_points,
+            "geonames_attribution": bool(geonames),
             "diagnostics": [{"code": code, "label": label, "count": reasons.get(code, 0)} for code, label in G.GEO_REASONS.items()],
             "sources": [{"id": str(s.id), "name": s.name, **(states.get(state_key(s.id)) or {})} for s in srcs]}
 
@@ -111,6 +123,9 @@ async def current(db, aid, ctx, *, lock=False):
 async def asset_observation(aid: int, ctx: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     asset, obs = await current(db, aid, ctx)
     out = observation(obs, utcnow())
+    city = await db.scalar(select(InvAssetCity).select_from(InvAsset).join(
+        InvAssetCity, cities.selection(allowed_sources(ctx.su))).where(InvAsset.id == asset.id))
+    out.update(account_city=cities.output(city), geonames_attribution=bool(city and city.geonames))
     if obs:
         src = await db.get(KscSource, obs.source_id)
         site = await db.get(InvLocation, out["site_id"]) if out.get("site_id") else None

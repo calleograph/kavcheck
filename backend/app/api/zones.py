@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import SessionUser, get_db, require_admin, require_analyst, require_user
 from ..ksc import protection as P
 from ..ksc.driver import KscError
-from ..models import KscSource, MailOutbox, ReportSchedule, VulnTriage, ZcDashboard, ZcHostZone, ZcJob, ZcSource, Zone, ZoneAccess, ZoneContact, ZonePin, ZoneRule
+from ..models import InvLocation, KscSource, MailOutbox, ReportSchedule, VulnTriage, ZcDashboard, ZcHostZone, ZcJob, ZcSource, Zone, ZoneAccess, ZoneContact, ZonePin, ZoneRule
 from ..search import matcher
 from ..services import mail as M
 from ..services.audit import write_audit
@@ -90,6 +90,8 @@ class ZoneIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=4000)
     purpose: str = Field(default="", max_length=300)
+    city_location_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    city: str = Field(default="", max_length=200)
     priority: int = Field(default=100, ge=1, le=1000)
     activity_days: int | None = Field(default=None, ge=1, le=3650)
     enabled: bool = True
@@ -132,6 +134,7 @@ def _clean_zone(body: ZoneIn) -> tuple[list[tuple[str, str, str]], list[dict]]:
 
 def _zone_out(z: Zone, rules: list[ZoneRule], contacts: list[ZoneContact], access: list | None = None) -> dict:
     return {"id": str(z.id), "name": z.name, "description": z.description, "purpose": z.purpose, "priority": z.priority, "activity_days": z.activity_days, "enabled": z.enabled,
+            "city_location_id": z.city_location_id, "city": z.city,
             "updated_at": z.updated_at, "updated_by": z.updated_by,
             "rules": [{"id": str(r.id), "kind": r.kind, "kind_ru": ZM.KIND_TITLE[r.kind], "value": r.value, "note": r.note} for r in sorted(rules, key=lambda r: r.position)],
             "contacts": [{"id": str(c.id), "name": c.name, "position": c.position, "email": c.email, "role": c.role, "enabled": c.enabled} for c in sorted(contacts, key=lambda c: c.created_at)],
@@ -159,6 +162,13 @@ async def list_admin(su: SessionUser = Depends(require_admin), db: AsyncSession 
                        "contacts": nc.get(z.id, 0), "access": na.get(z.id, 0), "updated_at": z.updated_at} for z in zs]}
 
 
+@admin_router.get("/cities")
+async def city_options(su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    cities = await db.execute(select(InvLocation.id, InvLocation.name, InvLocation.path)
+                              .where(InvLocation.kind == "city", InvLocation.active.is_(True)).order_by(InvLocation.path, InvLocation.id))
+    return {"items": [{"id": i, "name": n, "path": p or n} for i, n, p in cities]}
+
+
 @admin_router.get("/{zid}")
 async def get_admin(zid: str, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     return await _load_zone(db, _uid(zid))
@@ -171,6 +181,16 @@ async def _name_taken(db: AsyncSession, name: str, own: uuid.UUID | None) -> boo
 
 async def _write_zone(db: AsyncSession, z: Zone, body: ZoneIn, rules, contacts, actor: str) -> None:
     z.name, z.description, z.purpose, z.priority, z.activity_days, z.enabled = body.name.strip(), body.description.strip(), body.purpose.strip(), body.priority, body.activity_days, body.enabled
+    if "city_location_id" in body.model_fields_set:
+        if body.city_location_id is not None:
+            with db.no_autoflush:
+                available = await db.scalar(select(InvLocation.id).where(InvLocation.id == body.city_location_id,
+                                            InvLocation.kind == "city", InvLocation.active.is_(True)).with_for_update(read=True))
+            if available is None:
+                raise HTTPException(status_code=422, detail="Выберите действующий город из справочника местоположений")
+        z.city_location_id = body.city_location_id
+    if "city" in body.model_fields_set:
+        z.city = body.city.strip()
     z.updated_at, z.updated_by = datetime.now(timezone.utc), actor
     await db.flush()
     for r in (await db.execute(select(ZoneRule).where(ZoneRule.zone_id == z.id))).scalars():
@@ -204,7 +224,8 @@ async def create(body: ZoneIn, su: SessionUser = Depends(require_admin), db: Asy
     z = Zone(id=uuid.uuid4())
     db.add(z)
     await _write_zone(db, z, body, rules, contacts, su.display_name)
-    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="zone.create", target_type="zone", target_id=str(z.id), details={"name": z.name, "rules": len(rules), "contacts": len(contacts)})
+    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="zone.create", target_type="zone", target_id=str(z.id),
+                details={"name": z.name, "rules": len(rules), "contacts": len(contacts), "city": z.city, "city_location_id": z.city_location_id})
     await _members_changed(db, su)
     await db.commit()
     return await _load_zone(db, z.id)
@@ -219,7 +240,8 @@ async def update(zid: str, body: ZoneIn, su: SessionUser = Depends(require_admin
     if await _name_taken(db, body.name, z.id):
         raise HTTPException(status_code=409, detail="Зона с таким названием уже есть")
     await _write_zone(db, z, body, rules, contacts, su.display_name)
-    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="zone.update", target_type="zone", target_id=str(z.id), details={"name": z.name, "rules": len(rules), "contacts": len(contacts)})
+    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="zone.update", target_type="zone", target_id=str(z.id),
+                details={"name": z.name, "rules": len(rules), "contacts": len(contacts), "city": z.city, "city_location_id": z.city_location_id})
     await _members_changed(db, su)
     await db.commit()
     return await _load_zone(db, z.id)

@@ -173,6 +173,46 @@ async def test_zone_crud_validation_and_audit(client):
     assert (await client.post("/api/v1/admin/zones/csv/preview", content=SAMPLE)).status_code == 403
 
 
+async def test_zone_city_requires_active_city_and_preserves_omitted_values(client):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    zones = "/api/v1/admin/zones"
+    locations = "/api/v1/inv/locations"
+
+    async def location(name, kind, active=True):
+        response = await client.post(locations, json={"name": name, "kind": kind, "active": active})
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    city = await location("Город А", "city")
+    archived = await location("Город Б", "city", active=False)
+    room = await location("Помещение А", "room")
+    options = await client.get(f"{zones}/cities")
+    assert options.json() == {"items": [{"id": city, "name": "Город А", "path": "Город А"}]}
+
+    name = {"name": "Зона А"}
+    for invalid in (room, archived, city + 100, True, 2**63):
+        response = await client.post(zones, json={**name, "city_location_id": invalid})
+        assert response.status_code == 422, response.text
+    response = await client.post(zones, json={**name, "city_location_id": city, "city": "  Город вручную  "})
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert saved["city_location_id"] == city and saved["city"] == "Город вручную"
+    zone = f"{zones}/{saved['id']}"
+    assert (await client.put(zone, json={**name, "city_location_id": archived})).status_code == 422
+    kept = (await client.put(zone, json={**name, "purpose": "Пример"})).json()
+    assert kept["city_location_id"] == city and kept["city"] == "Город вручную"
+    assert (await client.put(f"{locations}/{city}", json={"name": "Город А", "kind": "city", "active": False})).status_code == 200
+    assert (await client.get(f"{zones}/cities")).json()["items"] == []
+    assert (await client.put(zone, json=name)).json()["city_location_id"] == city
+    manual = (await client.put(zone, json={**name, "city_location_id": None})).json()
+    assert manual["city_location_id"] is None and manual["city"] == "Город вручную"
+    response = await client.put(zone, json={**name, "city": ""})
+    assert response.json()["city"] == ""
+
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    assert (await client.get(f"{zones}/cities")).status_code == 403
+
+
 async def test_csv_import_preview_apply_atomic_and_idempotent(client, app):
     await login(client, "admin", "Admin-Passw0rd-123")
     pv = await client.post("/api/v1/admin/zones/csv/preview?mode=add_update", content=SAMPLE)

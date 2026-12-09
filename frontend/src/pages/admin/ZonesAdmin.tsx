@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, type Composition, type Conflict, type ContactRole, type CsvPlan, type ZoneBrief, type ZoneContact, type ZoneFull, type ZoneRuleKind, type ZoneRuleT, type ZoneAccessT } from "../../api";
+import { api, ApiError, type Composition, type Conflict, type ContactRole, type CsvPlan, type ZoneBrief, type ZoneCity, type ZoneContact, type ZoneFull, type ZoneRuleKind, type ZoneRuleT, type ZoneAccessT } from "../../api";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
 import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
@@ -69,10 +69,17 @@ export default function ZonesAdmin() {
 // ------------------------------------------------------------------------------------------------ редактор зоны
 function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose: () => void; onSaved: (z: ZoneFull) => void }) {
   const [f, setF] = useState<Omit<ZoneFull, "id">>(() => zone ? { ...zone } : { name: "", description: "", purpose: "", priority: 100, activity_days: null, enabled: true, rules: [], contacts: [], access: [] });
+  const [cities, setCities] = useState<ZoneCity[] | null>(null);
+  const [citiesError, setCitiesError] = useState(false);
   const [bulk, setBulk] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const [comp, setComp] = useState<Composition | null>(null); const [cbusy, setCbusy] = useState(false);
   const [testing, setTesting] = useState<string | null>(null); const [note, setNote] = useState("");
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
+  useEffect(() => {
+    let active = true;
+    api.admin.zones.cities().then(({ items }) => { if (active) setCities(items); }).catch(() => { if (active) setCitiesError(true); });
+    return () => { active = false; };
+  }, []);
   const addBulk = () => { const add = parseRules(bulk); if (!add.length) return; const have = new Set(f.rules.map((r) => `${r.kind}|${r.value}`)); set("rules", [...f.rules, ...add.filter((r) => !have.has(`${r.kind}|${r.value}`))]); setBulk(""); setComp(null); };
   const preview = async () => {
     setCbusy(true); setErr(""); setComp(null);
@@ -82,7 +89,9 @@ function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose
   const save = async () => {
     setBusy(true); setErr("");
     try {
-      const body = { ...f, rules: [...f.rules, ...parseRules(bulk)], contacts: f.contacts.filter((c) => c.email.trim()) };
+      const { city, city_location_id, ...fields } = f;
+      const body = { ...fields, rules: [...f.rules, ...parseRules(bulk)], contacts: f.contacts.filter((c) => c.email.trim()),
+        city: city !== zone?.city ? city : undefined, city_location_id: city_location_id !== zone?.city_location_id ? city_location_id : undefined };
       const z = zone ? await api.admin.zones.update(zone.id, body) : await api.admin.zones.create(body);
       onSaved(z);
     } catch (e) { setErr((e as ApiError).message); setBusy(false); }
@@ -97,6 +106,21 @@ function ZoneEditor({ zone, onClose, onSaved }: { zone: ZoneFull | null; onClose
         <div className="cols"><label>Название<input value={f.name} maxLength={120} onChange={(e) => set("name", e.target.value)} autoFocus placeholder="Департамент А" /></label>
           <label>Назначение<input value={f.purpose} maxLength={300} onChange={(e) => set("purpose", e.target.value)} placeholder="Рабочие станции бухгалтерии" /></label></div>
         <label>Описание<textarea rows={2} value={f.description} maxLength={4000} onChange={(e) => set("description", e.target.value)} /></label>
+        <div className="cols">
+          <label>Город из справочника
+            <select value={f.city_location_id ?? ""} disabled={busy || (!cities && !citiesError)}
+              onChange={(e) => set("city_location_id", e.target.value ? Number(e.target.value) : null)}>
+              <option value="">{cities ? "Не указан" : citiesError ? "Справочник недоступен" : "Загрузка…"}</option>
+              {f.city_location_id != null && !cities?.some((c) => c.id === f.city_location_id) &&
+                <option value={f.city_location_id}>{cities ? "Текущий город недоступен" : "Текущий город"}</option>}
+              {cities?.map((c) => <option key={c.id} value={c.id}>{c.path}</option>)}
+            </select>
+            <span className="help">{cities?.length === 0 ? "В справочнике пока нет действующих городов." : "Город зоны для карты оборудования."}</span>
+          </label>
+          <label>Город вручную<input value={f.city ?? ""} maxLength={200} disabled={busy} onChange={(e) => set("city", e.target.value)} />
+            <span className="help">Используется, когда город из справочника недоступен или не выбран.</span>
+          </label>
+        </div>
         <div className="cols">
           <label>Приоритет<input type="number" min={1} max={1000} value={f.priority} onChange={(e) => set("priority", Number(e.target.value) || 100)} /><span className="help">Если компьютер подходит нескольким зонам, побеждает меньшее число. При равных приоритетах компьютер остаётся спорным и виден во всех подходящих зонах.</span></label>
           <label>Своя давность активности, сут<input type="number" min={1} max={3650} value={f.activity_days ?? ""} placeholder="как в общих настройках" onChange={(e) => set("activity_days", e.target.value ? Number(e.target.value) : null)} /><span className="help">Пусто — общий период (по умолчанию 30 суток).</span></label>

@@ -677,6 +677,8 @@ class Zone(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     purpose: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    city_location_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("inv_locations.id", name="fk_zones_city_location", ondelete="SET NULL"))
+    city: Mapped[str] = mapped_column(String(200), nullable=False, default="", server_default="")
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)                # меньше — главнее; при равных приоритетах пересечение остаётся видимым спором
     activity_days: Mapped[int | None] = mapped_column(Integer)                                 # свой период активности; пусто — общий (30 суток)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -1675,6 +1677,29 @@ class HierSnapshot(Base):
 
 
 # ------------------------------------------------------------------------------------------------ аудит домена Active Directory
+class AdCityState(Base):
+    """Какой снимок городов AD опубликован для данного подключения."""
+    __tablename__ = "ad_city_state"
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ldap_connections.id", ondelete="CASCADE"), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    attempted_scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    last_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    last_good_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class AdCityIdentity(Base):
+    """Город из AD и точные ключи личности; пустой город тоже учитывается при проверке совпадений."""
+    __tablename__ = "ad_city_identities"
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ldap_connections.id", ondelete="CASCADE"), primary_key=True)
+    guid: Mapped[str] = mapped_column(String(36), primary_key=True, index=True)
+    upn: Mapped[str] = mapped_column(String(320), nullable=False, default="", index=True)
+    mail: Mapped[str] = mapped_column(String(320), nullable=False, default="", index=True)
+    login: Mapped[str] = mapped_column(String(256), nullable=False, default="", index=True)
+    city: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    country_code: Mapped[str] = mapped_column(String(2), nullable=False, default="")
+    region: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+
+
 class AdLogonPollState(Base):
     """Покрытие последнего опроса и подтверждённые границы чтения контроллеров."""
     __tablename__ = "ad_logon_poll_state"
@@ -1993,6 +2018,22 @@ class InvGeo(Base):
     checked_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     evidence: Mapped[dict] = mapped_column(JSONType, nullable=False)
     result: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+
+class InvAssetCity(Base):
+    """Подготовленный учётный город для карты. Карточка имущества и сетевое наблюдение не переписываются."""
+    __tablename__ = "inv_asset_cities"
+    asset_id: Mapped[int] = mapped_column(BigIntPK, ForeignKey("inv_assets.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    asset_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    city: Mapped[str] = mapped_column(String(200), nullable=False)
+    country: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    region: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    origin: Mapped[str] = mapped_column(String(12), nullable=False)
+    basis: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    lat: Mapped[float | None] = mapped_column(Float)
+    lon: Mapped[float | None] = mapped_column(Float)
+    geonames: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class InvGeoRule(Base):

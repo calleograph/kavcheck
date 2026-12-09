@@ -3,6 +3,7 @@ import { num } from "../../util";
 
 export interface GeoGroup {
   country: string; region: string; city: string; site_id: number | null; site?: string; status: string; reason?: string;
+  point_basis?: "network" | "account" | "";
   n: number; fresh_n: number; lat: number | null; lon: number | null; radius_km: number | null;
 }
 type Ring = [number, number][];
@@ -49,7 +50,7 @@ export default function InvGeoMap({ groups, select }: { groups: GeoGroup[]; sele
       ctx.strokeStyle = token("--accent");
       ctx.fillStyle = token("--accent");
       for (const group of groups) {
-        if (group.lat == null || group.lon == null || !group.radius_km) continue;
+        if (group.point_basis === "account" || group.lat == null || group.lon == null || !group.radius_km) continue;
         const kmPerDegree = 111.2;
         const dx = Math.min(W, group.radius_km / kmPerDegree / Math.max(.1, Math.cos(group.lat * Math.PI / 180)) * W / 360);
         const dy = Math.min(H, group.radius_km / kmPerDegree * H / 180);
@@ -72,12 +73,16 @@ export default function InvGeoMap({ groups, select }: { groups: GeoGroup[]; sele
   return <>
     <div className="inv-geo-map">
       <canvas ref={canvas} width={W} height={H} aria-hidden="true" />
-      {pins.map((g, i) => <button type="button" key={i} className={`inv-geo-pin ${g.status === "approx" ? "approx" : ""} ${g.fresh_n ? "" : "old"}`}
-        style={{ left: `${x(g.lon!) / W * 100}%`, top: `${y(g.lat!) / H * 100}%` }}
-        title={`${groupName(g)} · ${num(g.n)}${g.radius_km ? ` · до ${g.radius_km} км` : ""}`}
-        aria-label={`Оборудование · ${groupName(g)} · ${num(g.n)}`} onClick={() => select(g)}>{num(g.n)}</button>)}
+      {pins.map((g, i) => {
+        const account = g.point_basis === "account";
+        const label = `${account ? "Город по данным организации" : "Оборудование"} · ${groupName(g)} · ${num(g.n)}`;
+        return <button type="button" key={i} className={`inv-geo-pin ${account ? "account" : g.status === "approx" ? "approx" : ""} ${account || g.fresh_n ? "" : "old"}`}
+          style={{ left: `${x(g.lon!) / W * 100}%`, top: `${y(g.lat!) / H * 100}%` }}
+          title={`${label}${!account && g.radius_km ? ` · до ${g.radius_km} км` : ""}`}
+          aria-label={label} onClick={() => select(g)}>{num(g.n)}</button>;
+      })}
     </div>
     {error && <p className="muted small">Подложка карты недоступна. Географические группы доступны в списке.</p>}
-    {!pins.length && !error && <p className="muted small">В этой выборке пока нет наблюдений с координатами.</p>}
+    {!pins.length && !error && <p className="muted small">В этой выборке пока нет устройств с координатами.</p>}
   </>;
 }

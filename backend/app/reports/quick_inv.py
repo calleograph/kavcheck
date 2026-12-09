@@ -10,7 +10,7 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 
-from ..inventory import core as C
+from ..inventory import cities, core as C
 from ..inventory import geography as G
 from ..inventory import model as M
 from ..inventory.owners import public_candidates
@@ -18,7 +18,7 @@ from ..inventory.overview import read_overview
 from ..inventory.query import (CountColumns, Filters, LicenseColumns, PeopleColumns, count_where, document_where, license_assignments,
                                license_state, license_where, people_counts, people_where, where_of)
 from ..ksc.driver import KscError
-from ..models import InvAsset, InvCount, InvCountItem, InvDoc, InvDocItem, InvGeo, InvHistory, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource
+from ..models import InvAsset, InvAssetCity, InvCount, InvCountItem, InvDoc, InvDocItem, InvGeo, InvHistory, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource
 from ..services.resources import RES
 from .quick import Ctx, col, metric
 from .quick_inventory_geo import ADDRESS_SCOPE, observation_tables, rules_table, table
@@ -260,24 +260,29 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 f = Filters(**{k: v for k, v in p.items() if k in Filters.model_fields and v not in (None, "", [])})
                 geo_filters = G.GeoFilters.model_validate(p.get("geography") or {})
                 w = await where_of(db, f, acc, cfg) + G.geo_where(geo_filters, ctx.now)
-            pairs = (await db.execute(select(InvAsset, InvGeo).outerjoin(InvGeo, G.selection(source_ids)).where(*w)
+            pairs = (await db.execute(select(InvAsset, InvGeo, InvAssetCity).outerjoin(InvGeo, G.selection(source_ids))
+                                      .outerjoin(InvAssetCity, cities.selection(source_ids)).where(*w)
                                       .order_by(InvAsset.inv_no, InvAsset.id).limit(ctx.max_rows))).all()
             if card and not pairs:
                 raise KscError("no_data", "Карточка не найдена или вне вашей области учёта")
-            names = await C.names_for(db, [a for a, _ in pairs], props=False)
+            names = await C.names_for(db, [a for a, _, _ in pairs], props=False)
             locations = {i: value for i, value in (await db.execute(select(InvLocation.id, InvLocation.path).where(
-                InvLocation.id.in_({g.result["site_id"] for _, g in pairs if g and g.result.get("site_id")})))).all()}
+                InvLocation.id.in_({g.result["site_id"] for _, g, _ in pairs if g and g.result.get("site_id")})))).all()}
             sources = {i: value for i, value in (await db.execute(select(KscSource.id, KscSource.name).where(
-                KscSource.id.in_({g.source_id for _, g in pairs if g})))).all()}
+                KscSource.id.in_({g.source_id for _, g, _ in pairs if g})))).all()}
             rows = []
             reasons = Counter()
-            for a, g in pairs:
+            for a, g, city in pairs:
                 r = G.visible_result(g.result, ctx.now) if g else None
                 reason = G.location_reason(r)
                 reasons[reason] += 1
                 r = r or {}
                 connection = G.connection_observation(g.evidence) if g else None
                 rows.append({"inv_no": a.inv_no, "name": a.name or a.hostname, "account_location": names.loc(a.location_id),
+                             "account_city": city.city if city else "", "account_basis": city.basis if city else "",
+                             "account_source": cities.ORIGINS[city.origin] if city else "",
+                             "account_lat": city.lat if city else None, "account_lon": city.lon if city else None,
+                             "account_geo_credit": cities.POINT_CREDIT if city and city.geonames else "",
                              "proposal_fields": ", ".join(G.empty_proposal_labels(a, g, ctx.now)),
                              "site": locations.get(r.get("site_id"), ""), "country": r.get("country"), "region": r.get("region"), "city": r.get("city"),
                              "status": G.LABELS[r.get("status", "unknown")], "network": r.get("network"), "source": sources.get(g.source_id, "") if g else "",
@@ -287,15 +292,17 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                              "observed_at": g.observed_at if g else None, "fresh": "да" if g and G.fresh(g.observed_at, ctx.now) else "нет",
                              "lat": r.get("lat"), "lon": r.get("lon"), "radius_km": r.get("radius_km"), "operator": r.get("operator"), "asn": r.get("asn"),
                              "provider": r.get("provider"), "database_at": r.get("database_at")})
-            columns = [col(k, label) for k, label in (("inv_no", "Инв. номер"), ("name", "Наименование"), ("account_location", "Учётное местоположение"), ("proposal_fields", "Пустые поля с предложениями"),
-                       ("site", "Сетевая площадка"), ("country", "Страна"), ("region", "Регион"), ("city", "Город"), ("status", "Оценка"),
+            columns = [col(k, label) for k, label in (("inv_no", "Инв. номер"), ("name", "Наименование"), ("account_location", "Учётное местоположение"),
+                       ("account_city", "Учётный город"), ("account_source", "Источник учётного города"), ("account_basis", "Основание учётного города"),
+                       ("account_lat", "Учётная широта"), ("account_lon", "Учётная долгота"), ("proposal_fields", "Пустые поля с предложениями"),
+                       ("site", "Сетевая площадка"), ("country", "Страна"), ("region", "Регион"), ("city", "Сетевой город"), ("status", "Оценка"),
                        ("reason", "Координаты и причины"), ("network", "Сеть"), ("connection_ip", "IP подключения"), ("connection_scope", "Область IP подключения"),
                        ("connection_source", "Источник IP подключения"),
                        ("source", "Источник"), ("fresh", "Актуально"), ("lat", "Широта"), ("lon", "Долгота"), ("radius_km", "Погрешность, км"), ("operator", "Организация ASN"), ("asn", "ASN"),
                        ("provider", "Источник геолокации"), ("database_at", "Срез базы"))]
             columns.append(col("observed_at", "Наблюдение (UTC)", "date"))
             if card:
-                asset, observation = pairs[0]
+                asset, observation, _city = pairs[0]
                 sub = f"{asset.inv_no} · {asset.name or asset.hostname}" if asset.name or asset.hostname else asset.inv_no
                 if observation:
                     connection = G.connection_observation(observation.evidence)
@@ -310,8 +317,14 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if not card:
                 tables.append(table("reasons", "Координаты и причины", [("reason", "Причина"), ("count", "Устройства", "num")],
                                     [{"reason": label, "count": reasons[code]} for code, label in G.GEO_REASONS.items() if reasons[code]]))
-            metrics = [metric("rows", "Устройств", len(rows)), metric("known", "С координатами", sum(reasons[code] for code in G.POINT_REASONS))]
-            notes.append("География публичного адреса описывает выход в сеть. Известные площадки привязаны вручную через правила и справочник.")
+            account_points = sum(r["account_lat"] is not None and r["account_lon"] is not None
+                                 and (r["lat"] is None or r["lon"] is None) for r in rows)
+            total_points = sum(r["lat"] is not None and r["lon"] is not None for r in rows) + account_points
+            metrics = [metric("rows", "Устройств", len(rows)), metric("known", "С координатами карты", total_points),
+                       metric("account_points", "Точки по учётному городу", account_points)]
+            notes.append("Учётный город отражает привязку в организации. География публичного IP описывает сетевой выход.")
+            if any(city and city.geonames for _, _, city in pairs):
+                notes.append(cities.POINT_CREDIT)
             providers = {row["provider"] for row in rows}
             dbip_attribution = G.DBIP_LABEL in providers
             notes.extend(credit for provider, credit in G.GEOIP_CREDITS.items() if provider in providers)

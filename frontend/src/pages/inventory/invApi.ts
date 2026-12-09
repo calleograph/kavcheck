@@ -12,6 +12,10 @@ export interface Meta {
   settings: { inv_prefix: string; inv_digits: number; warranty_days: number; license_days: number; transit_days: number; repair_days: number; stale_days: number; label_code: string; label_sheet: string };
 }
 export type Role = "user" | "owner" | "resp" | "mol" | "it";
+export interface AccountCity {
+  city: string; source: "location" | "zone" | "ad" | "rule"; region?: string; country?: string;
+  lat?: number | null; lon?: number | null; basis?: string;
+}
 export interface OwnerCandidate { name: string; login: string; basis: string; days: number; span_days: number; automatic: boolean }
 export interface LogonImportResult { events: number; hosts: number; unmatched: number; skipped: number }
 export interface Asset {

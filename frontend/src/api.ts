@@ -303,7 +303,8 @@ export type ZoneRuleKind = "net" | "exclude" | "group" | "name";
 export type ContactRole = "responsible" | "cc" | "group";
 export interface ZoneRuleT { id?: string; kind: ZoneRuleKind; kind_ru?: string; value: string; note: string }
 export interface ZoneContact { id?: string; name: string; position: string; email: string; role: ContactRole; enabled: boolean }
-export interface ZoneFull { id: string; name: string; description: string; purpose: string; priority: number; activity_days: number | null; enabled: boolean; updated_at?: string; updated_by?: string | null; rules: ZoneRuleT[]; contacts: ZoneContact[]; access?: ZoneAccessT[] }
+export interface ZoneFull { id: string; name: string; description: string; purpose: string; city_location_id?: number | null; city?: string; priority: number; activity_days: number | null; enabled: boolean; updated_at?: string; updated_by?: string | null; rules: ZoneRuleT[]; contacts: ZoneContact[]; access?: ZoneAccessT[] }
+export interface ZoneCity { id: number; name: string; path: string }
 export interface ZoneAccessT { kind: "user" | "group"; value: string; label: string }
 export interface ZoneBrief { id: string; name: string; description: string; purpose: string; priority: number; enabled: boolean; rules: number; contacts: number; access?: number; updated_at: string }
 export type HostState = "critical" | "vulns" | "protection" | "potential" | "ok";
@@ -830,6 +831,7 @@ export const api = {
   admin: {
     zones: {
       list: () => req<{ items: ZoneBrief[] }>("GET", "/admin/zones"),
+      cities: () => req<{ items: ZoneCity[] }>("GET", "/admin/zones/cities"),
       cache: () => req<ZoneCacheStatus>("GET", "/admin/zones/cache/status"),
       cacheRun: () => req<{ created: boolean; job: ZoneJob }>("POST", "/admin/zones/cache/run"),
       get: (id: string) => req<ZoneFull>("GET", `/admin/zones/${id}`),

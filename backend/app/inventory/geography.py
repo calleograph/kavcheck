@@ -13,7 +13,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import and_, case, func, or_, select, tuple_
 
-from ..models import InfraSource, InvAsset, InvGeo, InvGeoRule, InvLocation, InvPerson, InvRef, KscSource, ZcHost, ZcSource, Zone, ZonePin
+from ..models import InfraSource, InvAsset, InvAssetCity, InvGeo, InvGeoRule, InvLocation, InvPerson, InvRef, KscSource, ZcHost, ZcSource, Zone, ZonePin
 from ..search import matcher
 from ..zones.match import ZoneIndex, annotate, ip_int, normalize_rule, parse_net
 from ..zones.service import load_defs
@@ -292,7 +292,7 @@ def locate(evidence: dict, source_id: UUID, type_id: int | None, rules: list[Com
     return result
 
 
-async def placement_proposals(db, assets: dict[int, InvAsset], now: datetime, fields) -> dict[int, dict]:
+async def placement_proposals(db, assets: dict[int, InvAsset], now: datetime, fields, *, include_saved_zones=False) -> dict[int, dict]:
     """Учётные предложения по актуальным правилам и локальным снимкам."""
     fields = set(fields) & set(PROPOSAL_FIELDS)
     assets = {aid: a for aid, a in assets.items() if a.ksc_link in ("auto", "confirmed") and a.ksc_source_id
@@ -320,10 +320,11 @@ async def placement_proposals(db, assets: dict[int, InvAsset], now: datetime, fi
     by_host = {(a.ksc_source_id, a.ksc_host_id): aid for aid, a in assets.items()
                if a.ksc_link == "confirmed" and a.zone_id is None}
     if by_host:
+        age = () if include_saved_zones else (ZcSource.built_at >= now - FRESH,)
         hosts = (await db.execute(select(ZcHost.source_id, ZcHost.host_id, ZcHost.name, ZcHost.data)
                                   .join(ZcSource, and_(ZcHost.source_id == ZcSource.source_id, ZcHost.gen == ZcSource.gen))
                                   .where(tuple_(ZcHost.source_id, ZcHost.host_id).in_(by_host), ZcSource.gen > 0,
-                                         ZcSource.built_at >= now - FRESH, ZcSource.built_at <= now))).all()
+                                         ZcSource.built_at <= now, *age))).all()
     else:
         hosts = []
     definitions = await load_defs(db)
@@ -417,7 +418,11 @@ async def site_fields(db, rules: list[Compiled]) -> dict:
 
 def geo_where(filters, now: datetime) -> list:
     r = InvGeo.result
-    out = [geo_field(key, now) == value for key in ("country", "region", "city", "network") if (value := getattr(filters, key))]
+    out = [map_field(key, now) == value for key in ("country", "region", "city") if (value := getattr(filters, key))]
+    for column, value in ((geo_field("network", now), filters.network), (InvAssetCity.city, filters.account_city),
+                          (InvAssetCity.origin, filters.account_city_source), (point_basis(now), filters.point_basis)):
+        if value:
+            out.append(column == value)
     if filters.status:
         out.append(func.coalesce(geo_field("status", now), "unknown") == filters.status)
     if filters.reason:
@@ -444,6 +449,9 @@ class GeoFilters(BaseModel):
     region: str = Field(default="", max_length=200)
     city: str = Field(default="", max_length=200)
     network: str = Field(default="", max_length=300)
+    account_city: str = Field(default="", max_length=200)
+    account_city_source: Literal["", "location", "zone", "ad", "rule"] = ""
+    point_basis: Literal["", "network", "account", "none"] = ""
     status: Literal["", "unknown", "site", "approx", "vpn", "conflict"] = ""
     reason: str = Field(default="", max_length=24)
     site_id: int | None = Field(default=None, gt=0)
@@ -485,6 +493,22 @@ def geo_field(field: str, now: datetime):
     if field == "status":
         return case((and_(expired_geoip(now), value == "approx"), "unknown"), else_=value)
     return case((expired_geoip(now), None), else_=value) if field in GEOIP_FIELDS else value
+
+
+def network_point(now: datetime):
+    return and_(geo_field("lat", now).is_not(None), geo_field("lon", now).is_not(None))
+
+
+def point_basis(now: datetime):
+    return case((network_point(now), "network"),
+                (and_(InvAssetCity.lat.is_not(None), InvAssetCity.lon.is_not(None)), "account"), else_="none")
+
+
+def map_field(field: str, now: datetime):
+    observed = geo_field(field, now)
+    if field in ("lat", "lon"):
+        return case((network_point(now), observed), (point_basis(now) == "account", getattr(InvAssetCity, field)))
+    return case((network_point(now), observed), else_=func.coalesce(func.nullif(getattr(InvAssetCity, field), ""), observed))
 
 
 def geo_reason_field(now: datetime):

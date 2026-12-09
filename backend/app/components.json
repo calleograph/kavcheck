@@ -1,6 +1,6 @@
 {
- "reviewed_for": "0.60.0",
- "reviewed_at": "2026-12-06",
+ "reviewed_for": "0.61.0",
+ "reviewed_at": "2026-12-09",
  "note": "Реестр проверяется при подготовке каждого выпуска (docs/RELEASE.md): verified — версия, проверенная в выпуске; decision — решение разработчика.",
  "components": [
   {
