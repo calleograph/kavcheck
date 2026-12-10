@@ -609,9 +609,9 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         av = r["av"] or {}
         vc = host_vc.get(hid, Counter())
         rtp = r["rtp_label"] or av.get("state_label") or "—"
-        prot = {"host_id": hid, "host": r["name"], "problems": "; ".join(P.PROBLEMS[x][0] for x in pr) or "защита в порядке", "av": av.get("product") or "нет",
+        prot = {"host_id": hid, "host": r["name"], "problems": "; ".join(P.PROBLEMS[x][0] for x in pr) or "нет замечаний по проверенным правилам", "av": av.get("product") or "нет",
                 "av_build": av.get("build") or "", "rtp": rtp, "bases": av.get("bases"), "last_full_scan": r["last_full_scan"], "agent": r["agent_build"],
-                "ksc_status": r["ksc_status"] or "—", "reasons": "; ".join(P.STATUS_MASK[b] for b in P.STATUS_MASK if r["mask"] & b), "problems_n": len(pr)}
+                "ksc_status": r["ksc_status"] or "—", "reasons": "; ".join(P.status_reasons(r["mask"])), "problems_n": len(pr)}
         prot_rows.append(prot)
         rows.append({**host_part(r, p, ctx), "ksc_status": r["ksc_status"] or "—", "reasons": prot["reasons"], "problems": prot["problems"], "problems_n": len(pr),
                      "av": prot["av"], "av_build": prot["av_build"], "rtp": rtp, "bases": av.get("bases"), "last_full_scan": r["last_full_scan"], "agent": r["agent_build"],
@@ -699,8 +699,10 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
 
 # ------------------------------------------------------------------------------------------------ состояние защиты
 async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
-    groups = await H.groups_map(client)
-    base = await ctx.protection_loader() if ctx.protection_loader else await P.load(client, exclude_slaves=ctx.exclude_slaves, groups=groups, hw_cfg=ctx.hw_cfg)
+    if ctx.protection_loader:
+        base = await ctx.protection_loader()
+    else:
+        base = await P.load(client, exclude_slaves=ctx.exclude_slaves, groups=await H.groups_map(client), hw_cfg=ctx.hw_cfg)
     bases_days, scan_days = int(p.get("bases_days") or 3), int(p.get("scan_days") or 30)
     if ctx.zone_hosts is not None:
         base = [h for h in base if h["host_id"] in ctx.zone_hosts]
@@ -714,14 +716,16 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower()))
     for h in ordered:
         av = h["av"] or {}
-        rows.append({**host_part(h, p, ctx), "problems": "; ".join(P.PROBLEMS[x][0] for x in h["problems"]) or "защита в порядке", "problems_n": len(h["problems"]), "av": av.get("product") or "нет",
+        rows.append({**host_part(h, p, ctx), "problems": "; ".join(P.PROBLEMS[x][0] for x in h["problems"]) or "нет замечаний по проверенным правилам", "problems_n": len(h["problems"]), "av": av.get("product") or "нет",
                      "av_build": av.get("build") or "", "rtp": h["rtp_label"] or av.get("state_label") or "—", "bases": av.get("bases"), "last_full_scan": h["last_full_scan"], "agent": h["agent_build"],
-                     "ksc_status": h["ksc_status"] or "—", "reasons": "; ".join(P.STATUS_MASK[b] for b in P.STATUS_MASK if h["mask"] & b), "host_id": h["host_id"]})
+                     "ksc_status": h["ksc_status"] or "—", "reasons": "; ".join(P.status_reasons(h["mask"])), "host_id": h["host_id"]})
     await _people(ctx, rows, pd=bool(p.get("pd", True)))
     title = P.PROBLEMS[problem][0] if problem in P.PROBLEMS else "Без проблем" if problem == "ok" else "Состояние защиты"
     conds = [{"label": "Категория", "text": title if problem else "все компьютеры области"}]
     if p.get("product"):
         conds.append({"label": "Версия продукта", "text": f"{p['product']} {p.get('build') or ''}".strip()})
+    if reason := p.get("status_reason"):
+        conds.append({"label": "Причина статуса KSC", "text": P.STATUS_MASK[int(reason)]})
     for key, label in P.COLUMN_LABELS.items():
         if value := p.get(key):
             conds.append({"label": label, "text": P.ONLINE_LABEL[value] if key == "online_state" else str(value)})

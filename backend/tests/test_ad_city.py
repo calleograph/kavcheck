@@ -31,7 +31,8 @@ async def test_city_uses_l_and_exact_identity_and_keeps_last_good(app, monkeypat
     a = user("Example One", "one", "one@example.local", l=" Москва ", c="ru", st=" Москва ", physicalDeliveryOfficeName="Другой город")
     b = user("Example Two", "two", "shared@example.local", l="Казань", c="RU", st="Татарстан")
     c = user("Example Three", "three", "shared@example.local", physicalDeliveryOfficeName="Офис")
-    directory = Dir([a, b, c])
+    d = user("Example Four", "four", "four@example.local", c="RU", st="Moscow")
+    directory = Dir([a, b, c, d])
     partial = False
 
     def search(cfg, base, flt, attrs, **opts):
@@ -50,10 +51,11 @@ async def test_city_uses_l_and_exact_identity_and_keeps_last_good(app, monkeypat
         person(5, login="one"),
         person(6, login=f"three@{DOMAIN}"),
         person(7, login=f"one@{DOMAIN}", mail="shared@example.local"),
+        person(8, login=f"four@{DOMAIN}"),
     ]
     good = {"city": "Москва", "country_code": "RU", "region": "Москва"}
     async with sm() as db:
-        assert await C.cities_for_owners(db, people) == {1: good, 2: good, 4: good}
+        assert await C.cities_for_owners(db, people) == {1: good, 2: good, 4: good, 8: good}
         pending = LdapConnection(name="Example other", host=HOST, base_dn=BASE)
         db.add(pending)
         await db.flush()
@@ -64,7 +66,7 @@ async def test_city_uses_l_and_exact_identity_and_keeps_last_good(app, monkeypat
     del directory.e[a["dn"].lower()]
     await C.refresh(sm, cfg, None, NOW + timedelta(hours=1))
     async with sm() as db:
-        assert await C.cities_for_owners(db, people) == {1: good, 2: good, 4: good}
+        assert await C.cities_for_owners(db, people) == {1: good, 2: good, 4: good, 8: good}
         conn = await db.get(LdapConnection, connection_id)
         conn.base_dn = f"OU=Other,{BASE}"
         await db.commit()

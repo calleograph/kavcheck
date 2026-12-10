@@ -60,7 +60,7 @@ export default function InvOverview({ ctx }: { ctx: Ctx }) {
     ["Просроченные лицензии", d.licenses_expired, "срок действия истёк", "/inventory/licenses?state=expired"],
     ["Выдано, но без пользователя и владельца", s.no_owner, "статус «в эксплуатации»", "/inventory/assets?no_owner=1&st=use"],
     ["Без ответственного", s.no_resp, "действующее оборудование", "/inventory/assets?no_resp=1&st=active"],
-    ["Без местоположения", s.no_location, "не указано, где находится", "/inventory/assets?no_location=1&st=active"],
+    ["Без учётной площадки", s.no_location, "в карточке не выбрано место из справочника", "/inventory/assets?no_location=1&st=active"],
     ["В пути", s.in_transit, d.transit_late ? `из них просрочено перемещений: ${d.transit_late}` : "отправлено, ещё не принято", "/inventory/assets?transit=1"],
     ["Открытые ремонты", d.repair_open, d.repair_long ? `из них дольше срока из настроек: ${num(d.repair_long)}` : "передано в ремонт", "/inventory/docs?kind=repair&status=sent"],
     ["Незавершённые инвентаризации", d.counts_open, "идёт сканирование", "/inventory/counts?status=active"],

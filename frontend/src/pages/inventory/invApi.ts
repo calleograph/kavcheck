@@ -38,6 +38,7 @@ export interface BulkResult {
 export interface DocBrief { id: number; no: string; kind: string; kind_ru: string; status: string; status_ru: string; date: string }
 export interface FileRow { id: number; name: string; size: number; at: string; by: string }
 export interface AssetCard extends Asset {
+  has_infra: boolean;
   children: Asset[]; docs: DocBrief[]; licenses: { id: number; name: string; assign_id: number; at: string; by: string }[]; files: FileRow[]; ksc_source: string; ksc_source_ok: boolean;
   can: Record<"edit" | "location" | "people" | "docs" | "repair" | "writeoff" | "create", boolean>;
 }
@@ -99,7 +100,7 @@ export interface InfraFinding { id: number; code: string; title: string; severit
 export interface InfraOverview { counts: Record<"server" | "vm" | "network" | "storage" | "active" | "decom" | "hypervisors" | "clusters" | "sites" | "resources" | "objects", number>;
   findings: Record<string, number>; findings_total: number; codes: Record<string, { title: string; severity: string }>; sources: InfraSource[]; source_errors: number }
 export interface Rack { id: number; name: string; path: string; units: number; used: number; free: number; items: { id: number; inv_no: string; name: string; cls: string; unit: number | null; units: number; status: string }[]; unplaced: { inv_no: string }[] }
-export interface AssetInfra { objects: InfraObject[]; resolved: { attr: string; label: string; value: string; source: string; at: string; conflicts: { value: string; source: string }[] }[];
+export interface AssetInfra { objects: InfraObject[]; resolved: { attr: string; label: string; value: string; source: string; at: string; present: boolean; conflicts: { value: string; source: string }[] }[];
   changes: { at: string; object: string; label: string; old: string; new: string }[]; findings: InfraFinding[] }
 export type Page<T> = { items: T[]; total: number; offset?: number; limit?: number };
 

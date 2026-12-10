@@ -14,7 +14,9 @@ from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_o
 from ..inventory import core as C
 from ..inventory import model as M
 from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvDoc, InvDocItem, InvHistory, InvLocation, utcnow
+from ..ksc.driver import KscError
 from .quick import col, metric
+from .quick_inventory_geo import table
 
 INFRA = ("server", "vm", "network", "storage")
 
@@ -26,6 +28,37 @@ def _period(p: dict) -> tuple[datetime, datetime]:
     except ValueError:
         d1, d2 = date.today() - timedelta(days=30), date.today()
     return datetime(d1.year, d1.month, d1.day, tzinfo=timezone.utc), datetime(d2.year, d2.month, d2.day, tzinfo=timezone.utc) + timedelta(days=1)
+
+
+async def asset_tables(db, asset_id, cfg, ctx):
+    """Сведения источников одной доступной карточки; проверка области выполнена вызывающей стороной."""
+    limit = 20 if ctx.light else ctx.max_rows
+    pairs = (await db.execute(S.asset_observations(asset_id).limit(limit + 1))).all()
+    changes = (await db.execute(S.asset_changes(asset_id).limit(limit + 1))).all()
+    findings = (await db.scalars(S.asset_findings(asset_id).limit(limit + 1))).all()
+    if not ctx.light and max(len(pairs), len(changes), len(findings)) > limit:
+        raise KscError("too_many_rows", "Сведения источников карточки превышают предел отчёта. Используйте отчёт по инфраструктуре с отбором.")
+    resolved = S.resolve(pairs, cfg.infra_priority) if len(pairs) <= limit else []
+    tables = []
+    if pairs:
+        tables.append(table("infra_sources", "Объекты источников", [("name", "Объект"), ("source", "Источник"), ("kind", "Вид"),
+            ("present", "Есть в источнике"), ("match", "Сопоставление"), ("seen", "Последнее наблюдение (UTC)", "date")],
+            [{"name": o.name, "source": src.name, "kind": K.OBJ_RU.get(o.kind, o.kind), "present": "да" if o.present else "нет",
+              "match": "Подтверждено" if o.match == "confirmed" else o.match_basis, "seen": C._iso(o.last_seen)} for o, src in pairs[:limit]]))
+    if resolved:
+        tables.append(table("infra_fields", "Сведения по приоритету источников", [("label", "Поле"), ("value", "Значение"),
+            ("source", "Источник"), ("present_ru", "Есть в источнике"), ("at", "Наблюдение (UTC)", "date"), ("others", "Другие значения")],
+            [{**r, "present_ru": "да" if r["present"] else "нет", "others": "; ".join(f"{c['source']}: {c['value']}" for c in r["conflicts"])} for r in resolved]))
+    if findings:
+        tables.append(table("infra_findings", "Открытые расхождения", [("title", "Расхождение"), ("found", "Найдено"), ("expected", "Ожидалось"),
+            ("source", "Источник"), ("status", "Состояние"), ("action", "Рекомендация")],
+            [{"title": f.title, "found": f.found, "expected": f.expected, "source": f.source, "status": S.STATUS_RU.get(f.status, f.status),
+              "action": f.action} for f in findings[:limit]]))
+    if changes:
+        tables.append(table("infra_history", "История конфигурации", [("at", "Когда (UTC)", "date"), ("name", "Объект"),
+            ("field", "Поле"), ("old", "Было"), ("new", "Стало")],
+            [{"at": C._iso(c.at), "name": name, "field": S.FIELD_RU.get(c.field, c.field), "old": c.old, "new": c.new} for c, name in changes[:limit]]))
+    return tables
 
 
 async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):

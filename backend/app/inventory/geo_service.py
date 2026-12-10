@@ -17,12 +17,13 @@ from ..ksc import hosts, network
 from ..models import AppSetting, InfraObject, InfraSource, InvAsset, InvGeo, KscSource, utcnow
 from ..services.jobs import JOBS
 from ..services.resources import RES
+from .place_names import place_labels
 from .geography import FRESH, GeoIP, diagnose_location, locate, rules_for, site_fields, time_of, visible_result
 
 log = logging.getLogger(__name__)
 REQUEST = "inv_geo_request"
 BATCH = 500
-DIAGNOSIS_VERSION = 1
+DIAGNOSIS_VERSION = 2
 EVERY = timedelta(hours=6)
 RETRY = timedelta(minutes=10)
 
@@ -85,6 +86,9 @@ async def collect(sm, source_id, client, geo: GeoIP, lease):
                 result = locate(item, source_id, tid, rules, geo.lookup)
                 if result.get("site_id") in sites:
                     result.update(sites[result["site_id"]])
+                if result.get("city"):
+                    result["city"], result["country"], result["region"] = place_labels(
+                        result["city"], result.get("country") or result.get("country_code") or "", result.get("region") or "")
                 result["reason"] = diagnose_location(item, result, city_available=bool(geo.city))
                 spool.write(json.dumps([aid, hid, observed.isoformat() if observed else None, item, result], ensure_ascii=False) + "\n")
                 n += 1

@@ -23,6 +23,7 @@ from . import connectors as K
 TRACKED = ("name", "fqdn", "ips", "macs", "bios_uuid", "serial", "parent_ext")
 TRACKED_ATTRS = ("cpu", "ram_mb", "disk_gb", "power", "os", "available", "monitored", "status", "host", "cluster")
 EVENT_CODES = ("ip_changed", "host_changed", "config_changed")          # события изменения: закрываются решением, а не сверкой
+OPEN_STATUSES = ("attention", "review", "fixing")
 ASSET_KINDS = ("server", "vm", "network", "workstation", "printer")
 FIELD_RU = {"name": "Имя", "fqdn": "FQDN", "ips": "IP-адреса", "macs": "MAC-адреса", "bios_uuid": "SMBIOS UUID", "serial": "Серийный номер", "parent_ext": "Хост",
             "cpu": "CPU", "ram_mb": "ОЗУ, МБ", "disk_gb": "Диски, ГБ", "power": "Питание", "os": "ОС", "available": "Доступность", "monitored": "На мониторинге", "status": "Состояние",
@@ -258,6 +259,21 @@ async def create_asset(db: AsyncSession, o: InfraObject, src: InfraSource, by: s
 
 
 # ------------------------------------------------------------------------------------------------ приоритет источников по полям
+def asset_observations(asset_id: int):
+    return (select(InfraObject, InfraSource).join(InfraSource, InfraSource.id == InfraObject.source_id)
+            .where(InfraObject.asset_id == asset_id).order_by(InfraObject.id))
+
+
+def asset_changes(asset_id: int):
+    return (select(InfraChange, InfraObject.name).join(InfraObject, InfraObject.id == InfraChange.object_id)
+            .where(InfraObject.asset_id == asset_id).order_by(InfraChange.at.desc(), InfraChange.id.desc()))
+
+
+def asset_findings(asset_id: int):
+    return (select(InfraFinding).where(InfraFinding.asset_id == asset_id, InfraFinding.status.in_(OPEN_STATUSES))
+            .order_by(InfraFinding.last_seen.desc(), InfraFinding.id.desc()))
+
+
 def resolve(objs: list[tuple[InfraObject, InfraSource]], priority: dict[str, list[str]]) -> list[dict]:
     """Значение каждого атрибута по правилам приоритета источников: значение, источник, время; другие значения — как расхождение."""
     rows = []
@@ -277,7 +293,7 @@ def resolve(objs: list[tuple[InfraObject, InfraSource]], priority: dict[str, lis
         best = vals[0]
         others = [v for v in vals[1:] if v["value"] != best["value"] and v["present"]]
         rows.append({"attr": attr, "label": FIELD_RU.get(attr, {"site": "Площадка", "rack": "Стойка", "last_backup": "Последняя резервная копия"}.get(attr, attr)), "value": best["value"],
-                     "source": best["source"], "at": best["at"], "conflicts": [{"value": v["value"], "source": v["source"]} for v in others]})
+                     "source": best["source"], "at": best["at"], "present": best["present"], "conflicts": [{"value": v["value"], "source": v["source"]} for v in others]})
     return rows
 
 

@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type ProblemKey, type ProtHost, type ProtSummary } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Fetched, OnlineBadge } from "../components/Common";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { Icon } from "../components/Icons";
@@ -20,7 +20,7 @@ export const shortProduct = (s: string) => s.replace(/^Kaspersky\s+/, "").replac
 const daysAgo = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : null);
 const PROTECTION_DATES = { bases: "Дата баз", scan: "Полная проверка", connected: "Подключение к KSC" };
 const ONLINE = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" } as Record<string, string>;
-const PROTECTION_COLUMNS: Record<string, string> = { online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
+const PROTECTION_COLUMNS: Record<string, string> = { status_reason: "Причина статуса KSC", online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
 for (const [key, name] of Object.entries(PROTECTION_DATES)) {
   PROTECTION_COLUMNS[`${key}_from`] = `${name} с`;
   PROTECTION_COLUMNS[`${key}_to`] = `${name} по`;
@@ -86,6 +86,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
     if (value) setColumn("online_state", "");
     setParams({ online: value ? "" : "0" });
   };
+  const reasonLabel = (bit: string) => s?.reasons.find((r) => String(r.bit) === bit)?.title ?? bit;
   const selectedColumns = Object.entries(PROTECTION_COLUMNS).filter(([id]) => values[id]);
   const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone || Object.values(columns).some(Boolean));
   if (data?.unsupported) return <section><PageHead title="Состояние защиты" /><div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет объектов состояния защиты ({data.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
@@ -142,7 +143,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
           {s && s.reasons.length > 0 && (
             <details className="disclosure pad-x">
               <summary>Причины статуса в KSC: критический {num(s.ksc_status["критический"] ?? 0)}, предупреждение {num(s.ksc_status["предупреждение"] ?? 0)}</summary>
-              <ul className="rows">{s.reasons.map((r) => <li key={r.bit}><div className="r-main"><span>{r.title}</span></div><span className="num small">{num(r.hosts)}</span></li>)}</ul>
+              <ul className="rows">{s.reasons.map((r) => <li key={r.bit}><div className="r-main"><span>{r.title}</span></div><CountButton n={r.hosts} label={`Показать компьютеры: ${r.title}`} onClick={() => { setColumn("status_reason", String(r.bit)); reveal(); }} /></li>)}</ul>
             </details>)}
         </div>
         <div className="card">
@@ -171,6 +172,10 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
           <label className="field">Онлайн<select value={values.online_state ?? ""} onChange={(e) => setColumn("online_state", e.target.value)}>
             <option value="">По области раздела</option>{Object.entries(ONLINE).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select></label>
+          <label className="field">Причина статуса KSC<select value={values.status_reason ?? ""} onChange={(e) => setColumn("status_reason", e.target.value)}>
+            <option value="">Все</option>{s?.reasons.map((r) => <option key={r.bit} value={r.bit}>{r.title}</option>)}
+            {values.status_reason && !s?.reasons.some((r) => String(r.bit) === values.status_reason) && <option value={values.status_reason}>Код {values.status_reason}</option>}
+          </select></label>
           <label className="field">Проблемы<select value={problem} onChange={(e) => setParams({ problem: e.target.value, hw_level: "" })}>
             <option value="">Все</option><option value="ok">Без проблем</option><option value="hw">Недостаток аппаратных ресурсов</option>
             {Object.entries(PROBLEM_SHORT).map(([id, name]) => <option key={id} value={id}>{s?.problems.find((p) => p.key === id)?.title ?? name}</option>)}
@@ -185,7 +190,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(problem && problem !== "ok" ? [{ id: "prob", label: `Проблема: ${pTitle}`, onRemove: () => setParams({ problem: "", hw_level: "" }) }] : []),
           ...(problem === "ok" ? [{ id: "ok", label: "Без проблем", onRemove: () => setParams({ problem: "" }) }] : []), ...(product ? [{ id: "ver", label: `Версия: ${vTitle}`, onRemove: () => setParams({ product: "", build: "" }) }] : []),
           ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setZone("") }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : []),
-          ...selectedColumns.map(([id, label]) => ({ id, label: `${label}: ${id === "online_state" ? ONLINE[values[id]] : values[id]}`, onRemove: () => setColumn(id, "") }))]}
+          ...selectedColumns.map(([id, label]) => ({ id, label: `${label}: ${id === "status_reason" ? reasonLabel(values[id]) : id === "online_state" ? ONLINE[values[id]] : values[id]}`, onRemove: () => setColumn(id, "") }))]}
         onReset={() => { setQ(""); setGroup(""); setZone(""); setValues({}); setParams({ problem: "", product: "", build: "", hw_level: "" }); }}
         count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
         report={canReport ? { onClick: () => setReport("all"), disabled: list.initial || list.refreshing || !!list.error || values !== columns || q !== applied.q || group !== applied.group || !list.total,
@@ -211,7 +216,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                     <td className="small hide-sm">{h.av ? (h.problems.includes("rtp_off") ? <span className="bad-text">{h.av.state_label && h.av.state_label !== "запущен" ? `продукт ${h.av.state_label}` : h.rtp_label || "не работает"}</span> : h.rtp_label || h.av.state_label || "—") : "—"}</td>
                     <td className="nowrap">{h.av ? (h.av.bases ? <span className={old ? "warn-text" : ""}>{fmtDate(h.av.bases)}<span className="sub">{b === 0 ? "сегодня" : `${b} сут назад`}</span></span> : <span className="warn-text">нет сведений</span>) : "—"}</td>
                     <td className="nowrap small hide-sm">{h.av ? (h.last_full_scan ? <span className={h.problems.includes("scan_old") ? "warn-text" : ""}>{fmtDate(h.last_full_scan)}</span> : <span className="muted">не выполнялась</span>) : "—"}</td>
-                    <td><ProblemBadges problems={h.problems} />{h.hw?.problems.map((p) => <span key={p.key} className="sub small" title={p.level_ru}>{p.text}</span>)}</td>
+                    <td>{!h.problems.length && h.status_reasons?.length ? <span className="small">{h.status_reasons.join(" · ")}</span> : <ProblemBadges problems={h.problems} />}{h.hw?.problems.map((p) => <span key={p.key} className="sub small" title={p.level_ru}>{p.text}</span>)}</td>
                     <td className="nowrap small hide-sm">{fmt(h.last_connected)}</td>
                   </tr>
                   <ExpandedRow id={`p${h.host_id}`} open={ex.has(h.host_id)} colSpan={10}>
@@ -220,7 +225,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                       <XItem label="Защитный продукт">{h.av ? `${h.av.product} ${h.av.build}` : "не установлен или KSC не получал сведений"}</XItem>
                       <XItem label="Состояние продукта">{h.av ? `${h.av.state_label || "—"}${h.av.has_rtp ? "" : " · постоянная защита не предусмотрена"}` : ""}</XItem><XItem label="Постоянная защита (KSC)">{h.rtp_label}</XItem>
                       <XItem label="Базы">{h.av?.bases ? fmt(h.av.bases) : ""}</XItem><XItem label="Полная проверка">{h.av ? (h.last_full_scan ? fmt(h.last_full_scan) : "не выполнялась") : ""}</XItem>
-                      <XItem label="Агент администрирования">{h.agent_build}</XItem><XItem label="Статус KSC">{h.ksc_status ?? ""}</XItem><XItem label="Невылеченных объектов">{h.uncured ? num(h.uncured) : ""}</XItem>
+                      <XItem label="Агент администрирования">{h.agent_build}</XItem><XItem label="Статус KSC">{h.ksc_status ?? ""}</XItem><XItem label="Причины статуса KSC" wide>{h.status_reasons?.join(" · ")}</XItem><XItem label="Невылеченных объектов">{h.uncured ? num(h.uncured) : ""}</XItem>
                       <XItem label="Подключение к KSC">{fmt(h.last_connected)} · {h.activity}</XItem><XItem label="Сведения об устройстве обновлены">{h.last_info_update ? fmt(h.last_info_update) : ""}</XItem>
                       <XItem label="Проблемы" wide>{h.problems.length ? <ul className="xlist">{h.problems.map((p) => <li key={p}>{(s?.problems.find((x) => x.key === p)?.title ?? PROBLEM_SHORT[p])}</li>)}</ul> : "проблем не найдено"}</XItem>
                       <XItem label="Ресурсы Linux-сервера" wide>{h.hw?.problems.length ? h.hw.problems.map((p) => p.text).join("; ") : ""}</XItem>

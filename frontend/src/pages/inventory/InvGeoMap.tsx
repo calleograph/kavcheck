@@ -17,7 +17,7 @@ type Marker = Point & { pins: Pin[] };
 const W = 1000, H = 500, MAX_ZOOM = 24;
 const HOME: View = { x: W / 2, y: H / 2, zoom: 1 };
 
-export const groupName = (g: GeoGroup) => g.site || [g.country, g.region, g.city].filter(Boolean).join(" / ");
+export const groupName = (g: GeoGroup) => g.site || [...new Set([g.country, g.region, g.city].filter(Boolean))].join(" / ");
 const x = (lon: number) => (lon + 180) * W / 360;
 const y = (lat: number) => (90 - lat) * H / 180;
 const fit = (s: Size) => Math.min(s.width / W, s.height / H);

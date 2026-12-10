@@ -5,6 +5,7 @@ from sqlalchemy import and_, case, func, select
 
 from ..models import EolOsLabel
 from ..search import column_like
+from .osmatch import linux_label, linux_release
 
 GENERIC_LINUX = "linux"
 UNKNOWN_RELEASE = "Linux · выпуск не определён"
@@ -32,6 +33,15 @@ async def attach_os_labels(db, source_id, rows):
         for hid in ids[i:i + 500]:
             update_host(hosts[hid], labels.get(hid))
 
+
+
+async def attach_software_release(db, source_id, host, software):
+    if str(host.get("os") or "").strip().casefold() == GENERIC_LINUX:
+        label = linux_label(linux_release((p.get("name") or "", p.get("version")) for p in software))
+        if label:
+            update_host(host, label)
+        else:
+            await attach_os_labels(db, source_id, [host])
 
 
 async def matching_label_ids(db, source_id, query: str, *, limit: int) -> list[int]:

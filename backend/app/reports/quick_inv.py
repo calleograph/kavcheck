@@ -143,7 +143,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 (f"Лицензии истекают в ближайшие {cfg.license_days} дн.", data["licenses_soon"] - data["licenses_expired"]),
                 ("Просроченные лицензии", data["licenses_expired"]),
                 ("Выдано без пользователя и владельца", stats["no_owner"]),
-                ("Без ответственного", stats["no_resp"]), ("Без местоположения", stats["no_location"]),
+                ("Без ответственного", stats["no_resp"]), ("Без учётной площадки", stats["no_location"]),
                 ("В пути", stats["in_transit"]), ("Просрочено перемещений", data["transit_late"]),
                 ("Открытые ремонты", data["repair_open"]), ("Долго в ремонте", data["repair_long"]),
                 ("Незавершённые инвентаризации", data["counts_open"]),
@@ -408,6 +408,8 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 notes.append("Учитывается действующее оборудование (кроме списанного, выведенного и утраченного). Стоимость — из учётных карточек.")
 
         elif view == "card":
+            from .quick_infra import asset_tables
+
             aid = int(p.get("asset_id") or (p.get("ids") or [0])[0])
             rows = await _assets(db, {"ids": [aid]}, ctx, acc, cfg)
             if not rows:
@@ -439,6 +441,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                                      "basis": h.basis} for h in hist]})
             lics = (await db.execute(select(InvLicense.name, InvLicAssign.at).join(InvLicAssign, InvLicAssign.license_id == InvLicense.id).where(InvLicAssign.asset_id == a.id))).all()
             tables.append({"id": "licenses", "title": "Лицензии", "columns": [col("name", "Лицензия"), col("at", "Назначена (UTC)", "date")], "rows": [{"name": nm, "at": C._iso(at)} for nm, at in lics]})
+            tables.extend(await asset_tables(db, a.id, cfg, ctx))
             tabs = [{"id": t["id"], "title": t["title"]} for t in tables]
             metrics = [metric("docs", "Документов", len(docs)), metric("hist", "Событий истории", len(hist)), metric("parts", "Связанных единиц", len(kids))]
 
@@ -465,7 +468,12 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             metrics = [metric("rows", "Изменений", len(data)), metric("assets", "Единиц", len({r["inv_no"] for r in data}))]
 
         elif view in ("hardware", "software"):
-            rows = await _assets(db, {**p, "cls": p.get("cls") or ",".join(M.COMPUTERS)}, ctx, acc, cfg, [InvAsset.ksc_host_id.is_not(None)])
+            if "_tech_source_ids" not in p:
+                raise KscError("params", "Сформируйте отчёт заново с текущими правами на источники KSC")
+            allowed = [InvAsset.ksc_host_id.is_not(None)]
+            if p["_tech_source_ids"] is not None:
+                allowed.append(InvAsset.ksc_source_id.in_([UUID(sid) for sid in p["_tech_source_ids"]]))
+            rows = await _assets(db, {**p, "cls": p.get("cls") or ",".join(M.COMPUTERS)}, ctx, acc, cfg, allowed)
             n = await C.names_for(db, rows)
             by_src = defaultdict(list)
             for a in rows:

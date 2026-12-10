@@ -67,7 +67,11 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     hosts, sc = P.scope(base, now=now, activity_days=general.activity_days, include_inactive=all_hosts, online_only=online, bases_days=bases_days, scan_days=scan_days)
     hidden, offline, online_data = sc["hidden"], sc["offline"], sc["online_data"]
     counts = Counter(p for h in hosts for p in h["problems"])
-    reasons = Counter(b for h in hosts for b in P.STATUS_MASK if h["mask"] & b)
+    try:
+        reason_scope = P.pick(hosts, problem=problem, product=product, build=build, q=q_, group=group, hw_level=hw_level, columns=columns.model_dump(exclude={"status_reason"}))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    reasons = Counter(b for h in reason_scope for b in P.STATUS_MASK if h["mask"] & b)
     summary = {"hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
                "activity_days": general.activity_days, "bases_days": bases_days, "scan_days": scan_days,
                "ok": sum(1 for h in hosts if not h["problems"]),
@@ -79,12 +83,10 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
                "ksc_status": {s: sum(1 for h in hosts if h["ksc_status"] == s) for s in P.KSC_STATUS.values()},
                "reasons": [{"bit": b, "title": P.STATUS_MASK[b], "hosts": n} for b, n in reasons.most_common()],
                "versions": P.versions(hosts), "fetched_at": datetime.fromtimestamp(at, timezone.utc)}
-    try:
-        items = P.pick(hosts, problem=problem, product=product, build=build, q=q_, group=group, hw_level=hw_level, columns=columns.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+    items = P.with_status_reason(reason_scope, columns.status_reason)
     items = P.sorted_hosts(items, sort, desc)
-    page = [{k: v for k, v in h.items() if k not in ("mask", "is_slave")} for h in items[offset:offset + limit]]
+    page = [{**{k: v for k, v in h.items() if k not in ("mask", "is_slave")},
+             "status_reasons": P.status_reasons(h["mask"])} for h in items[offset:offset + limit]]
     from .zones import zone_labels  # noqa: PLC0415
 
     await zone_labels(db, src, page)

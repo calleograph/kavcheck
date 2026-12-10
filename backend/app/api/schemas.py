@@ -32,6 +32,7 @@ from ..services.catalog_filters import CatalogFilters, CatalogSort, PublisherFil
 from ..services.os_inventory import HostSort as OsHostSort, OsFilters, ReleaseSort as OsReleaseSort
 from ..overview.calc import HostSort as OverviewHostSort
 from ..reports.builder import InstallationHostSort
+from ..ksc.protection import STATUS_MASK
 from ..search import clean
 
 MaskText = Annotated[str | None, Field(max_length=200), AfterValidator(lambda v: v if v is None else clean(v))]     # текст поиска со звёздочкой: число звёздочек проверяется при приёме запроса
@@ -389,6 +390,7 @@ class QuickHosts(QuickScope):
 
 
 class ProtectionColumns(BaseModel):
+    status_reason: str = Field(default="", pattern=r"^(|" + "|".join(map(str, STATUS_MASK)) + r")$")
     online_state: Literal["", "online", "offline", "unknown"] = ""
     rtp_text: str = Field(default="", max_length=200)
     product_text: str = Field(default="", max_length=200)

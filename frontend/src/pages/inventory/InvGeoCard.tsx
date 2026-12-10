@@ -87,7 +87,7 @@ export default function InvGeoCard({ id, onApplied }: { id: number; onApplied?: 
     {row && <>
       {row.account_city && <div className="stack tight">
         <h3>Город по данным организации</h3>
-        <p><b>{row.account_city.city}</b>{[row.account_city.region, row.account_city.country].filter(Boolean).map((part) => ` · ${part}`).join("")}
+        <p><b>{row.account_city.city}</b>{[row.account_city.region !== row.account_city.city && row.account_city.region, row.account_city.country].filter(Boolean).map((part) => ` · ${part}`).join("")}
           <span className="block muted small">{accountCityBasis(row.account_city)}</span></p>
         {row.geonames_attribution && <p className="muted small"><GeoIpAttribution provider={GEONAMES} /></p>}
       </div>}

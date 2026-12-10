@@ -297,6 +297,8 @@ async def test_overview_report_matches_scoped_inventory(client, app):
     await login(client, "analyst1", "Analyst-Passw0rd-123")
     overview = (await client.get(f"{API}/overview")).json()
     assert overview["stats"]["total"] == overview["counts_open"] == 1
+    assert overview["stats"]["computers"] == overview["stats"]["ksc_unlinked"] == 1
+    assert overview["stats"]["ksc_linked"] == overview["stats"]["no_location"] == 0
     assert [(d["kind"], d["n"]) for d in overview["docs_open"]] == [("issue", 1)]
     report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "overview", "scope_ids": []}})
     assert report.status_code == 200, report.text
@@ -881,3 +883,73 @@ def test_read_table_rejects_non_csv_with_message():
     from app.inventory import importer as IM
     with pytest.raises(IM.ImportError_, match="не похож на таблицу"):
         IM.read_table(b"\0" * 200_000, "x.csv")              # «поле» больше предела csv — понятная ошибка вместо 500
+
+
+async def test_technical_inventory_reports_read_only_authorized_ksc(client, app):
+    from app.reports.quick import Ctx
+    from app.reports.quick_inv import build_inv
+
+    await setup(client, app)
+    async with app.state.session_maker() as db:
+        sources = [KscSource(name=n, host=f"{n}.example.local", database="KAV", username="reader") for n in ("first", "second")]
+        db.add_all(sources)
+        await db.flush()
+        for src in sources:
+            db.add(InvAsset(inv_no=src.name, cls="workstation", st_cls="use", ksc_source_id=src.id, ksc_host_id=1))
+        allowed, denied = (str(src.id) for src in sources)
+        analyst = await la.find_local(db, "analyst1")
+        analyst.all_sources, analyst.source_ids = False, [allowed]
+        await db.commit()
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+
+    class Fixture:
+        async def run(self, *args, **kwargs):
+            return [{"host_id": 1, "name": "Пример"}]
+
+    seen = []
+    def source_client(src):
+        seen.append(str(src.id))
+        return Fixture()
+
+    for view in ("hardware", "software"):
+        result = await client.post("/api/v1/reports", json={"kind": "quick_inv", "params": {"view": view, "owner_source_ids": [denied]}})
+        assert result.status_code == 201, result.text
+        job = result.json()
+        assert job["params"]["_tech_source_ids"] == [allowed]
+        report = await build_inv(None, job["params"], Ctx("", 30, sm=app.state.session_maker, client_for=source_client))
+        assert [r["source"] for r in report["tables"][0]["rows"]] == ["first"]
+        path = f"/api/v1/reports/{job['id']}"
+        assert (await client.get(path)).status_code == 200
+        async with app.state.session_maker() as db:
+            legacy = await db.get(ReportJob, uuid.UUID(job["id"]))
+            legacy.params = {k: v for k, v in legacy.params.items() if k != "_tech_source_ids"}
+            await db.commit()
+        assert (await client.get(path + "/download/xlsx")).status_code == 404
+    assert seen == [allowed, allowed]
+
+
+async def test_inventory_tech_uses_linux_package_release(client, app, monkeypatch):
+    from app.ksc import queries
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        source = KscSource(name="Пример", host="ksc.example.local", database="KAV", username="reader")
+        db.add(source)
+        await db.flush()
+        asset = InvAsset(inv_no="EXAMPLE-001", cls="server", ksc_source_id=source.id, ksc_host_id=7)
+        db.add(asset)
+        await db.flush()
+        aid = asset.id
+        await db.commit()
+
+    class Fixture:
+        async def run(self, sql, *args, **kwargs):
+            if sql == queries.HOST_ONE:
+                return [{"host_id": 7, "name": "example", "os_name": "Linux"}]
+            if sql == queries.SOFTWARE_ON_HOST:
+                return [{"name": "base-files", "version": "12ubuntu4.7"}]
+            return []
+
+    monkeypatch.setattr(app.state.sources, "client", lambda src: Fixture())
+    result = await client.get(f"{API}/assets/{aid}/tech")
+    assert result.status_code == 200 and result.json()["host"]["os"] == "Ubuntu 22.04"

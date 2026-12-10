@@ -16,6 +16,7 @@ from ..ad import filters as F
 from ..auth.ldap import LdapError
 from ..db import xact_lock
 from ..devices.users import qualified_address
+from ..inventory.place_names import place_labels
 from ..models import AdCityIdentity, AdCityState, LdapConnection, utcnow
 from ..services.jobs import JOBS
 from ..services.resources import RES
@@ -175,7 +176,18 @@ async def cities_for_owners(db, people) -> dict:
     result = {}
     for person_id, guid, addresses, login in keys:
         found = by_guid[guid] if guid else [r for a in addresses for r in by_address[a]] + by_login[login]
-        locations = {(r.city.casefold(), r.country_code, r.region.casefold()) for r in found}
-        if len({r.guid for r in found}) == len(locations) == 1 and (row := found[0]).city:
-            result[person_id] = {"city": row.city, "country_code": row.country_code, "region": row.region}
+        if len({r.guid for r in found}) != 1:
+            continue
+        places = {}
+        for row in found:
+            name, country, region = place_labels(row.city, row.country_code, row.region)
+            if not name and row.region:
+                # Москва одновременно город и субъект РФ. Остальные регионы не указывают город.
+                regional = place_labels(row.region, row.country_code, "")
+                if regional[:2] == ("Москва", "Россия"):
+                    name, country, region = regional
+            code = "RU" if country == "Россия" else row.country_code
+            places[name.casefold(), code, region.casefold()] = {"city": name, "country_code": code, "region": region}
+        if len(places) == 1 and (place := next(iter(places.values())))["city"]:
+            result[person_id] = place
     return result

@@ -47,6 +47,17 @@ PROBLEMS = {
 _utc = H._utc
 
 
+def status_reasons(mask: int) -> list[str]:
+    return [title for bit, title in STATUS_MASK.items() if mask & bit]
+
+
+def with_status_reason(hosts: list[dict], reason: str) -> list[dict]:
+    if not reason:
+        return hosts
+    bit = int(reason)
+    return [h for h in hosts if h["mask"] & bit]
+
+
 def _primary_av(products: list[dict]) -> dict | None:
     """Основной защитный продукт: обеспечивающий постоянную защиту, затем с самыми свежими базами."""
     av = [p for p in products if p.get("is_av")]
@@ -252,6 +263,7 @@ def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str 
         items = [h for h in items if g(h["group"])]
     if not columns:
         return items
+    items = with_status_reason(items, columns.get("status_reason") or "")
     if state := columns.get("online_state"):
         online = {"online": True, "offline": False, "unknown": None}[state]
         items = [h for h in items if h.get("online") is online]

@@ -85,14 +85,13 @@ export default function InvGeography() {
     else next[key] = value;
     return next;
   });
-  const drill = (selected: Filters) => setF((prev) => ({ ...Object.fromEntries(Object.entries(prev).filter(([key]) =>
-    !["country", "region", "city", "site_id", "status"].includes(key))), ...selected }));
+  const drill = (selected: Filters) => setF((prev) => ({ ...prev, ...selected }));
   const places = useMemo(() => {
     const rows = new Map<string, { name: string; n: number; filters: Filters }>();
     for (const g of groups) {
       const filters = pickGroup(g, level);
       const key = JSON.stringify(filters);
-      const name = level === "site" ? g.site : g[level] && [g.country, g.region, g.city].slice(0, level === "country" ? 1 : level === "region" ? 2 : 3).filter(Boolean).join(" / ");
+      const name = level === "site" ? g.site : g[level] && [...new Set([g.country, g.region, g.city].slice(0, level === "country" ? 1 : level === "region" ? 2 : 3).filter(Boolean))].join(" / ");
       const prev = rows.get(key);
       if (prev) prev.n += g.n;
       else rows.set(key, { name: name || "Не определено", n: g.n, filters });

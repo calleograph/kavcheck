@@ -17,21 +17,25 @@ async def read_overview(db: AsyncSession, acc: C.Access, cfg: InventorySettings,
     by_cls = dict((await db.execute(select(InvAsset.cls, func.count()).where(*base, InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(InvAsset.cls))).all())
     by_st = dict((await db.execute(select(InvAsset.st_cls, func.count()).where(*base).group_by(InvAsset.st_cls))).all())
     total = sum(by_st.values())
-    cost = (await db.execute(select(func.coalesce(func.sum(InvAsset.cost), 0)).where(*base, InvAsset.st_cls.in_(M.ST_ACTIVE)))).scalar_one()
-
-    async def cnt(*w) -> int:
-        return (await db.execute(select(func.count()).select_from(InvAsset).where(*base, *w))).scalar_one()
-
-    warn = await cnt(InvAsset.st_cls.in_(M.ST_ACTIVE), InvAsset.warranty_until.is_not(None), InvAsset.warranty_until >= today, InvAsset.warranty_until <= today + timedelta(days=cfg.warranty_days))
     comp = InvAsset.cls.in_(M.COMPUTERS)
     act = InvAsset.st_cls.in_(M.ST_ACTIVE)
-    stats = {"total": total, "active": sum(by_st.get(s, 0) for s in M.ST_ACTIVE), "cost": int(cost or 0), "cost_text": C.money_str(int(cost or 0)), "warranty_soon": warn,
-             "no_owner": await cnt(act, InvAsset.st_cls == "use", InvAsset.user_id.is_(None), InvAsset.owner_id.is_(None)),
-             "no_location": await cnt(act, InvAsset.location_id.is_(None)), "no_resp": await cnt(act, InvAsset.resp_id.is_(None)),
-             "computers": await cnt(act, comp), "ksc_linked": await cnt(act, comp, InvAsset.ksc_host_id.is_not(None), InvAsset.ksc_link != "lost"),
-             "ksc_unlinked": await cnt(act, comp, InvAsset.ksc_host_id.is_(None)), "ksc_lost": await cnt(InvAsset.ksc_link == "lost"),
-             "in_transit": await cnt(InvAsset.transit_doc_id.is_not(None)),
-             "stale": await cnt(act, InvAsset.updated_at < utcnow() - timedelta(days=cfg.stale_days))}
+    count = func.count()
+    aggregates = select(
+        func.coalesce(func.sum(InvAsset.cost).filter(act), 0).label("cost"),
+        count.filter(act, InvAsset.warranty_until.between(today, today + timedelta(days=cfg.warranty_days))).label("warranty_soon"),
+        count.filter(InvAsset.st_cls == "use", InvAsset.user_id.is_(None), InvAsset.owner_id.is_(None)).label("no_owner"),
+        count.filter(act, InvAsset.location_id.is_(None)).label("no_location"),
+        count.filter(act, InvAsset.resp_id.is_(None)).label("no_resp"),
+        count.filter(act, comp).label("computers"),
+        count.filter(act, comp, InvAsset.ksc_host_id.is_not(None), InvAsset.ksc_link != "lost").label("ksc_linked"),
+        count.filter(act, comp, InvAsset.ksc_host_id.is_(None)).label("ksc_unlinked"),
+        count.filter(InvAsset.ksc_link == "lost").label("ksc_lost"),
+        count.filter(InvAsset.transit_doc_id.is_not(None)).label("in_transit"),
+        count.filter(act, InvAsset.updated_at < utcnow() - timedelta(days=cfg.stale_days)).label("stale"),
+    ).select_from(InvAsset).where(*base)
+    stats = dict((await db.execute(aggregates)).mappings().one())
+    stats["cost"] = int(stats["cost"])
+    stats.update(total=total, active=sum(by_cls.values()), cost_text=C.money_str(stats["cost"]))
     lic_soon, lic_expired = (await db.execute(select(func.count(), func.count().filter(InvLicense.valid_until < today)).select_from(InvLicense).where(
         InvLicense.active.is_(True), InvLicense.valid_until <= today + timedelta(days=cfg.license_days)))).one()
     df = acc.document_filter(actor)

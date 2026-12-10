@@ -68,6 +68,45 @@ def test_pick_combines_table_columns_before_paging():
     assert protection.pick(rows, columns=columns) == [base]
 
 
+def test_incident_status_reason_filters_computers_and_reports():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.api.schemas import ProtectionColumns, QuickProtection
+
+    rows = [rec(mask=131072 | 32768, online=True), rec(mask=131072, online=False), rec(mask=32768)]
+    for model in (ProtectionColumns, QuickProtection):
+        selection = model(status_reason="131072", online_state="online").model_dump()
+        assert protection.pick(rows, columns=selection) == rows[:1]
+        with pytest.raises(ValidationError):
+            model(status_reason="3")
+    assert protection.status_reasons(rows[0]["mask"]) == ["шифрование не соответствует требованиям", "есть необработанный инцидент"]
+
+
+async def test_reason_drilldown_and_report_share_filtered_snapshot(client, app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tests.test_overview import _setup, host
+
+    rows = [{**host(i, 1, mask=mask), "rtp_label": "", "ksc_status": "предупреждение", "group": group}
+            for i, mask, group in [(1, 131072 | 32768, "Lab"), (2, 131072, "Lab"), (3, 32768, "Lab"), (4, 131072, "Other")]]
+    await _setup(client, app, monkeypatch, recs=rows)
+    monkeypatch.setattr("app.api.quick._cached_protection", AsyncMock(return_value=rows))
+    args = {"status_reason": "131072", "group": "Lab", "sort": "name"}
+    result = await client.get("/api/v1/protection", params={**args, "offset": 1, "limit": 1, "desc": "false"})
+    assert result.status_code == 200, result.text
+    page = result.json()
+    assert page["total"] == 2 and [row["host_id"] for row in page["items"]] == [2]
+    assert page["items"][0]["status_reasons"] == ["есть необработанный инцидент"]
+    assert {row["bit"]: row["hosts"] for row in page["summary"]["reasons"]} == {131072: 2, 32768: 2}
+    response = await client.post("/api/v1/quick/preview", json={"kind": "quick_protection", "params": {
+        "status_reason": "131072", "group_contains": "Lab", "protection_sort": "name", "protection_desc": False}})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert [row["host_id"] for row in report["items"]] == [1, 2]
+    assert {"label": "Причина статуса KSC", "text": "есть необработанный инцидент"} in report["doc"]["conditions"]
+
+
 def test_event_row_and_where():
     a = events.event_row({"event_id": 1, "type": "GNRL_EV_ATTACK_DETECTED", "par1": "Scan.Generic.PortScan.TCP", "par2": "TCP", "par3": "3325256824", "par4": "22"})
     assert (a["type"], a["threat"], a["attacker"], a["port"]) == ("attack", "Scan.Generic.PortScan.TCP", "198.51.100.120", "22")

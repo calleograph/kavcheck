@@ -375,10 +375,9 @@ async def racks(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
 async def asset_infra(aid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Сведения источников для карточки: объекты, значения полей по приоритету источников (с расхождениями), история конфигурации, открытые расхождения."""
     a = await get_asset(db, ix, aid)
-    pairs = (await db.execute(select(InfraObject, InfraSource).join(InfraSource, InfraSource.id == InfraObject.source_id).where(InfraObject.asset_id == a.id))).all()
-    ch = (await db.execute(select(InfraChange, InfraObject.name).join(InfraObject, InfraObject.id == InfraChange.object_id).where(InfraObject.asset_id == a.id)
-                           .order_by(InfraChange.at.desc()).limit(200))).all()
-    fs = (await db.execute(select(InfraFinding).where(InfraFinding.asset_id == a.id).order_by(InfraFinding.last_seen.desc()).limit(100))).scalars().all()
+    pairs = (await db.execute(S.asset_observations(a.id))).all()
+    ch = (await db.execute(S.asset_changes(a.id).limit(200))).all()
+    fs = (await db.scalars(S.asset_findings(a.id).limit(100))).all()
     return {"objects": [obj_out(o, s) for o, s in pairs], "resolved": S.resolve([(o, s) for o, s in pairs], ix.cfg.infra_priority),
             "changes": [{"at": C._iso(c.at), "object": nm, "field": c.field, "label": S.FIELD_RU.get(c.field, c.field), "old": c.old, "new": c.new} for c, nm in ch],
             "findings": [find_out(f) for f in fs]}

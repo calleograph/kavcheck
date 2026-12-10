@@ -287,10 +287,38 @@ async def test_netscan_job_ingest_and_matching(client, app, monkeypatch):
     assert ("not_registered", by["192.0.2.3"]["object_id"]) in codes
     made = (await client.put(f"{API}/infra/objects/{by['192.0.2.3']['object_id']}/match", json={"action": "create"})).json()
     a = (await client.get(f"{API}/assets/{made['asset_id']}")).json()
-    assert a["cls"] == "printer"
+    assert a["cls"] == "printer" and a["has_infra"]
+    detail = (await client.get(f"{API}/assets/{a['id']}/infra")).json()
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "card", "asset_id": a["id"]}})
+    assert report.status_code == 200, report.text
+    assert "infra_sources" in {t["id"] for t in report.json()["doc"]["tables"]}
+    from app.reports.quick import Ctx
+    from app.reports.quick_inv import build_inv
+
+    result = await build_inv(None, {"view": "card", "asset_id": a["id"]}, Ctx("Пример", 30, sm=app.state.session_maker))
+    tables = {t["id"]: t["rows"] for t in result["tables"]}
+    assert [r["name"] for r in tables["infra_sources"]] == [o["name"] for o in detail["objects"]]
+    assert any(r["value"] == "192.0.2.3" for r in tables["infra_fields"])
     rep = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "infra_netscan", "netscan_job": jid}})
     assert rep.status_code == 200, rep.text
     assert "192.0.2.3" in rep.text and "Нет в учёте" in rep.text
+
+
+async def test_asset_finding_without_external_object_remains_visible(client, app):
+    await login(client, "admin", "Admin-Passw0rd-123")
+    meta = (await client.get(f"{API}/meta")).json()
+    tid = next(r["id"] for r in meta["refs"] if r["kind"] == "type" and r["data"].get("cls") == "workstation")
+    a = (await client.post(f"{API}/assets", json={"data": {"type_id": tid, "name": "Устройство для проверки"}})).json()
+    assert not a["has_infra"]
+    async with app.state.session_maker() as db:
+        db.add(InfraFinding(key="example-open", code="no_admin", status="attention", asset_id=a["id"], title="Нет ответственного"))
+        db.add(InfraFinding(key="example-closed", code="no_monitoring", status="fixed", asset_id=a["id"], title="Устранено"))
+        await db.commit()
+    assert (await client.get(f"{API}/assets/{a['id']}")).json()["has_infra"]
+    detail = (await client.get(f"{API}/assets/{a['id']}/infra")).json()
+    assert not detail["objects"] and [f["code"] for f in detail["findings"]] == ["no_admin"]
+    preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "card", "asset_id": a["id"]}})
+    assert preview.status_code == 200 and {t["id"]: t["n"] for t in preview.json()["doc"]["tables"]}["infra_findings"] == 1
 
 
 async def test_vm_parent_cycle_is_skipped_not_fatal(app):

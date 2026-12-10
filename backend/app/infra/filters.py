@@ -12,7 +12,7 @@ from ..sql_filters import range_where, utc_date_range
 from ..models import InfraFinding, InfraObject, InfraSource, InvAsset
 from ..search import any_field, any_of, column_like
 from .connectors import OBJ_RU
-from .sync import STATUS_RU
+from .sync import OPEN_STATUSES, STATUS_RU
 
 
 def _asset_scope(acc, asset_column) -> list:
@@ -122,7 +122,7 @@ def findings_where(f: FindingColumns, acc) -> list:
     row = InfraFinding
     w = _asset_scope(acc, row.asset_id)
     if f.status == "open":
-        w.append(row.status.in_(("attention", "review", "fixing")))
+        w.append(row.status.in_(OPEN_STATUSES))
     elif f.status and f.status != "all":
         w.append(row.status.in_(f.status.split(",")))
     if f.code:

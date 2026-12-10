@@ -58,8 +58,8 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
         </div>
       </div>
       {edit ? <AssetForm initial={a} onCancel={() => setEdit(false)} onSaved={(x) => { setA(x); setEdit(false); show("Сохранено"); }} /> : <>
-        <Tabs<Tab> label="Сведения об оборудовании" value={tab} onChange={go} items={[{ id: "main", label: "Учётные сведения" }, { id: "place", label: "Расположение и ответственные" },
-          { id: "tech", label: "Техника (KSC)" }, ...(["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
+        <Tabs<Tab> scrollable label="Сведения об оборудовании" value={tab} onChange={go} items={[{ id: "main", label: "Учётные сведения" }, { id: "place", label: "Расположение и ответственные" },
+          { id: "tech", label: "Техника (KSC)" }, ...(a.has_infra || ["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
           { id: "docs", label: "Документы", count: a.docs.length || undefined }, { id: "history", label: "История" }, { id: "files", label: "Вложения", count: a.files.length || undefined }]} />
         {tab === "main" && <MainTab a={a} reload={load} />}
         {tab === "place" && <PlaceTab a={a} reload={load} />}
@@ -412,19 +412,19 @@ function InfraTab({ a }: { a: AssetCard }) {
   useEffect(() => { inv.assetInfra(a.id).then(setD).catch((e) => setErr((e as ApiError).message)); }, [a.id, a.version]);
   if (err) return <p className="field-err">{err}</p>;
   if (!d) return <div className="card"><SkelRows rows={5} cols={3} /></div>;
-  if (!d.objects.length) return <div className="card"><Empty icon="server" title="Нет сведений источников" action={<Link className="btn" to="/inventory/infra?tab=objects">Объекты источников</Link>}>Объект ещё не сопоставлен ни с одним источником (мониторинг, виртуализация, реестр инфраструктуры). Сопоставить можно во вкладке «Объекты источников».</Empty></div>;
-  const open = d.findings.filter((f) => ["attention", "review", "fixing"].includes(f.status));
+  if (!d.objects.length && !d.findings.length) return <div className="card"><Empty icon="server" title="Нет сведений источников" action={<Link className="btn" to="/inventory/infra?tab=objects">Объекты источников</Link>}>Объект ещё не сопоставлен ни с одним источником (мониторинг, виртуализация, реестр инфраструктуры). Сопоставить можно во вкладке «Объекты источников».</Empty></div>;
+  const open = d.findings;
   return (
     <div className="stack">
-      {open.length > 0 && <div className="alert flat warn"><Icon name="alert" /><div className="alert-body"><b>Открытые расхождения</b><ul className="reasons">{open.map((f) => <li key={f.id}>{f.title}{f.found && ` — ${f.found}`} <span className="muted small">({f.status_ru})</span></li>)}</ul></div></div>}
-      <div className="split">
+      {open.length > 0 && <div className="alert flat warn"><Icon name="alert" /><div className="alert-body"><b>Открытые расхождения</b><ul className="reasons">{open.map((f) => <li key={f.id}>{f.title}{f.found && ` — ${f.found}`} <span className="muted small">({f.status_ru})</span>{f.action && <span className="sub">{f.action}</span>}</li>)}</ul></div></div>}
+      {d.objects.length > 0 && <div className="split">
         <div className="card flush"><div className="card-head"><h2>Сведения по приоритету источников</h2></div>
           <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Поле</th><th>Значение</th><th>Источник</th><th className="hide-sm">Другие источники</th></tr></thead>
-            <tbody>{d.resolved.map((r) => <tr key={r.attr}><td className="small">{r.label}</td><td>{r.value}</td><td className="small">{r.source}<span className="sub">{fmt(r.at)}</span></td>
-              <td className="hide-sm small">{r.conflicts.length ? <span className="warn-text">{r.conflicts.map((c) => `${c.source}: ${c.value}`).join("; ")}</span> : <span className="muted">совпадают</span>}</td></tr>)}</tbody></StaticTable></div></div>
+            <tbody>{d.resolved.map((r) => <tr key={r.attr}><td className="small">{r.label}</td><td>{r.value}</td><td className="small">{r.source}{r.present === false && <span className="badge">нет в источнике</span>}<span className="sub">{fmt(r.at)}</span></td>
+              <td className="hide-sm small">{r.conflicts.length ? <span className="warn-text">{r.conflicts.map((c) => `${c.source}: ${c.value}`).join("; ")}</span> : <span className="muted">расхождений нет</span>}</td></tr>)}</tbody></StaticTable></div></div>
         <div className="card flush"><div className="card-head"><h2>Объекты источников ({d.objects.length})</h2></div>
           <ul className="inv-list pad">{d.objects.map((o) => <li key={o.id}><b>{o.name}</b><span className="small">{o.source} · {o.kind_ru}</span>{!o.present && <span className="badge">нет в источнике</span>}<span className="muted small">{o.match === "confirmed" ? "подтверждено" : `автоматически: ${o.match_basis}`}</span></li>)}</ul></div>
-      </div>
+      </div>}
       <div className="card flush"><div className="card-head"><h2>История конфигурации</h2></div>
         {d.changes.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Когда</th><th>Объект</th><th>Поле</th><th>Было → стало</th></tr></thead>
           <tbody>{d.changes.map((c, i) => <tr key={i}><td className="nowrap small">{fmt(c.at)}</td><td className="small">{c.object}</td><td className="small">{c.label}</td><td className="small"><s>{c.old || "—"}</s> → <b>{c.new || "—"}</b></td></tr>)}</tbody></StaticTable></div>

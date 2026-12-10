@@ -101,3 +101,41 @@ def test_gazetteer_requires_ambiguity_to_be_resolved():
     assert cities.lookup("Париж", "FR")["lat"] > 48
     assert not cities.lookup("Париж", "ZZ")
     assert not cities.lookup("МО", "FR")
+
+
+def test_moscow_aliases_share_one_place_without_overriding_foreign_cities():
+    for name, country in [("Москва", ""), ("г.Москва-офис (очно)", ""), ("МСК", ""),
+                          ("г Москва", ""), ("Moscow", "RU"), ("Москва, RU", "")]:
+        result = cities.named(name, "zone", "Исходное значение", country=country)
+        assert (result["city"], result["country"], result["region"]) == ("Москва", "Россия", "Москва")
+        assert 55 < result["lat"] < 56 and 37 < result["lon"] < 38
+    foreign = cities.named("Moscow", "location", country="US")
+    assert foreign["country"] == "US" and foreign["lon"] < 0
+    assert cities.named("Москва", "location", region="Idaho")["lon"] < 0
+    assert cities.named("Московский", "location")["city"] == "Московский"
+    assert cities.named("Московская область", "ad")["lat"] is None
+    precise = cities.named("МСК", "location", coord=(55.8, 37.7))
+    assert precise["lat"] == 55.8 and not precise["geonames"]
+
+
+async def test_moscow_legacy_cards_group_filter_and_report_together(client, app):
+    cfg = await setup(client, app)
+    async with app.state.session_maker() as db:
+        for index, label in enumerate(["Москва", "г.Москва-офис (очно)", "Москва, RU"]):
+            zone = Zone(name=f"Пример зоны {index}", city=label)
+            db.add(zone)
+            await db.flush()
+            asset = InvAsset(inv_no=f"EXAMPLE-{index}", zone_id=zone.id, cls="workstation", type_id=cfg["t"]["workstation"])
+            db.add(asset)
+            await db.flush()
+            db.add(InvAssetCity(asset_id=asset.id, asset_version=asset.version, city=label, origin="zone"))
+        await db.commit()
+    assert await cities.collect(app.state.session_maker, Lease()) == 3
+    page = (await client.get(GEO, params={"country": "Россия", "region": "Москва", "city": "Москва"})).json()
+    assert page["total"] == 3 and len(page["groups"]) == 1 and page["groups"][0]["n"] == 3
+    assert all(row["account_city"]["city"] == "Москва" for row in page["items"])
+    card = (await client.get(f"{GEO}/assets/{page['items'][0]['id']}")).json()
+    assert card["account_city"]["city"] == "Москва"
+    ctx = quick.Ctx(source_name="Инвентаризация", activity_days=0, sm=app.state.session_maker)
+    doc = await quick.build("quick_inv", None, {"view": "geography", "geography": {"city": "Москва"}}, ctx)
+    assert [r["account_city"] for r in doc["tables"][0]["rows"]] == ["Москва"] * 3

@@ -10,7 +10,6 @@ from collections import defaultdict
 from functools import lru_cache
 from math import isfinite
 from pathlib import Path
-from unicodedata import normalize
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select, tuple_
@@ -20,6 +19,7 @@ from ..models import InvAsset, InvAssetCity, InvLocation, InvPerson, InvRef, Zon
 from ..services.jobs import JOBS
 from ..services.resources import RES
 from . import geography as G
+from .place_names import city_key, place_labels
 
 BATCH = 200
 POINT_CREDIT = "GeoNames — https://www.geonames.org/ · CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"
@@ -27,11 +27,6 @@ ORIGINS = {"location": "Учётная площадка", "zone": "Зона от
            "rule": "Правило принадлежности или филиал"}
 FIELDS = ("city", "country", "region", "origin", "basis", "lat", "lon", "geonames", "source_id", "asset_version")
 log = logging.getLogger(__name__)
-
-
-def city_key(value: str) -> str:
-    value = normalize("NFKC", value).strip().casefold().replace("ё", "е")
-    return " ".join(re.sub(r"^(?:г\.|город\s+)", "", value).split())
 
 
 @lru_cache(maxsize=1)
@@ -75,9 +70,7 @@ def named(name, origin, basis="", *, country="", region="", coord=None, source_i
         _, known_countries, _, country_keys = gazetteer()
         if label.strip() and (suffix.strip().upper() in known_countries or city_key(suffix) in country_keys):
             name, country = label.strip(), suffix.strip()
-    if city_key(name) == "мо" or (city_key(name) == "mo" and country.upper() in ("RU", "RUSSIA", "РОССИЯ")):
-        name, country = "Московская область", "Россия"
-        region = ""
+    name, country, region = place_labels(name, country, region)
     data = {"city": name[:200], "lat": None, "lon": None, "region": region[:200], "country": country[:200],
             "origin": origin, "basis": basis[:300], "geonames": False, "source_id": source_id}
     if coord is None:
@@ -144,7 +137,9 @@ async def prepare(db, assets, now):
         scope = None if a.zone_id else a.ksc_source_id
         explicit = named(z.city, "zone", z.name, source_id=scope)
         if explicit and explicit["lat"] is None and not explicit["country"] and default_country:
-            explicit.update(lookup(explicit["city"], default_country))
+            candidate = named(explicit["city"], "zone", z.name, source_id=scope, country=default_country)
+            if candidate and candidate["lat"] is not None:
+                explicit = candidate
         if result := (from_location(z.city_location_id, locations, "zone", z.name, scope)
                       or explicit or inferred_name(z.name, "zone", z.name, scope, country=default_country)):
             prepared[i] = result

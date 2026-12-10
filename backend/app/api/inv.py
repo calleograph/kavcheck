@@ -21,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import SessionUser, get_db, require_user
 from ..db import xact_lock
 from ..employee_protection import service as employee_protection
+from ..eol.os_labels import attach_os_labels, attach_software_release
+from ..infra.sync import asset_findings
 from ..inventory import core as C
 from ..inventory import autofill, cities, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
 from ..inventory.query import Filters, asset_order, document_where, where_of
-from ..models import (InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
+from ..models import (InfraObject, InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
 from ..search import column_like
 from ..services.audit import write_audit
 from ..services.settings import InventorySettings
@@ -263,8 +265,9 @@ async def card(aid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(g
     lics = (await db.execute(select(InvLicense, InvLicAssign).join(InvLicAssign, InvLicAssign.license_id == InvLicense.id).where(InvLicAssign.asset_id == a.id))).all()
     files = (await db.execute(select(InvFile.id, InvFile.name, InvFile.size, InvFile.at, InvFile.by).where(InvFile.owner == "asset", InvFile.owner_id == a.id).order_by(InvFile.at.desc()))).all()
     src = await db.get(KscSource, a.ksc_source_id) if a.ksc_source_id else None
+    has_infra = await db.scalar(select(or_(select(InfraObject.id).where(InfraObject.asset_id == aid).exists(), asset_findings(aid).order_by(None).exists())))
     hints = await owner_hints(db, ix, [a])
-    return {**C.asset_row(a, n), "owner_candidate": hints.get(a.id), "children": [C.asset_row(k, kn) for k in kids],
+    return {**C.asset_row(a, n), "has_infra": bool(has_infra), "owner_candidate": hints.get(a.id), "children": [C.asset_row(k, kn) for k in kids],
             "docs": [doc_brief(d) for d in docs], "licenses": [{"id": lc.id, "name": lc.name, "assign_id": asg.id, "at": C._iso(asg.at), "by": asg.by} for lc, asg in lics],
             "files": [{"id": i, "name": nm, "size": sz, "at": C._iso(at), "by": by} for i, nm, sz, at, by in files],
             "ksc_source": src.name if src else "", "ksc_source_ok": bool(src and ix.su.can_use_source(src.id)),
@@ -763,25 +766,30 @@ async def tech(aid: int, request: Request, ix: Ix = Depends(inv_ctx), db: AsyncS
     zh = await zc_host(db, src.id, a.ksc_host_id)
     if zh is not None:
         d = zh.data or {}
-        out["prepared"] = {"name": zh.name, "os": zh.os, "ip": d.get("ip", ""), "group": d.get("group", ""), "last_connected": C._iso(zh.last_connected), "active": zh.active, "has_av": zh.has_av}
+        out["prepared"] = {"host_id": a.ksc_host_id, "name": zh.name, "os": zh.os, "ip": d.get("ip", ""), "group": d.get("group", ""), "last_connected": C._iso(zh.last_connected), "active": zh.active, "has_av": zh.has_av}
     client = request.app.state.sources.client(src)
     try:
         host = await client.run(q.HOST_ONE, {"id": a.ksc_host_id}, max_rows=1)
         if not host:
+            if "prepared" in out:
+                await attach_os_labels(db, src.id, [out["prepared"]])
             out["missing"] = True
             return out
         rows = await client.run(q.HW_HOST, {"id": a.ksc_host_id}, max_rows=2000)
         sw = await client.run(q.SOFTWARE_ON_HOST, {"id": a.ksc_host_id}, max_rows=20_000)
     except KscError as exc:
+        if "prepared" in out:
+            await attach_os_labels(db, src.id, [out["prepared"]])
         out["error"] = f"KSC недоступен: {exc}"
         return out
     h = host[0]
     hw = HW.finish(HW.summarize(rows))
     board_serial = next((str(r.get("serial") or "").strip() for r in rows if int(r.get("dev_type") or -1) == 0 and str(r.get("serial") or "").strip()), "")
     macs = sorted({n["mac"] for n in hw.get("nics", []) if n.get("mac")})
-    out.update(host={"name": h.get("name") or "", "fqdn": h.get("dns_name") or h.get("fqdn") or "", "os": h.get("os") or h.get("os_name") or "", "last_connected": C._iso(h.get("last_connected"))},
+    out.update(host={"host_id": a.ksc_host_id, "name": h.get("name") or "", "fqdn": h.get("dns_name") or h.get("fqdn") or "", "os": h.get("os") or h.get("os_name") or "", "last_connected": C._iso(h.get("last_connected"))},
                hw=hw, ids={"board_serial": board_serial, "macs": macs},
                software=[{"name": s.get("name") or "", "version": s.get("version") or "", "publisher": s.get("publisher") or "", "install_date": C._iso(s.get("install_date"))} for s in sw])
+    await attach_software_release(db, src.id, out["host"], sw)
     issues = []
     if a.serial and board_serial and a.serial.casefold() != board_serial.casefold():
         issues.append(f"Серийный номер в карточке ({a.serial}) отличается от сведений KSC ({board_serial})")
