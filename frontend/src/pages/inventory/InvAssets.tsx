@@ -36,22 +36,6 @@ const ASSET_COLUMNS = [
   ["warranty_from", "Гарантия", "date", "warranty_to"],
 ] as const;
 
-function CveFilter({ applied, apply }: { applied: string; apply: (id: string) => void }) {
-  const [value, setValue] = useState(applied);
-  const cve = value.trim().toUpperCase();
-  const valid = !cve || /^CVE-[0-9]{4}-[0-9]{4,}$/.test(cve);
-  return <form className="field" onSubmit={(e) => { e.preventDefault(); if (valid) apply(cve); }}>
-    <label htmlFor="inventory-possible-cve">Возможная подверженность Windows</label>
-    <div className="row tight">
-      <input id="inventory-possible-cve" type="search" value={value} maxLength={32} placeholder="CVE-ГГГГ-номер"
-        aria-invalid={!valid} aria-describedby={valid ? undefined : "inventory-cve-format"}
-        onChange={(e) => { setValue(e.target.value); if (!e.target.value && applied) apply(""); }} />
-      <button type="submit" className="btn mini" disabled={!valid || cve === applied}>Найти</button>
-    </div>
-    {!valid && <span id="inventory-cve-format" className="small muted">После CVE укажите год и номер из четырёх или более цифр.</span>}
-  </form>;
-}
-
 export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const { meta, can, locs } = useInv();
   const [sp, setSp] = useSearchParams();
@@ -171,7 +155,6 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <label className="field inline"><span className="sr-only">Состояние</span><select value={f.st} onChange={(e) => set({ st: e.target.value })}><option value="">Любое состояние</option><option value="active">Действующее</option>{Object.entries(meta.st).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         </>}
         more={<div className="inv-more wide">
-          <CveFilter key={f.possible_cve} applied={f.possible_cve} apply={(id) => set({ possible_cve: id })} />
           <ColumnFilters columns={ASSET_COLUMNS} values={f} onChange={setColumn} />
           <RefSelect kind="type" label="Тип" value={f.type_id ? Number(f.type_id) : null} onChange={(v) => set({ type_id: v ? String(v) : null })} empty="Любой" />
           <RefSelect kind="manufacturer" label="Производитель" value={f.manufacturer_id ? Number(f.manufacturer_id) : null} onChange={(v) => set({ manufacturer_id: v ? String(v) : null, model_id: null })} empty="Любой" />

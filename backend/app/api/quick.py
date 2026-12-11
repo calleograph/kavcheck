@@ -542,6 +542,10 @@ async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: d
     params["scope_ids"] = list(acc.scope_ids)
     if params["view"] in ("hardware", "software", "os_components"):
         params["_tech_source_ids"] = sorted(acc.ksc_source_ids) if acc.ksc_source_ids is not None else None
+    if params["view"] == "windows_vulns":
+        from ..inventory.windows_vulns import source_ids
+
+        params["_tech_source_ids"] = source_ids(request, acc)
     params["_asset_cities"] = params["view"] in ("registry", "computers")
     if (params["installed_component"] or params["possible_cve"] or params["owner_missing"] or params["ksc_source_id"] or params["city_q"] or params["_asset_cities"]) and acc.ksc_source_ids is not None:
         params["owner_source_ids"] = sorted(acc.ksc_source_ids)

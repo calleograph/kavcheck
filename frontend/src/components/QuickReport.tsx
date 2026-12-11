@@ -280,7 +280,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const kesPatch = kind === "quick_overview" && params.metric === "kes_patch";
   const kesUnavailable = kesPatch && hosts?.value === "нет данных";
   const osComponents = kind === "quick_inv" && params.view === "os_components";
-  const canDownload = !!data && !data.unsupported && (data.total > 0 || kind === "quick_detections" || kesPatch || osComponents);
+  const windowsVulns = kind === "quick_inv" && params.view === "windows_vulns";
+  const canDownload = !!data && !data.unsupported && (data.total > 0 || kind === "quick_detections" || kesPatch || osComponents || windowsVulns);
   const employeeTotal = kind === "quick_employee_protection" && data ? (params.view === "diagnostics" ?
     plural(data.total, "источник", "источника", "источников") : params.view === "workplaces" ?
     plural(data.total, "связь", "связи", "связей") : params.view === "devices" ?
@@ -301,7 +302,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
       <div className="qr">
         {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
         {msg && <div className="alert info" role="status">{busy ? <span className="spin accent" /> : <Icon name="check" />}<div className="alert-body">{msg}</div></div>}
-        {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
+        {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents || windowsVulns ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
         {data?.unsupported && <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет нужных объектов KSC ({data.unsupported.join(", ")}): отчёт недоступен.</div></div>}
         {options.hunt && <fieldset className="qr-sections"><legend>Результаты в отчёте</legend>
           {([["confirmed", "Подтверждено"], ["probable", "Вероятно"], ["needs_check", "Требует проверки"]] as [string, string][]).map(([k, l]) => {
@@ -334,7 +335,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
           {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
         </>)}
-        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{osComponents ? "В отчёт войдут условия отбора и сведения о полноте сбора." : kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
+        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{windowsVulns ? "По выбранным условиям записей нет. В отчёт войдут показатели оценки." : osComponents ? "В отчёт войдут условия отбора и сведения о полноте сбора." : kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
         {data && data.total > 0 && (<>
           <h3 className="qr-h">Предпросмотр{data.total > previewRows.length ? `: первые ${previewRows.length} из ${num(data.total)}` : `: ${num(data.total)}`}</h3>
           <div className="table-scroll"><table className="table compact">

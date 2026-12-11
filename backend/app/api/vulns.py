@@ -17,6 +17,9 @@ from ..ksc import queries as q
 from ..ksc import vulns as V
 from ..ksc.driver import KscError
 from ..models import KscSource
+from ..inventory import windows_vulns
+from ..inventory.windows_vulns import WindowsVulnFilters
+from .inv import Ix, inv_ctx
 from ..overview.calc import order_hosts
 from ..services.sources import deduplicate_sources
 from .schemas import VulnDescriptionColumns, VulnHostColumns, VulnProductColumns
@@ -247,3 +250,10 @@ async def host_vulns(host_id: int, request: Request, su: SessionUser = Depends(r
     counts = {k: sum(1 for i in items if i["severity"] == k) for k in ("critical", "high", "warning")}
     return {"host": {k: h[k] for k in ("host_id", "name", "fqdn", "ip", "os", "os_version", "group", "last_connected", "days_since_connection", "activity")},
             "items": items, "counts": counts, "total": len(items), "truncated": len(items) >= V.HOST_VULNS_CAP, "fetched_at": now}
+
+
+@router.get("/windows")
+async def windows_assessments(request: Request, filters: WindowsVulnFilters = Depends(),
+                              offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                              ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    return await windows_vulns.page(db, ix.acc, windows_vulns.source_ids(request, ix.acc), filters, offset, limit)

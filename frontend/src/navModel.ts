@@ -144,6 +144,7 @@ export const FUNCTIONS: Fn[] = [
   { title: "Подключение SMTP", to: "/admin?tab=sources&kind=smtp", kw: "почта smtp подключение сервер отправка отчётов", icon: "mail", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
   { title: "Правила доступа каталога", to: "/admin?tab=users&view=directory", kw: "назначение роли пользователям и группам AD LDAP вход", icon: "users", roles: ROLE_ADMIN, group: "Администрирование · Пользователи и доступ" },
   { title: "Импорт BI-выгрузки", to: "/admin?tab=sources&kind=bi", kw: "импорт bi выгрузка excel smb структура проверить запустить", icon: "upload", roles: ROLE_ADMIN, group: "Администрирование · Подключения и источники" },
+  { title: "Уязвимости компонентов Windows", to: "/vulnerabilities?tab=windows", kw: "серверы службы роли оценка бюллетени Microsoft MSRC CVE IIS .NET KB", icon: "bug", group: "Уязвимости" },
   { title: "Новая проверка версий программ", to: "/reports", kw: "проверка версий устаревшие версии программ отчёт аудит", icon: "file", group: "Отчёты" },
   { title: "Моя тема оформления", to: "/appearance", kw: "тема оформления night glass grove aurora цвет", icon: "sun", group: "Личное" },
   { title: "Безопасность учётной записи", to: "/security", kw: "пароль смена пароля двухфакторная 2fa totp резервные коды", icon: "key", group: "Личное" },

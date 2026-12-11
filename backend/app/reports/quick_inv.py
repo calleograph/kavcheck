@@ -28,7 +28,7 @@ OS_KINDS = {"package": "Пакеты Windows", "assessment": "Оценка по 
 OS_STATES = {"present": "Присутствует", "absent": "Отсутствует", "unknown": "Нет сведений"}
 OS_COLUMNS = {"kind": "Раздел", "name": "Компонент", "state": "Наличие компонента", "version": "Версия", "status": "Состояние", "start_type": "Тип запуска"}
 
-TITLE = {"os_components": "Компоненты ОС", "overview": "Обзор оборудования", "registry": "Реестр ИТ-оборудования", "computers": "Реестр компьютеров и серверов", "card": "Карточка учётной единицы", "by_person": "Оборудование по сотрудникам",
+TITLE = {"windows_vulns": "Уязвимости компонентов Windows", "os_components": "Компоненты ОС", "overview": "Обзор оборудования", "registry": "Реестр ИТ-оборудования", "computers": "Реестр компьютеров и серверов", "card": "Карточка учётной единицы", "by_person": "Оборудование по сотрудникам",
          "by_resp": "Оборудование по ответственным", "by_location": "Оборудование по местоположениям", "stock": "Оборудование на складе", "repair": "Оборудование в ремонте",
          "warranty": "Оборудование с истекающей гарантией", "writtenoff": "Списанное и выведенное из эксплуатации оборудование", "cost": "Стоимость оборудования",
          "owner_history": "История принадлежности оборудования", "moves": "История перемещений", "hardware": "Аппаратная конфигурация компьютеров", "software": "Реестр установленного ПО",
@@ -85,6 +85,17 @@ def _cond(p: dict) -> list[dict]:
             elif k == "st":
                 v = "действующее" if v == "active" else ", ".join(M.ST_RU.get(x, x) for x in str(v).split(","))
             out.append({"label": lb, "text": str(v)})
+    if p.get("view") == "windows_vulns":
+        from ..inventory import windows_vulns as W
+
+        f = W.WindowsVulnFilters.model_validate(p.get("windows_vuln_filters") or {})
+        labels_windows = {"q": "Компьютер", "cve": "CVE", "source": "Источник KSC", "status": "Основание",
+                          "observed_from": "Снимок с", "observed_to": "Снимок по"}
+        out.extend({"label": title, "text": str(value)} for key, title in labels_windows.items() if (value := getattr(f, key)))
+        if f.cls:
+            out.append({"label": "Класс", "text": M.CLS_RU.get(f.cls, "Все серверы")})
+        if f.state:
+            out.append({"label": "Состояние", "text": W.STATES[f.state]})
     if p.get("view") == "os_components":
         filters = p.get("os_component_filters") or {}
         source = {"local": "Локальный снимок Windows", "ksc": "Kaspersky Security Center"}.get(filters.get("evidence_source"), "Автоматически")
@@ -418,6 +429,23 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 total = sum(r["cost"] or 0 for r in data)
                 metrics = [metric("cost", "Общая стоимость, ₽", C.money_str(int(total * 100))), metric("rows", "Единиц", len(data)), metric("nocost", "Без стоимости", sum(1 for r in data if r["cost"] is None), "", "warn")]
                 notes.append("Учитывается действующее оборудование (кроме списанного, выведенного и утраченного). Стоимость — из учётных карточек.")
+
+        elif view == "windows_vulns":
+            from ..inventory import windows_vulns as W
+
+            if "_tech_source_ids" not in p:
+                raise KscError("params", "Не задан охват источников Windows")
+            filters = W.WindowsVulnFilters.model_validate(p.get("windows_vuln_filters") or {})
+            result = await W.page(db, acc, p["_tech_source_ids"], filters, 0, 20 if ctx.light else ctx.max_rows)
+            selection_total = result["total"]
+            if not ctx.light and selection_total > ctx.max_rows:
+                raise KscError("too_many_rows", "Уточните фильтры отчёта")
+            data = [dict({k: r[k] for k in W.COLUMNS}, state=W.STATES[r["state"]],
+                         cls=M.CLS_RU.get(r["cls"], "Сервер (KSC)"), observed_at=C._iso(r["observed_at"]))
+                    for r in result["items"]]
+            tables.append({"id": "rows", "title": TITLE[view], "columns": [col(k, v) for k, v in W.COLUMNS.items()], "rows": data})
+            metrics = [metric(state, title, result["counts"][state]) for state, title in W.STATES.items()]
+            notes = ["Оценки основаны на сохранённых снимках Windows. При недостатке данных нужен дополнительный сбор."]
 
         elif view == "os_components":
             from ..inventory.os_components import ComponentFilters, select_rows

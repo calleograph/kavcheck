@@ -15,6 +15,7 @@ from ..employee_protection.filters import DiagnosticColumns
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns
 from ..inventory.os_components import ComponentFilters
+from ..inventory.windows_vulns import WindowsVulnFilters
 from ..inventory.os_assessment import PossibleCve
 from ..inventory.geography import GeoFilters, RulePreview
 from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
@@ -708,9 +709,10 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
 
 class QuickInv(Params):
     """Инвентаризация: вид отчёта и отбор страницы (те же параметры, что у списка оборудования); scope_ids проставляет сервер (область учёта пользователя)."""
-    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|os_components|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
+    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|os_components|windows_vulns|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
     q: str = Field(default="", max_length=300)
     os_component_filters: ComponentFilters | None = None
+    windows_vuln_filters: WindowsVulnFilters | None = None
     asset_sort: str = Field(default="", max_length=42)
     asset_desc: bool = False
     registry_sort: str = Field(default="", max_length=20)

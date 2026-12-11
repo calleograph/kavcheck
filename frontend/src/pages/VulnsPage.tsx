@@ -19,9 +19,10 @@ import { useToast } from "../components/Toast";
 import { maskMatcher } from "../mask";
 import { Empty, HiddenNote, PageHead, Segmented, SevCounts, SkelRows, SortTh, Tabs, MaskHint, BackLink } from "../components/ui";
 import { fmt, fmtDate, num } from "../util";
+import WindowsVulns from "./WindowsVulns";
 import { itemSummary } from "./AuditBuilder";
 
-type Tab = "list" | "hosts" | "products" | "checks";
+type Tab = "list" | "hosts" | "products" | "checks" | "windows";
 type Report = { kind: QuickKind; title: string; lede?: string; params: Record<string, unknown>; options?: QuickScopeOpts; sourceIds?: string[] };
 type Sev = "" | "critical" | "high" | "warning";
 const SEV_OPTS: [Sev, string][] = [["", "Все"], ["critical", "Критические"], ["high", "Высокие"], ["warning", "Предупреждения"]];
@@ -59,24 +60,25 @@ function PartialVulns({ errors }: { errors?: ScopedSourceError[] }) {
 /** Раздел «Уязвимости»: сначала самые проблемные компьютеры и программы (данные KSC), отдельно — проверки версий (условия пользователей). */
 export default function VulnsPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
-  const tab = (["list", "hosts", "products", "checks"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "list") as Tab;
+  const tab = (["list", "hosts", "products", "checks", "windows"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "list") as Tab;
   const [type, setType] = useKept<"all" | "cve" | "eol">("vulns.type", "all");
   const [eol, setEol] = useState<Awaited<ReturnType<typeof api.eol.summary>> | null>(null);
   useEffect(() => { if (ctx.current) api.eol.summary("", ctx.all ? "all" : ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id, ctx.all]);
-  if (!ctx.current) return <NoSource ctx={ctx} />;
   const eolOn = !!eol?.base.include_in_analytics;                 // EOL включён в аналитику — отдельный тип записей рядом с CVE, без двойного подсчёта
   const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming : 0;
   const kind: "all" | "cve" | "eol" = eolOn && sp.get("type") !== "cve" ? type : "cve";
   return (
     <section>
-      <PageHead title="Уязвимости" lede="Уязвимости программ, найденные Kaspersky Security Center: какие компьютеры и программы требуют внимания в первую очередь. Проверки версий — ваши собственные условия — показаны отдельно." />
+      <PageHead title="Уязвимости" lede="Уязвимости программ по данным KSC, оценка компонентов Windows по бюллетеням Microsoft и проверки версий." />
+      <Tabs scrollable label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); return p; })}
+        items={[{ id: "list", label: "Уязвимости" }, { id: "products", label: "Уязвимые программы" }, { id: "hosts", label: "Компьютеры" }, { id: "windows", label: "Компоненты Windows" }, { id: "checks", label: "Проверки версий" }]} />
+      {tab === "windows" ? (ctx.sourcesReady ? <WindowsVulns key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <SkelRows rows={5} cols={7} />) : !ctx.current ? <NoSource ctx={ctx} /> : <>
       {eolOn && <div className="toolbar"><Segmented<"all" | "cve" | "eol"> label="Тип записей" value={kind} onChange={(v) => { setType(v); if (sp.get("type")) setSp((p) => { p.delete("type"); return p; }); }} options={[["all", "Все"], ["cve", "CVE"], ["eol", `EOL${eolN ? ` · ${eolN}` : ""}`]]} />
         <span className="muted small">EOL — окончание поддержки программы или ОС; это отдельный тип проблем, он не входит в число CVE.</span></div>}
       {kind === "eol" && <div className="vdb-eol"><h3 className="h3">EOL: программы и ОС без поддержки производителя{eol ? ` (${eolN})` : ""}</h3><EolList limit={100} sourceId={ctx.all ? "all" : ctx.current.id} /></div>}
       {kind !== "eol" && <>
-      <Tabs label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); return p; })}
-        items={[{ id: "list", label: "Уязвимости" }, { id: "products", label: "Уязвимые программы" }, { id: "hosts", label: "Компьютеры" }, { id: "checks", label: "Проверки версий" }]} />
       {tab === "list" ? <ListView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : tab === "hosts" ? <HostsView key={sp.get("source_id") ?? (ctx.all ? "all" : ctx.current?.id)} ctx={ctx} /> : tab === "products" ? <ProductsView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <ChecksView ctx={ctx} />}
+      </>}
       </>}
     </section>
   );
@@ -282,7 +284,8 @@ function ListView({ ctx }: { ctx: Ctx }) {
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.kla_id}`} checked={sel.has(vkey(v))} onChange={() => sel.toggle(vkey(v))} /></td>
                   <ExpandCell id={`v${vkey(v)}`} open={ex.has(vkey(v))} onToggle={() => ex.toggle(vkey(v))} label={v.kla_id} />
                   <td>{v.url ? <a href={v.url} target="_blank" rel="noopener noreferrer" className="mono strong-link">{v.kla_id}<Icon name="external" size={13} className="ext" /></a> : <span className="mono">{v.kla_id}</span>}
-                    {v.source && <span className="sub">{v.source}</span>}<span className="sub mono">{v.cve.length ? <CompactList items={v.cve} label="CVE" /> : "без CVE"}</span></td>
+                    {v.source && <span className="sub">{v.source}</span>}<span className="sub mono">{v.cve.length ? <CompactList items={v.cve} label="CVE" render={(id) => /^CVE-[0-9]{4}-[0-9]{4,}$/i.test(id) && id.length <= 32 ?
+                      <Link to={`/vulnerabilities?tab=windows&cve=${encodeURIComponent(id.toUpperCase())}`} title="Оценка компонентов Windows по этой CVE">{id}</Link> : id} /> : "без CVE"}</span></td>
                   <td><span className={`sev ${v.severity === "critical" ? "crit" : v.severity === "high" ? "high" : "warn"}`}>{v.severity_label}</span></td>
                   <td className="small hide-sm"><CompactList items={v.products} label="программы" /></td>
                   <td className="num"><CountButton n={v.hosts} onClick={() => setPanel(v)} label="Показать компьютеры с этой уязвимостью" /></td><td className="num hide-sm">{num(v.total)}</td>
