@@ -15,6 +15,7 @@ from ..employee_protection.filters import DiagnosticColumns
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns
 from ..inventory.os_components import ComponentFilters
+from ..inventory.os_assessment import PossibleCve
 from ..inventory.geography import GeoFilters, RulePreview
 from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
 from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
@@ -721,6 +722,7 @@ class QuickInv(Params):
     city_q: str = Field(default="", max_length=200)
     resp_q: str = Field(default="", max_length=200)
     installed_component: str = Field(default="", max_length=200)
+    possible_cve: PossibleCve = ""
     cls: str = Field(default="", max_length=200)
     type_id: int | None = None
     model_id: int | None = None

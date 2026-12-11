@@ -2444,6 +2444,7 @@ class InvOsComponent(Base):
     state: Mapped[str] = mapped_column(String(10))
     version: Mapped[str] = mapped_column(String(100))
     version_rank: Mapped[int] = mapped_column(Integer)
+    possible: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(150))
     start_type: Mapped[str] = mapped_column(String(40))
 

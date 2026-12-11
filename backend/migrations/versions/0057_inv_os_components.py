@@ -23,6 +23,7 @@ def upgrade():
                     sa.Column("state", sa.String(10), nullable=False),
                     sa.Column("version", sa.String(100), nullable=False),
                     sa.Column("version_rank", sa.Integer(), nullable=False),
+                    sa.Column("possible", sa.Boolean(), nullable=False),
                     sa.Column("status", sa.String(150), nullable=False),
                     sa.Column("start_type", sa.String(40), nullable=False))
 

@@ -18,6 +18,7 @@ from ..services.settings import InventorySettings
 from . import core as C
 from . import model as M
 from . import cities
+from .os_assessment import PossibleCve
 
 REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff", "count_registry", "people", "infra_objects"}
 
@@ -59,6 +60,7 @@ class Filters(BaseModel):
     city_q: str = Field(default="", max_length=200)
     resp_q: str = Field(default="", max_length=200)
     installed_component: str = Field(default="", max_length=200)
+    possible_cve: PossibleCve = ""
     cls: str = Field(default="", max_length=200)                # через запятую
     type_id: int | None = None
     model_id: int | None = None
@@ -121,8 +123,12 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
                 InvKscUpdates.source_id == InvAsset.ksc_source_id, InvKscUpdates.host_id == InvAsset.ksc_host_id,
                 InvKscUpdates.articles[article].as_integer().in_((5, 7))).exists()))
         w.append(or_(*matches))
-        if acc.ksc_source_ids is not None:
-            w.append(or_(InvAsset.ksc_source_id.is_(None), InvAsset.ksc_source_id.in_([uuid.UUID(s) for s in acc.ksc_source_ids])))
+    if f.possible_cve:
+        w.append(select(InvOsComponent.asset_id).where(InvOsComponent.asset_id == InvAsset.id,
+                 InvOsComponent.kind == "assessment", InvOsComponent.name == f.possible_cve,
+                 InvOsComponent.possible.is_(True)).exists())
+    if (f.installed_component or f.possible_cve) and acc.ksc_source_ids is not None:
+        w.append(or_(InvAsset.ksc_source_id.is_(None), InvAsset.ksc_source_id.in_([uuid.UUID(s) for s in acc.ksc_source_ids])))
     if f.cls:
         w.append(InvAsset.cls.in_([x for x in f.cls.split(",") if x in M.CLS_RU]))
     for col, v in ((InvAsset.type_id, f.type_id), (InvAsset.model_id, f.model_id), (InvAsset.manufacturer_id, f.manufacturer_id), (InvAsset.status_id, f.status_id),

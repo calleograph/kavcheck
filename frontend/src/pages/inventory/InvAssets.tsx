@@ -116,6 +116,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
     ...(f.ksc_source_id ? [{ id: "ksc_source_id", label: `Источник: ${ctx.sources.find((s) => s.id === f.ksc_source_id)?.name ?? f.ksc_source_id}`, onRemove: () => set({ ksc_source_id: null }) }] : []),
     ...(["no_location", "no_owner", "owner_missing", "no_resp", "transit", "stale"] as const).filter((k) => f[k]).map((k) => ({ id: k, label: { no_location: "Без учётной площадки", no_owner: "Без пользователя и владельца", owner_missing: "Владелец не назначен", no_resp: "Без ответственного", transit: "В пути", stale: "Давно не обновлялись" }[k], onRemove: () => set({ [k]: null }) })),
     ...(f.parent ? [{ id: "parent", label: "Состав единицы", onRemove: () => set({ parent: null }) }] : []),
+    ...(f.possible_cve ? [{ id: "possible_cve", label: `Возможная подверженность · ${f.possible_cve}`, onRemove: () => set({ possible_cve: null }) }] : []),
     ...columnFilterChips(ASSET_COLUMNS, f, setColumn),
     ...Object.keys(f).filter((k) => k.startsWith("p.")).map((k) => ({ id: k, label: `${meta.props.find((p) => `p.${p.code}` === k)?.name ?? k}: ${f[k]}`, onRemove: () => set({ [k]: null }) })),
   ];
@@ -154,6 +155,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <label className="field inline"><span className="sr-only">Состояние</span><select value={f.st} onChange={(e) => set({ st: e.target.value })}><option value="">Любое состояние</option><option value="active">Действующее</option>{Object.entries(meta.st).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         </>}
         more={<div className="inv-more wide">
+          <label className="field">Возможная подверженность по снимку Windows
+            <select value={f.possible_cve} onChange={(e) => set({ possible_cve: e.target.value })}>
+              <option value="">Без отбора по CVE</option>
+              <option value="CVE-2026-105519">CVE-2026-105519 · IIS</option>
+              <option value="CVE-2026-142748">CVE-2026-142748 · .NET Framework</option>
+            </select></label>
           <ColumnFilters columns={ASSET_COLUMNS} values={f} onChange={setColumn} />
           <RefSelect kind="type" label="Тип" value={f.type_id ? Number(f.type_id) : null} onChange={(v) => set({ type_id: v ? String(v) : null })} empty="Любой" />
           <RefSelect kind="manufacturer" label="Производитель" value={f.manufacturer_id ? Number(f.manufacturer_id) : null} onChange={(v) => set({ manufacturer_id: v ? String(v) : null, model_id: null })} empty="Любой" />

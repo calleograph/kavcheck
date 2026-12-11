@@ -4,6 +4,9 @@ https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519
 https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
 """
 import re
+from typing import Literal
+
+PossibleCve = Literal["", "CVE-2026-105519", "CVE-2026-142748"]
 
 
 # (Семейство Windows, основная сборка) → минимальная исправленная ревизия IIS.
@@ -59,15 +62,13 @@ def _iis(index):
     os = index.get(("os", "windows"), {})
     version = os.get("version", "") if os.get("state") == "present" else ""
     if state == "absent":
-        return state, version, "Роль IIS отключена или удалена по данным Windows."
+        return state, version, "Роль IIS отключена или удалена по данным Windows.", False
     patch = _patch(index, IIS_KBS)
-    if patch:
-        return state, version, patch
     if state == "unknown":
-        return state, version, "Недостаточно данных о роли IIS."
+        return state, version, patch or "Недостаточно данных о роли IIS.", False
     family, base, revision, arch = _platform(index)
     if not family:
-        return state, version, "IIS установлен. Для сверки нужны выпуск, архитектура и полная сборка Windows."
+        return state, version, "IIS установлен. Для сверки нужны выпуск, архитектура и полная сборка Windows.", False
     fixed = IIS_FIXED.get((family, base))
     arches = {"AMD64"}
     if family == "10":
@@ -75,11 +76,25 @@ def _iis(index):
     if family == "11" or (family == "10" and base in {19044, 19045}):
         arches.add("ARM64")
     if fixed is None or arch not in arches:
-        return state, version, "IIS установлен. Для этого сочетания выпуска, архитектуры и сборки порог исправления не определён."
+        return state, version, "IIS установлен. Для этого сочетания выпуска, архитектуры и сборки порог исправления не определён.", False
     limit = f"10.0.{base}.{fixed}"
     if revision < fixed:
-        return state, version, f"Возможная подверженность. Сборка ниже {limit}. Проверьте конфигурацию приложения ASP.NET."
-    return state, version, f"Достигнута исправленная сборка {limit}. После обновления Microsoft требуется перезагрузка."
+        # В MSRC отдельно перечислены накопительные и горячие исправления.
+        hotfix = None
+        if family == "11" and base in {26100, 26200, 26300} and revision >= 10187:
+            hotfix = "KB5143587"
+        elif family == "2025" and base == 26100 and revision >= 33922:
+            hotfix = "KB5143588"
+        hot = index.get(("kb", hotfix.lower()), {}) if hotfix else {}
+        if hot.get("state") == "present" and hot.get("status") in {"CBS/QFE", "Установлено"}:
+            return state, version, f"Сборка ниже {limit}. Найдено горячее исправление {hotfix}. Проверьте его применение.", False
+        detail = "Проверьте конфигурацию приложения ASP.NET."
+        if patch:
+            detail = "Данные о пакете и сборке расходятся. Проверьте перезагрузку."
+        return state, version, f"Возможная подверженность. Сборка ниже {limit}. {detail}", True
+    if patch:
+        return state, version, patch, False
+    return state, version, f"Достигнута исправленная сборка {limit}. После обновления Microsoft требуется перезагрузка.", False
 
 
 # System.Web.dll из официальных файловых манифестов KB5137295, KB5137289,
@@ -120,15 +135,15 @@ def _dotnet(index):
     net4 = _feature(index, (".net framework 4 full",))
     net3 = _feature(index, ("net-framework-core", "netfx3"))
     if net4 == net3 == "absent":
-        return "absent", "", "Windows сообщает об отсутствии .NET Framework 3.5 и 4 Full."
+        return "absent", "", "Windows сообщает об отсутствии .NET Framework 3.5 и 4 Full.", False
     state = "present" if "present" in (net3, net4) else "unknown"
     if net4 == "present" and (old := _old_web_dll(index)):
-        return state, old[0], old[1]
+        return state, old[0], old[1], True
     if patch := _patch(index, NET_KBS):
-        return state, "", patch
+        return state, "", patch, False
     if state == "unknown":
-        return state, "", "Недостаточно данных об установленных ветках .NET Framework."
-    return "present", "", "Требует проверки веток .NET и пакетов Microsoft. Get-HotFix охватывает часть обновлений. Версия одной DLL не подтверждает исправление."
+        return state, "", "Недостаточно данных об установленных ветках .NET Framework.", False
+    return "present", "", "Требует проверки веток .NET и пакетов Microsoft. Get-HotFix охватывает часть обновлений. Версия одной DLL не подтверждает исправление.", False
 
 
 def assessments(rows):
@@ -136,6 +151,6 @@ def assessments(rows):
     index = {(r["kind"], r["name"].casefold()): r for r in rows}
     result = []
     for cve, check in (("CVE-2026-105519", _iis), ("CVE-2026-142748", _dotnet)):
-        state, version, status = check(index)
-        result.append(dict(kind="assessment", name=cve, state=state, version=version, status=status, start_type=""))
+        state, version, status, possible = check(index)
+        result.append(dict(kind="assessment", name=cve, state=state, version=version, status=status, start_type="", possible=possible))
     return result

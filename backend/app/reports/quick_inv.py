@@ -73,7 +73,7 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
 
 def _cond(p: dict) -> list[dict]:
     out = []
-    labels = {"installed_component": "Установленный компонент Windows или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
+    labels = {"possible_cve": "Возможная подверженность по снимку Windows", "installed_component": "Установленный компонент Windows или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
               "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "city_q": "Учётный город",
               "resp_q": "Ответственный", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
               "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
