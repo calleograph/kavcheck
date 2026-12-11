@@ -39,7 +39,8 @@ async def refresh(sm, lease):
             if datetime.fromisoformat(catalog.value["checked_at"]) > utcnow() - timedelta(hours=24):
                 return
         previous = catalog.value if catalog else {}
-        cache = {r.group: r.value for r in await db.scalars(select(AppSetting).where(AppSetting.group.startswith(PREFIX, autoescape=True)))}
+        cache = dict((await db.execute(select(AppSetting.group, AppSetting.value["version"].as_string())
+                     .where(AppSetting.group.startswith(PREFIX, autoescape=True)))).all())
 
     now = utcnow()
     month = now.year * 12 + now.month - MONTHS
@@ -53,7 +54,7 @@ async def refresh(sm, lease):
         changes = {}
         for ident, version in sorted(versions.items()):
             key = PREFIX + ident
-            if cache.get(key, {}).get("version") == version:
+            if cache.get(key) == version:
                 continue
             doc = await get_document(client, "/cvrf/" + ident)
             if "ProductTree" not in doc or "Vulnerability" not in doc:
@@ -88,8 +89,10 @@ async def assess(sm, lease):
         if not await db.scalar(select(Snapshot.asset_id).where(due).limit(1)):
             return
         rules = defaultdict(list)
-        for doc in await db.scalars(select(AppSetting).where(AppSetting.group.in_(catalog.value["docs"])).order_by(AppSetting.group)):
-            for rule in doc.value["rules"]:
+        documents = await db.stream_scalars(select(AppSetting.value).where(
+            AppSetting.group.in_(catalog.value["docs"])).order_by(AppSetting.group).execution_options(yield_per=1))
+        async for doc in documents:
+            for rule in doc["rules"]:
                 rules[rule["family"], rule["build"], rule["arch"]].append(rule)
     cursor = 0
     while True:
