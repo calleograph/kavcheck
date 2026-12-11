@@ -7,14 +7,15 @@ import { fmt } from "../../util";
 import { useInvReport } from "./InvReport";
 import type { AssetCard } from "./invApi";
 
-const KINDS: Record<string, string> = { assessment: "Оценка по CVE", feature: "Роли и компоненты", service: "Службы", os: "Операционная система", kb: "Обновления KB", file: "Системные файлы" };
+const KINDS: Record<string, string> = { assessment: "Оценка по CVE", feature: "Роли и компоненты", service: "Службы", os: "Операционная система", kb: "Обновления KB", package: "Пакеты обслуживания Windows", file: "Системные файлы" };
 const SOURCES: Record<string, string> = { local: "Локальный снимок Windows", ksc: "Kaspersky Security Center" };
 const STATES: Record<string, string> = { present: "Присутствует", absent: "Отсутствует", unknown: "Нет сведений" };
 const COVERAGE: Record<string, string> = { ok: "собрано", partial: "частично", unknown: "нет сведений" };
 const COLUMNS = { kind: "Раздел", name: "Компонент", state: "Наличие компонента", version: "Версия", status: "Состояние", start_type: "Тип запуска" };
 type Column = keyof typeof COLUMNS;
 type Row = Record<Column, string>;
-type Meta = { observed_at?: string; computer?: string; sections?: Record<string, string>; can_import?: boolean; source?: string };
+type Meta = { observed_at?: string; computer?: string; sections?: Record<string, string>; can_import?: boolean; source?: string;
+  msrc_catalog_at?: string | null; msrc_assessed_at?: string | null; msrc_since?: string | null };
 type Result = Meta & { items: Row[]; total: number };
 
 export default function InvOsComponents({ asset }: { asset: AssetCard }) {
@@ -53,7 +54,7 @@ export default function InvOsComponents({ asset }: { asset: AssetCard }) {
       {Object.entries(options).map(([v, text]) => <option key={v} value={v}>{text}</option>)}</select></label>;
 
   return <section className="stack">
-    <FilterBar search={{ value: filters.q ?? "", onChange: (v) => change("q", v), placeholder: "Компонент, KB или версия" }}
+    <FilterBar search={{ value: filters.q ?? "", onChange: (v) => change("q", v), placeholder: "Компонент, CVE, KB или версия" }}
       primary={dropdown("kind", KINDS)} more={<>{dropdown("state", STATES)}
         <label className="field">Источник<select aria-label="Источник" value={filters.evidence_source ?? ""} onChange={(e) => change("evidence_source", e.target.value)}>
           <option value="">Автоматически</option>{Object.entries(SOURCES).map(([v, title]) => <option key={v} value={v}>{title}</option>)}
@@ -69,6 +70,12 @@ export default function InvOsComponents({ asset }: { asset: AssetCard }) {
       {meta?.source && <div className="small"><strong>{meta.computer || asset.hostname || asset.name}</strong> · {meta.source} · {meta.observed_at ? fmt(meta.observed_at) : "Время наблюдения неизвестно"}</div>}
       {meta?.sections && <div className="row wrap small">{Object.entries(meta.sections).map(([key, value]) =>
         <span key={key}>{KINDS[key] ?? key} · {COVERAGE[value] ?? value}</span>)}</div>}
+      {meta && "msrc_catalog_at" in meta && <div className="row wrap small">
+        <span><strong>Бюллетени Microsoft</strong> · {meta.msrc_catalog_at ? `каталог от ${fmt(meta.msrc_catalog_at)}` : "каталог ещё не загружен"}</span>
+        {meta.msrc_since && <span>Бюллетени с {meta.msrc_since}</span>}
+        {meta.msrc_assessed_at ? <span>Снимок проверен по каталогу от {fmt(meta.msrc_assessed_at)}</span>
+          : meta.msrc_catalog_at && <span>Для выбранного источника ещё нет оценки по каталогу</span>}
+      </div>}
       {meta?.can_import && <details><summary>Загрузка снимка Windows</summary>
         <p className="small">На компьютере из этой карточки выполните скрипт из каталога установки KAV Checker. Загрузите полученный файл.</p>
         <p className="mono small">.\scripts\windows\Export-KavOsComponents.ps1 -AssetUid {asset.uid} -OutFile components.json</p>

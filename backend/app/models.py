@@ -2434,6 +2434,7 @@ class InvOsSnapshot(Base):
     observed_at: Mapped[datetime] = mapped_column(UTCDateTime)
     sections: Mapped[dict] = mapped_column(JSONType)
     digest: Mapped[str] = mapped_column(String(64))
+    msrc_assessed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class InvOsComponent(Base):

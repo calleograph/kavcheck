@@ -15,7 +15,8 @@ def upgrade():
                     sa.Column("computer", sa.String(255), nullable=False),
                     sa.Column("observed_at", sa.DateTime(timezone=True), nullable=False),
                     sa.Column("sections", sa.JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False),
-                    sa.Column("digest", sa.String(64), nullable=False))
+                    sa.Column("digest", sa.String(64), nullable=False),
+                    sa.Column("msrc_assessed_at", sa.DateTime(timezone=True)))
     op.create_table("inv_os_components",
                     sa.Column("asset_id", sa.BigInteger(), sa.ForeignKey("inv_os_snapshots.asset_id", ondelete="CASCADE"), primary_key=True, autoincrement=False),
                     sa.Column("kind", sa.String(10), primary_key=True),

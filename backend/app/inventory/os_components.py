@@ -10,13 +10,13 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, insert, select
 
 from ..ksc.versions import compare_numeric
-from ..models import InvOsComponent as Row, InvOsSnapshot as Snapshot, utcnow
+from ..models import AppSetting, InvOsComponent as Row, InvOsSnapshot as Snapshot, utcnow
 from ..search import any_of, clean, column_like
 
-Kind = Literal["feature", "service", "os", "kb", "file"]
+Kind = Literal["feature", "service", "os", "kb", "file", "package"]
 State = Literal["present", "absent", "unknown"]
 Section = Literal["ok", "partial", "unknown"]
-KINDS = ("feature", "service", "os", "kb", "file")
+KINDS = ("feature", "service", "os", "kb", "file", "package")
 FIELDS = ("kind", "name", "state", "version", "status", "start_type")
 Mask = Annotated[str, Field(max_length=200), AfterValidator(clean)]
 
@@ -55,8 +55,9 @@ class Payload(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
-        if set(self.sections) != set(KINDS):
+        if not set(KINDS[:-1]) <= self.sections.keys():
             raise ValueError("Для каждого раздела требуется результат сбора")
+        self.sections.setdefault("package", "unknown")
         if self.observed_at > utcnow() + timedelta(minutes=5):
             raise ValueError("Дата наблюдения в будущем")
         if len({(r.kind, r.name.casefold()) for r in self.items}) != len(self.items):
@@ -83,6 +84,7 @@ async def store(db, asset_id, payload):
         old = Snapshot(asset_id=asset_id)
         db.add(old)
     old.observed_at, old.computer, old.sections, old.digest = payload.observed_at, payload.computer, payload.sections, digest
+    old.msrc_assessed_at = None
     await db.flush()
     await db.execute(delete(Row).where(Row.asset_id == asset_id))
     rows = [r.model_dump() for r in payload.items]
@@ -103,8 +105,12 @@ async def select_rows(db, asset_id, filters, offset, limit):
     if snap is None:
         from .ksc_components import select_ksc_rows
         return await select_ksc_rows(db, asset_id, filters, offset, limit)
-    info = {"source": "Локальный снимок Windows", "computer": snap.computer,
-            "observed_at": snap.observed_at.isoformat(), "sections": snap.sections}
+    catalog = await db.get(AppSetting, "inv_msrc_catalog")
+    meta = catalog.value if catalog else {}
+    info = {"msrc_catalog_at": meta.get("published_at"), "msrc_since": meta.get("since"),
+            "msrc_assessed_at": snap.msrc_assessed_at.isoformat() if snap.msrc_assessed_at else None,
+            "source": "Локальный снимок Windows", "computer": snap.computer,
+            "observed_at": snap.observed_at.isoformat(), "sections": dict.fromkeys(KINDS, "unknown") | snap.sections}
     where = [Row.asset_id == asset_id]
     for key in ("kind", "state"):
         if v := getattr(filters, key):

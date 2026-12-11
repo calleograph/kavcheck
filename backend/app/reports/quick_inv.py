@@ -24,7 +24,7 @@ from ..services.resources import RES
 from .quick import Ctx, col, metric
 from .quick_inventory_geo import ADDRESS_SCOPE, observation_tables, rules_table, table
 
-OS_KINDS = {"assessment": "Оценка по CVE", "feature": "Роли и компоненты", "service": "Службы", "os": "Операционная система", "kb": "Обновления KB", "file": "Системные файлы"}
+OS_KINDS = {"package": "Пакеты Windows", "assessment": "Оценка по CVE", "feature": "Роли и компоненты", "service": "Службы", "os": "Операционная система", "kb": "Обновления KB", "package": "Пакеты обслуживания Windows", "file": "Системные файлы"}
 OS_STATES = {"present": "Присутствует", "absent": "Отсутствует", "unknown": "Нет сведений"}
 OS_COLUMNS = {"kind": "Раздел", "name": "Компонент", "state": "Наличие компонента", "version": "Версия", "status": "Состояние", "start_type": "Тип запуска"}
 
@@ -444,6 +444,16 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             notes = ["Охват сбора по разделам. Состояние «Отсутствует» требует явного результата проверки."]
             coverage = {"ok": "собрано", "partial": "частично", "unknown": "нет сведений"}
             notes.extend(f"{OS_KINDS[k]} — {coverage[v]}." for k, v in result["sections"].items())
+            if "msrc_catalog_at" in result:
+                if catalog := result["msrc_catalog_at"]:
+                    notes.append(f"Каталог бюллетеней Microsoft от {catalog}.")
+                    if since := result.get("msrc_since"):
+                        notes.append(f"Бюллетени с {since}.")
+                    assessed = result.get("msrc_assessed_at")
+                    notes.append(f"Снимок проверен по каталогу от {assessed}." if assessed else
+                                 "Для выбранного источника ещё нет оценки по каталогу.")
+                else:
+                    notes.append("Каталог бюллетеней Microsoft ещё не загружен.")
             metrics = [metric("rows", "Записей", selection_total)]
 
         elif view == "card":

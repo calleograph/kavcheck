@@ -110,7 +110,13 @@ jobs:
           $uid = [Guid]::NewGuid()
           $file = Join-Path $env:RUNNER_TEMP 'kav-os-components.json'
           try {
-            & ./scripts/windows/Export-KavOsComponents.ps1 -AssetUid $uid -OutFile $file
+            $collector = './scripts/windows/Export-KavOsComponents.ps1'
+            foreach ($bad in @('../example.dll', '/example.dll', 'C:/example.exe', 'System32/*.dll', 'System32/example.dll:other.exe')) {
+              $rejected = $false
+              try { & $collector -AssetUid $uid -OutFile $file -SystemFile $bad } catch { $rejected = $true }
+              if (-not $rejected -or (Test-Path $file)) { throw 'Invalid file path accepted' }
+            }
+            & $collector -AssetUid $uid -OutFile $file -SystemFile 'System32/kernel32.dll','System32/cmd.exe','System32/KERNEL32.dll'
             $snapshot = Get-Content -LiteralPath $file -Encoding UTF8 -Raw | ConvertFrom-Json
             if ($snapshot.format -ne 'kavcheck-windows/1' -or $snapshot.computer -ne $env:COMPUTERNAME -or $uid -ne [guid]$snapshot.asset_uid) { throw 'Snapshot identity mismatch' }
             $rows = $snapshot.items
@@ -118,6 +124,9 @@ jobs:
             $ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR
             $entry = @($rows | Where-Object { $_.kind -eq 'os' -and $_.name -eq 'Windows' })
             if ($entry.Count -ne 1 -or $entry[0].version -ne "$($os.Version).$ubr" -or $entry[0].status -ne $os.Caption) { throw 'OS build mismatch' }
+            $type = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').InstallationType
+            $entry = @($rows | Where-Object { $_.kind -eq 'os' -and $_.name -eq 'InstallationType' })
+            if ($type -and ($entry.Count -ne 1 -or $entry[0].status -ne $type)) { throw 'Installation type mismatch' }
             $svc = Get-CimInstance Win32_Service -Filter "Name='EventLog'"
             $entry = @($rows | Where-Object { $_.kind -eq 'service' -and $_.name -eq $svc.Name })
             if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].status -ne $svc.State -or $entry[0].start_type -ne $svc.StartMode) { throw 'Service state mismatch' }
@@ -126,6 +135,14 @@ jobs:
             $v = (Get-Item -LiteralPath $dllPath).VersionInfo
             $entry = @($rows | Where-Object { $_.kind -eq 'file' -and $_.name -eq $dll })
             if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].version -ne "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)") { throw 'DLL version mismatch' }
+            foreach ($f in @('System32/kernel32.dll','System32/cmd.exe')) {
+              $entry = @($rows | Where-Object { $_.kind -eq 'file' -and $_.name -eq "%SystemRoot%/$f" })
+              $v = (Get-Item -LiteralPath (Join-Path $env:SystemRoot $f)).VersionInfo
+              if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].version -ne "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)") { throw 'Additional file version mismatch' }
+            }
+            $pkg = Get-WindowsPackage -Online | Where-Object { $_.PackageState -eq 'Installed' } | Sort-Object PackageName | Select-Object -First 1
+            $entry = @($rows | Where-Object { $_.kind -eq 'package' -and $_.name -eq $pkg.PackageName })
+            if (-not $pkg -or $entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].version -ne ($pkg.PackageName -split '~')[-1]) { throw 'DISM package mismatch' }
             $role = Get-WindowsFeature Web-Server
             $entry = @($rows | Where-Object { $_.kind -eq 'feature' -and $_.name -eq $role.Name })
             if ($entry.Count -ne 1 -or $entry[0].status -ne [string]$role.InstallState) { throw 'Server role state mismatch' }

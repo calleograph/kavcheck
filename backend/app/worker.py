@@ -37,6 +37,7 @@ from .adaudit.city import loop as ad_city_loop
 from .inventory.cities import loop as city_loop
 from .inventory.geo_service import loop as geo_loop
 from .inventory.ksc_components import loop as windows_updates_loop
+from .inventory.msrc_catalog import loop as msrc_loop
 from .inventory.geo_updater import loop as geoip_loop
 from .inventory.autofill import loop as inventory_autofill_loop
 from .inventory.owners import loop as inventory_owners_loop
@@ -119,6 +120,7 @@ async def main() -> None:
              asyncio.create_task(kes_patch_loop(sm, sources, journal), name="kes_patch"),
              asyncio.create_task(employee_protection_loop(sm, svc, journal), name="employee-protection"),
              asyncio.create_task(windows_updates_loop(sm, sources, journal), name="inventory-windows-updates"),
+             asyncio.create_task(msrc_loop(sm, journal), name="inventory-msrc"),
              asyncio.create_task(inventory_autofill_loop(sm, svc, journal), name="inventory-autofill"),
              asyncio.create_task(inventory_owners_loop(sm, journal), name="inventory-owners"),
              asyncio.create_task(city_loop(sm), name="inventory-cities"),

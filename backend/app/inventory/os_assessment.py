@@ -4,9 +4,11 @@ https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519
 https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
 """
 import re
-from typing import Literal
+from typing import Annotated
 
-PossibleCve = Literal["", "CVE-2026-105519", "CVE-2026-142748"]
+from pydantic import Field
+
+PossibleCve = Annotated[str, Field(pattern=r"^(?:CVE-[0-9]{4}-[0-9]{4,}|)$", max_length=32)]
 
 
 # (Семейство Windows, основная сборка) → минимальная исправленная ревизия IIS.
