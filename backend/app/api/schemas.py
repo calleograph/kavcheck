@@ -20,6 +20,7 @@ from ..inventory.os_assessment import PossibleCve
 from ..inventory.geography import GeoFilters, RulePreview
 from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
 from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
+from ..pentest.service_inventory import ServiceFilters
 from ..services.logq import OutboxColumns
 from ..roles import ROLE_PATTERN
 from ..services.components import ComponentColumns
@@ -832,7 +833,8 @@ class QuickHunt(Params):
 class QuickPentest(Params):
     """Результаты Pentest: задание и условия страницы результатов (выбранные адреса, поиск, адрес, порт, сервис, опасность, уверенность, CVE); view=jobs — список заданий."""
     job_id: str = Field(default="", max_length=40)
-    view: Literal["results", "jobs"] = "results"
+    view: Literal["results", "jobs", "services"] = "results"
+    service_filters: ServiceFilters | None = None
     status: str = Field(default="", max_length=120)
     state: str = Field(default="", max_length=80)
     ips: list[str] = Field(default_factory=list, max_length=2000)

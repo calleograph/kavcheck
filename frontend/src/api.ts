@@ -181,6 +181,7 @@ export interface PtFindingDetail extends Omit<PtFindingRow, "service" | "host"> 
   vuln: { known: boolean; kb?: boolean; impact?: string; title?: string; description?: string; severity?: number; exploited?: boolean; cvss?: PtScore | null; all_scores?: PtScore[]; published?: string | null; modified?: string | null; sources?: string[]; ids?: string[]; refs?: string[]; fix?: string; fix_available?: boolean | null; affected?: { vendor: string; product: string; source: string; text: string }[] } }
 export interface PtHostRow { ip: string; host: string; names: string[]; state: string; state_ru: string; ports_n: number; findings_n: number; max_sev: number; max_sev_ru: string; error: string; error_stage: string; scan_ms: number }
 export interface PtPort { proto: string; port: number; service: string; product: string; version: string; extrainfo: string; tunnel: string; cpe: string[]; method: string; conf: number; banner: string; scripts: { id: string; state?: string }[] }
+export type PtObservedService = Pick<PtPort, "port" | "proto" | "service" | "product" | "version" | "method" | "cpe"> & { ip: string };
 export interface PtHostCard { ip: string; names: string[]; job: { id: string; title: string; at: string; status: string; status_ru: string; nmap: string; vdb_rev: string }; state: string; state_ru: string; error: string; error_stage: string; ports: PtPort[];
   findings: { id: number; port: number; proto: string; vuln_key: string; title: string; sev: number; sev_ru: string; score: number | null; exploited: boolean; confidence: PtConfidence; confidence_ru: string; basis_ru: string; product: string; version: string; category_ru?: string; engines_ru?: string[] }[];
   max_sev: number; max_sev_ru: string; history: { job_id: string; title: string; at: string; state: string; state_ru: string; ports_n: number; findings_n: number; max_sev: number; max_sev_ru: string; current: boolean }[];
@@ -578,6 +579,7 @@ export const api = {
     create: (b: Record<string, unknown>) => req<PtJob>("POST", "/pentest/jobs", b),
     jobs: (p: Record<string, string | number | boolean | undefined>) => req<{ items: PtJob[]; total: number }>("GET", `/pentest/jobs${qs(p)}`),
     job: (id: string) => req<PtJobFull>("GET", `/pentest/jobs/${id}`),
+    services: (id: string, p: Record<string, string | number | boolean | undefined>) => req<{ items: PtObservedService[]; total: number }>("GET", `/pentest/jobs/${id}/services${qs(p)}`),
     cancel: (id: string) => req<PtJob>("POST", `/pentest/jobs/${id}/cancel`),
     log: (id: string, p: { after?: number; before?: number; limit?: number; level?: string; engine?: string }) => req<PtLogPage>("GET", `/pentest/jobs/${id}/log${qs(p)}`),
     logUrl: (id: string, fmt: "txt" | "jsonl") => `/api/v1/pentest/jobs/${id}/log/download?fmt=${fmt}`,
