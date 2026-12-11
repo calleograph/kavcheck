@@ -63,7 +63,8 @@ export default function VulnsPage({ ctx }: { ctx: Ctx }) {
   const tab = (["list", "hosts", "products", "checks", "windows"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "list") as Tab;
   const [type, setType] = useKept<"all" | "cve" | "eol">("vulns.type", "all");
   const [eol, setEol] = useState<Awaited<ReturnType<typeof api.eol.summary>> | null>(null);
-  useEffect(() => { if (ctx.current) api.eol.summary("", ctx.all ? "all" : ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id, ctx.all]);
+  const needsEol = tab !== "windows";
+  useEffect(() => { if (needsEol && ctx.current) api.eol.summary("", ctx.all ? "all" : ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id, ctx.all, needsEol]);
   const eolOn = !!eol?.base.include_in_analytics;                 // EOL включён в аналитику — отдельный тип записей рядом с CVE, без двойного подсчёта
   const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming : 0;
   const kind: "all" | "cve" | "eol" = eolOn && sp.get("type") !== "cve" ? type : "cve";

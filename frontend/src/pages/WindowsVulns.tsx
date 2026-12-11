@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { Ctx } from "../App";
 import { qs, req } from "../api";
@@ -46,7 +46,14 @@ export default function WindowsVulns({ ctx }: { ctx: Ctx }) {
     const value = sp.get("w" + key);
     return value && (!key.startsWith("observed_") || isCalendarDate(value)) ? [[key, value]] : [];
   }));
-  const filters = { q, cve, state, cls: cls === "all" ? "" : cls, ...additional, sort, desc };
+  const source = additional.source || "", status = additional.status || "";
+  const [text, setText] = useState({ q, source, status });
+  useEffect(() => {
+    const timer = window.setTimeout(() => setText({ q, source, status }), 250);
+    return () => window.clearTimeout(timer);
+  }, [q, source, status]);
+  const typing = q !== text.q || source !== text.source || status !== text.status;
+  const filters = { ...additional, ...text, cve, state, cls: cls === "all" ? "" : cls, sort, desc };
   const scope = ctx.all ? "all" : ctx.current?.id;
   const list = useInfinite("windows-vulns", [scope, filters], async (offset, limit) => {
     const result = await req<{ items: Row[]; total: number; counts: Counts }>("GET", "/vulnerabilities/windows" + qs({ ...filters, offset, limit }) + (cls === "all" ? "&cls=" : ""), undefined, { sourceId: scope });
@@ -73,8 +80,8 @@ export default function WindowsVulns({ ctx }: { ctx: Ctx }) {
           onFrom={(v) => set("wobserved_from", v)} onTo={(v) => set("wobserved_to", v)} />
       </>} moreActive={Object.keys(additional).length} chips={chips}
       onReset={() => setSp({ tab: "windows", wcls: "all" }, { replace: true })}
-      count={{ n: list.initial || list.error ? null : list.total, noun: ["запись", "записи", "записей"] }}
-      onRefresh={list.reload} refreshing={list.loading} report={{ onClick: () => setReport(true), disabled: list.initial || list.refreshing || !!list.error }} />
+      count={{ n: list.initial || list.error || typing ? null : list.total, noun: ["запись", "записи", "записей"] }}
+      onRefresh={list.reload} refreshing={list.loading} report={{ onClick: () => setReport(true), disabled: list.initial || list.refreshing || typing || !!list.error }} />
     <div className="row tight wrap" role="group" aria-label="Оценка подверженности">
       <button className={`chip ${!state ? "on" : ""}`} type="button" aria-pressed={!state} onClick={() => set("wstate", "")}>Все оценки</button>
       {STATE_KEYS.map((k) => <button key={k} className={`chip ${state === k ? "on" : ""}`} type="button" aria-pressed={state === k}
