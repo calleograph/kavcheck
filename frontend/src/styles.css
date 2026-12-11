@@ -1525,8 +1525,9 @@ tr.xrow:hover > td { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) { .pt-prog.indet i { animation: none; margin-left: 30%; } }
 
 /* CVE Hunt */
+.hunt-wiz > .card:has(.hunt-sug) { position: relative; z-index: 1; }
 .hunt-search { position: relative; }
-.hunt-sug { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); max-height: 340px; overflow-y: auto; }
+.hunt-sug { position: absolute; z-index: var(--z-pop); left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); max-height: 340px; overflow-y: auto; }
 .hunt-sug button { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; width: 100%; text-align: left; padding: 8px 10px; border: 0; background: transparent; border-radius: 7px; font: inherit; cursor: pointer; color: inherit; }
 .hunt-sug button:hover, .hunt-sug button:focus-visible { background: var(--sunken); }
 .hunt-sug .pad { padding: 8px 10px; }

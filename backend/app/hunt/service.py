@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from ipaddress import ip_address
 import uuid
 
 from sqlalchemy import select
@@ -65,10 +66,19 @@ async def preview(db: AsyncSession, crits: list[dict], scope: dict, extra_ports:
     sc = await SC.collect(db, scope, settings, allowed, activity_days)
     plan = T.build(sc["text"], T.Policy.from_settings(settings), T.resolve_name, [(d["ip"], d["name"]) for d in sc["devices"]]) if (sc["text"] or sc["devices"]) else T.Plan()
     plan.addresses = [a for a in plan.addresses if not sc["skip"](a)]
+    rejected = []
+    for row in plan.rejected:
+        try:
+            address = str(ip_address(row["input"]))
+        except ValueError:
+            rejected.append(row)
+            continue
+        if not sc["skip"](address):
+            rejected.append({**row, "exclude_address": address})
     spec, ports = ports_for(crits, extra_ports)
     text = (f"Выбрано {plan.total} адресов" + (f" ({len(sc['devices'])} компьютеров KSC из {sc['sources_n']} источников)" if sc["devices"] else "") + f", {sc['networks_n']} сетей и диапазонов, {len(crits)} критериев поиска, {len(ports)} TCP-портов")
     return {"targets": plan.total, "ksc_hosts": len(sc["devices"]), "sources": sc["sources_n"], "networks": sc["networks_n"], "excluded": sc["excluded_n"], "criteria": len(crits), "ports": ports, "ports_spec": spec,
-            "rejected": plan.rejected[:20], "text": text}
+            "rejected": rejected[:20], "rejected_n": len(rejected), "text": text}
 
 
 def _nse_for(crits: list[dict]) -> list[str]:
