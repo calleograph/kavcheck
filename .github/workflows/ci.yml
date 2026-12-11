@@ -112,26 +112,26 @@ jobs:
           try {
             & ./scripts/windows/Export-KavOsComponents.ps1 -AssetUid $uid -OutFile $file
             $snapshot = Get-Content -LiteralPath $file -Encoding UTF8 -Raw | ConvertFrom-Json
-            if ($snapshot.format -ne 'kavcheck-windows/1' -or $snapshot.computer -ne $env:COMPUTERNAME -or $uid -ne [guid]$snapshot.asset_uid) { throw 'Неверная привязка снимка' }
+            if ($snapshot.format -ne 'kavcheck-windows/1' -or $snapshot.computer -ne $env:COMPUTERNAME -or $uid -ne [guid]$snapshot.asset_uid) { throw 'Snapshot identity mismatch' }
             $rows = $snapshot.items
             $os = Get-CimInstance Win32_OperatingSystem
             $ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR
             $entry = @($rows | Where-Object { $_.kind -eq 'os' -and $_.name -eq 'Windows' })
-            if ($entry.Count -ne 1 -or $entry[0].version -ne "$($os.Version).$ubr" -or $entry[0].status -ne $os.Caption) { throw 'Несовпадение сборки ОС' }
+            if ($entry.Count -ne 1 -or $entry[0].version -ne "$($os.Version).$ubr" -or $entry[0].status -ne $os.Caption) { throw 'OS build mismatch' }
             $svc = Get-CimInstance Win32_Service -Filter "Name='EventLog'"
             $entry = @($rows | Where-Object { $_.kind -eq 'service' -and $_.name -eq $svc.Name })
-            if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].status -ne $svc.State -or $entry[0].start_type -ne $svc.StartMode) { throw 'Несовпадение данных службы' }
+            if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].status -ne $svc.State -or $entry[0].start_type -ne $svc.StartMode) { throw 'Service state mismatch' }
             $dllPath = [Reflection.Assembly]::Load('System.Web, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a').Location
             $dll = $dllPath.Substring("$env:SystemRoot\Microsoft.NET\".Length).Replace('\','/')
             $v = (Get-Item -LiteralPath $dllPath).VersionInfo
             $entry = @($rows | Where-Object { $_.kind -eq 'file' -and $_.name -eq $dll })
-            if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].version -ne "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)") { throw 'Несовпадение версии DLL' }
+            if ($entry.Count -ne 1 -or $entry[0].state -ne 'present' -or $entry[0].version -ne "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)") { throw 'DLL version mismatch' }
             $role = Get-WindowsFeature Web-Server
             $entry = @($rows | Where-Object { $_.kind -eq 'feature' -and $_.name -eq $role.Name })
-            if ($entry.Count -ne 1 -or $entry[0].status -ne [string]$role.InstallState) { throw 'Несовпадение состояния роли' }
-            if ($snapshot.sections.kb -ne 'partial') { throw 'Get-HotFix даёт частичное покрытие' }
+            if ($entry.Count -ne 1 -or $entry[0].status -ne [string]$role.InstallState) { throw 'Server role state mismatch' }
+            if ($snapshot.sections.kb -ne 'partial') { throw 'Get-HotFix coverage must be partial' }
             foreach ($r in $rows) {
-              if (Compare-Object @('kind','name','state','version','status','start_type') @($r.PSObject.Properties.Name)) { throw 'Неожиданные поля наблюдения' }
+              if (Compare-Object @('kind','name','state','version','status','start_type') @($r.PSObject.Properties.Name)) { throw 'Unexpected observation properties' }
             }
           } finally {
             Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
