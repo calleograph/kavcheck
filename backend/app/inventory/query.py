@@ -1,6 +1,7 @@
 """Общий отбор оборудования, документов и лицензий для страниц и отчётов."""
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from datetime import date, timedelta
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InvAsset, InvAssetCity, InvCount, InvDoc, InvDocItem, InvLicAssign, InvLicense, InvLocation, InvPerson, InvProp, InvRef, utcnow
+from ..models import InvAsset, InvAssetCity, InvCount, InvDoc, InvDocItem, InvLicAssign, InvKscUpdates, InvLicense, InvLocation, InvOsComponent, InvPerson, InvProp, InvRef, utcnow
 from ..search import any_of, column_like
 from ..sql_filters import range_where, utc_date_range
 from ..services.settings import InventorySettings
@@ -57,6 +58,7 @@ class Filters(BaseModel):
     loc_detail_q: str = Field(default="", max_length=200)
     city_q: str = Field(default="", max_length=200)
     resp_q: str = Field(default="", max_length=200)
+    installed_component: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)                # через запятую
     type_id: int | None = None
     model_id: int | None = None
@@ -110,6 +112,17 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(select(InvAssetCity.asset_id).where(cities.selection(source_ids), city).correlate(InvAsset).exists())
     if (responsible := column_like(InvPerson.name, f.resp_q)) is not None:
         w.append(InvAsset.resp_id.in_(select(InvPerson.id).where(responsible)))
+    if (component := column_like(InvOsComponent.name, f.installed_component)) is not None:
+        matches = [select(InvOsComponent.asset_id).where(InvOsComponent.asset_id == InvAsset.id,
+                   InvOsComponent.kind != "assessment", InvOsComponent.state == "present", component).exists()]
+        article = f.installed_component.strip().upper()
+        if re.fullmatch(r"KB[0-9]{4,10}", article):
+            matches.append(and_(InvAsset.ksc_link.in_(("auto", "confirmed")), select(InvKscUpdates.host_id).where(
+                InvKscUpdates.source_id == InvAsset.ksc_source_id, InvKscUpdates.host_id == InvAsset.ksc_host_id,
+                InvKscUpdates.articles[article].as_integer().in_((5, 7))).exists()))
+        w.append(or_(*matches))
+        if acc.ksc_source_ids is not None:
+            w.append(or_(InvAsset.ksc_source_id.is_(None), InvAsset.ksc_source_id.in_([uuid.UUID(s) for s in acc.ksc_source_ids])))
     if f.cls:
         w.append(InvAsset.cls.in_([x for x in f.cls.split(",") if x in M.CLS_RU]))
     for col, v in ((InvAsset.type_id, f.type_id), (InvAsset.model_id, f.model_id), (InvAsset.manufacturer_id, f.manufacturer_id), (InvAsset.status_id, f.status_id),

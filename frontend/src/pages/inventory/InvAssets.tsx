@@ -32,6 +32,7 @@ const ASSET_COLUMNS = [
   ["loc_detail_q", "Уточнение местоположения", 200],
   ["city_q", "Учётный город", 200],
   ["resp_q", "Ответственный", 200],
+  ["installed_component", "Установленный компонент Windows или номер KB", 200],
   ["warranty_from", "Гарантия", "date", "warranty_to"],
 ] as const;
 

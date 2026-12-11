@@ -540,10 +540,10 @@ async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: d
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
     params["scope_ids"] = list(acc.scope_ids)
-    if params["view"] in ("hardware", "software"):
+    if params["view"] in ("hardware", "software", "os_components"):
         params["_tech_source_ids"] = sorted(acc.ksc_source_ids) if acc.ksc_source_ids is not None else None
     params["_asset_cities"] = params["view"] in ("registry", "computers")
-    if (params["owner_missing"] or params["ksc_source_id"] or params["city_q"] or params["_asset_cities"]) and acc.ksc_source_ids is not None:
+    if (params["installed_component"] or params["owner_missing"] or params["ksc_source_id"] or params["city_q"] or params["_asset_cities"]) and acc.ksc_source_ids is not None:
         params["owner_source_ids"] = sorted(acc.ksc_source_ids)
     if params["owner_missing"] and acc.can("people"):
         params["_owner_candidates"] = True

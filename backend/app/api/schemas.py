@@ -14,6 +14,7 @@ from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..employee_protection.filters import DiagnosticColumns
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns
+from ..inventory.os_components import ComponentFilters
 from ..inventory.geography import GeoFilters, RulePreview
 from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
 from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
@@ -706,8 +707,9 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
 
 class QuickInv(Params):
     """Инвентаризация: вид отчёта и отбор страницы (те же параметры, что у списка оборудования); scope_ids проставляет сервер (область учёта пользователя)."""
-    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
+    view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|os_components|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
     q: str = Field(default="", max_length=300)
+    os_component_filters: ComponentFilters | None = None
     asset_sort: str = Field(default="", max_length=42)
     asset_desc: bool = False
     registry_sort: str = Field(default="", max_length=20)
@@ -718,6 +720,7 @@ class QuickInv(Params):
     loc_detail_q: str = Field(default="", max_length=200)
     city_q: str = Field(default="", max_length=200)
     resp_q: str = Field(default="", max_length=200)
+    installed_component: str = Field(default="", max_length=200)
     cls: str = Field(default="", max_length=200)
     type_id: int | None = None
     model_id: int | None = None

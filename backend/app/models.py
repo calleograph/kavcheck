@@ -2425,3 +2425,33 @@ class KesPatchEvent(Base):
     group_name: Mapped[str] = mapped_column(String(512), nullable=False)
     last_connected: Mapped[datetime | None] = mapped_column(UTCDateTime)
     online: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class InvOsSnapshot(Base):
+    __tablename__ = "inv_os_snapshots"
+    asset_id: Mapped[int] = mapped_column(ForeignKey("inv_assets.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    computer: Mapped[str] = mapped_column(String(255))
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    sections: Mapped[dict] = mapped_column(JSONType)
+    digest: Mapped[str] = mapped_column(String(64))
+
+
+class InvOsComponent(Base):
+    __tablename__ = "inv_os_components"
+    asset_id: Mapped[int] = mapped_column(ForeignKey("inv_os_snapshots.asset_id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    kind: Mapped[str] = mapped_column(String(10), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    state: Mapped[str] = mapped_column(String(10))
+    version: Mapped[str] = mapped_column(String(100))
+    version_rank: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(150))
+    start_type: Mapped[str] = mapped_column(String(40))
+
+
+class InvKscUpdates(Base):
+    """Последнее успешное чтение WUS по связанному компьютеру KSC."""
+    __tablename__ = "inv_ksc_updates"
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    read_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    articles: Mapped[dict] = mapped_column(JSONType, nullable=False)

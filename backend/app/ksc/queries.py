@@ -305,6 +305,7 @@ FEATURE_OBJECTS = {
     "users": ("hst_user_visited", "ak_users", "v_akpub_host"),
     "hardware": ("hst_hwinv_dev", "hwinv_dev_name", "hwinv_dev_descr", "hwinv_dev_manuf", "v_akpub_host"),
     "inventory_network": ("v_akpub_host",),
+    "windows_updates": ("v_akpub_wus_upd_host_state_vuln", "v_akpub_wus_upd_revision_vuln"),
 }
 
 
@@ -333,3 +334,13 @@ WHERE a.tmVirusFoundTime >= %(start)s AND a.tmVirusFoundTime < %(end)s
 AND (%(first)s = 1 OR a.tmVirusFoundTime > %(cursor)s OR (a.tmVirusFoundTime = %(cursor)s
 AND (a.nEventVirus > %(event)s OR (a.nEventVirus = %(event)s AND a.nHostId > %(host)s))))
 ORDER BY a.tmVirusFoundTime, a.nEventVirus, a.nHostId OFFSET 0 ROWS FETCH NEXT %(limit)s ROWS ONLY"""
+
+
+def installed_windows_updates(ids):
+    """Установленные обновления по состоянию WUS. Курсор задаёт порядок чтения."""
+    return f"""SELECT s.nID AS cursor_id, s.nHostID AS host_id, r.strMSKB AS kb, s.nInstallState AS state
+FROM dbo.v_akpub_wus_upd_host_state_vuln s
+JOIN dbo.v_akpub_wus_upd_revision_vuln r ON r.nRevisionID = s.nRevisionID
+WHERE s.nHostID IN ({ids_list(ids)}) AND s.nSource = 1 AND s.nInstallState IN (5,7)
+AND r.strMSKB IS NOT NULL AND s.nID > %(cursor)s
+ORDER BY s.nID OFFSET 0 ROWS FETCH NEXT %(n)s ROWS ONLY"""

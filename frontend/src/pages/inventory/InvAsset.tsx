@@ -11,11 +11,12 @@ import { useToast } from "../../components/Toast";
 import { BackLink, Empty, SkelRows, Tabs, TagInput } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { AssetSearch, InvZoneSelect, KscBadge, Kv, LocationPicker, PersonPicker, PropField, RefSelect, StBadge, refsOf, shortLabel, useInv } from "./InvBits";
+import InvOsComponents from "./InvOsComponents";
 import InvGeoCard from "./InvGeoCard";
 import { useInvReport } from "./InvReport";
 import { FieldError, inv, type Asset, type AssetCard, type AssetInfra, type Hist, type Tech } from "./invApi";
 
-type Tab = "main" | "place" | "tech" | "infra" | "soft" | "parts" | "docs" | "history" | "files";
+type Tab = "main" | "place" | "tech" | "infra" | "soft" | "os_components" | "parts" | "docs" | "history" | "files";
 const PEOPLE: [keyof Asset & string, string][] = [["user_id", "Пользователь"], ["owner_id", "Владелец"], ["resp_id", "Ответственный"], ["mol_id", "Материально ответственное лицо"], ["it_id", "Ответственный ИТ-специалист"]];
 const COMPUTER_CLASSES = ["workstation", "laptop", "server", "vm"];
 
@@ -23,7 +24,7 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   const { id } = useParams(); const aid = Number(id);
   const { meta, can } = useInv();
   const [sp, setSp] = useSearchParams();
-  const tab = ((["main", "place", "tech", "infra", "soft", "parts", "docs", "history", "files"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "main") as Tab;
+  const tab = ((["main", "place", "tech", "infra", "soft", "os_components", "parts", "docs", "history", "files"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "main") as Tab;
   const [a, setA] = useState<AssetCard | null>(null); const [err, setErr] = useState("");
   const [edit, setEdit] = useState(false);
   const [tech, setTech] = useState<Tech | null>(null); const [techErr, setTechErr] = useState("");
@@ -54,18 +55,19 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
           {a.can.docs && <select className="btn-select" value="" aria-label="Сформировать документ" onChange={(e) => e.target.value && nav(`/inventory/docs/new?kind=${e.target.value}&ids=${a.id}`)}>
             <option value="">Сформировать документ…</option>{docKinds.map((k) => <option key={k} value={k}>{meta.doc_short[k]}</option>)}</select>}
           <a className="btn" href={inv.labelsUrl([a.id])} target="_blank" rel="noopener"><Icon name="file" size={16} />Этикетка</a>
-          <button className="btn primary" onClick={() => rep.open(["card"], { asset_id: a.id, ids: [a.id] })} title="Карточка учётной единицы: XLSX, PDF, HTML (вкладками)"><Icon name="download" size={16} />Отчёт</button>
+          {tab !== "os_components" && <button className="btn primary" onClick={() => rep.open(["card"], { asset_id: a.id, ids: [a.id] })} title="Карточка учётной единицы: XLSX, PDF, HTML (вкладками)"><Icon name="download" size={16} />Отчёт</button>}
         </div>
       </div>
       {edit ? <AssetForm initial={a} onCancel={() => setEdit(false)} onSaved={(x) => { setA(x); setEdit(false); show("Сохранено"); }} /> : <>
         <Tabs<Tab> scrollable label="Сведения об оборудовании" value={tab} onChange={go} items={[{ id: "main", label: "Учётные сведения" }, { id: "place", label: "Расположение и ответственные" },
-          { id: "tech", label: "Техника (KSC)" }, ...(a.has_infra || ["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
+          { id: "tech", label: "Техника (KSC)" }, ...(a.has_infra || ["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, ...(COMPUTER_CLASSES.includes(a.cls) ? [{ id: "os_components" as Tab, label: "Компоненты ОС" }] : []), { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
           { id: "docs", label: "Документы", count: a.docs.length || undefined }, { id: "history", label: "История" }, { id: "files", label: "Вложения", count: a.files.length || undefined }]} />
         {tab === "main" && <MainTab a={a} reload={load} />}
         {tab === "place" && <PlaceTab a={a} reload={load} />}
         {tab === "tech" && <TechTab a={a} tech={tech} err={techErr} reload={() => { loadTech(); void load(); }} ctx={ctx} show={show} />}
         {tab === "infra" && <InfraTab a={a} />}
         {tab === "soft" && <SoftTab a={a} tech={tech} err={techErr} />}
+        {tab === "os_components" && COMPUTER_CLASSES.includes(a.cls) && <InvOsComponents key={a.id} asset={a} />}
         {tab === "parts" && <PartsTab a={a} reload={load} show={show} />}
         {tab === "docs" && <DocsTab a={a} />}
         {tab === "history" && <HistoryTab a={a} />}
@@ -220,7 +222,7 @@ function SoftTab({ a, tech, err }: { a: AssetCard; tech: Tech | null; err: strin
     <div className="stack">
       <div className="card"><div className="card-head"><h2>Лицензии</h2><div className="spacer" /><Link className="btn mini" to="/inventory/licenses">Все лицензии</Link></div>
         {a.licenses.length ? <ul className="inv-list">{a.licenses.map((l) => <li key={l.assign_id}><Link to={`/inventory/licenses/${l.id}`}>{l.name}</Link><span className="muted small">назначена {fmtDate(l.at)}, {l.by}</span></li>)}</ul> : <p className="muted small">Лицензии не назначены.</p>}</div>
-      <div className="card flush"><div className="card-head"><h2>Установленное ПО (KSC)</h2><div className="spacer" />{tech?.software && <div className="input-icon w-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Программа или производитель" aria-label="Фильтр программ" /></div>}</div>
+      <div className="card flush"><div className="card-head"><h2>Установленное ПО (KSC)</h2><div className="spacer" />{COMPUTER_CLASSES.includes(a.cls) && <Link className="btn mini" to={`/inventory/assets/${a.id}?tab=os_components`}>Компоненты ОС</Link>}{tech?.software && <div className="input-icon w-search"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Программа или производитель" aria-label="Фильтр программ" /></div>}</div>
         {!a.ksc_host_id ? <p className="muted small pad">Карточка не связана с компьютером KSC.</p> : err ? <p className="field-err pad">{err}</p> : !tech ? <SkelRows rows={4} cols={3} /> : !tech.software ? <p className="muted small pad">{tech.error ?? "Нет сведений."}</p> :
           <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Программа</th><th>Версия</th><th className="hide-sm">Производитель</th><th className="hide-sm">Установлена</th></tr></thead>
             <tbody>{sw.slice(0, 1500).map((s, i) => <tr key={i}><td>{s.name}</td><td className="mono small">{s.version}</td><td className="hide-sm small">{s.publisher}</td><td className="hide-sm nowrap small">{fmtDate(s.install_date)}</td></tr>)}</tbody></StaticTable></div>}

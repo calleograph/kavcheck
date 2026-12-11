@@ -24,7 +24,11 @@ from ..services.resources import RES
 from .quick import Ctx, col, metric
 from .quick_inventory_geo import ADDRESS_SCOPE, observation_tables, rules_table, table
 
-TITLE = {"overview": "Обзор оборудования", "registry": "Реестр ИТ-оборудования", "computers": "Реестр компьютеров и серверов", "card": "Карточка учётной единицы", "by_person": "Оборудование по сотрудникам",
+OS_KINDS = {"assessment": "Оценка по CVE", "feature": "Роли и компоненты", "service": "Службы", "os": "Операционная система", "kb": "Обновления KB", "file": "Системные файлы"}
+OS_STATES = {"present": "Присутствует", "absent": "Отсутствует", "unknown": "Нет сведений"}
+OS_COLUMNS = {"kind": "Раздел", "name": "Компонент", "state": "Наличие компонента", "version": "Версия", "status": "Состояние", "start_type": "Тип запуска"}
+
+TITLE = {"os_components": "Компоненты ОС", "overview": "Обзор оборудования", "registry": "Реестр ИТ-оборудования", "computers": "Реестр компьютеров и серверов", "card": "Карточка учётной единицы", "by_person": "Оборудование по сотрудникам",
          "by_resp": "Оборудование по ответственным", "by_location": "Оборудование по местоположениям", "stock": "Оборудование на складе", "repair": "Оборудование в ремонте",
          "warranty": "Оборудование с истекающей гарантией", "writtenoff": "Списанное и выведенное из эксплуатации оборудование", "cost": "Стоимость оборудования",
          "owner_history": "История принадлежности оборудования", "moves": "История перемещений", "hardware": "Аппаратная конфигурация компьютеров", "software": "Реестр установленного ПО",
@@ -69,7 +73,7 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
 
 def _cond(p: dict) -> list[dict]:
     out = []
-    labels = {"q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
+    labels = {"installed_component": "Установленный компонент Windows или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
               "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "city_q": "Учётный город",
               "resp_q": "Ответственный", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
               "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
@@ -81,6 +85,14 @@ def _cond(p: dict) -> list[dict]:
             elif k == "st":
                 v = "действующее" if v == "active" else ", ".join(M.ST_RU.get(x, x) for x in str(v).split(","))
             out.append({"label": lb, "text": str(v)})
+    if p.get("view") == "os_components":
+        filters = p.get("os_component_filters") or {}
+        source = {"local": "Локальный снимок Windows", "ksc": "Kaspersky Security Center"}.get(filters.get("evidence_source"), "Автоматически")
+        out.append({"label": "Выбор источника", "text": source})
+        for key, label in {"q": "Поиск", **OS_COLUMNS}.items():
+            if value := filters.get(key):
+                names = OS_KINDS if key == "kind" else OS_STATES if key == "state" else {}
+                out.append({"label": label, "text": names.get(value, value)})
     if p.get("ids"):
         out.append({"label": "Выбрано вручную", "text": f"{len(p['ids'])} карточек"})
     if p.get("exclude_ids"):
@@ -406,6 +418,33 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 total = sum(r["cost"] or 0 for r in data)
                 metrics = [metric("cost", "Общая стоимость, ₽", C.money_str(int(total * 100))), metric("rows", "Единиц", len(data)), metric("nocost", "Без стоимости", sum(1 for r in data if r["cost"] is None), "", "warn")]
                 notes.append("Учитывается действующее оборудование (кроме списанного, выведенного и утраченного). Стоимость — из учётных карточек.")
+
+        elif view == "os_components":
+            from ..inventory.os_components import ComponentFilters, select_rows
+
+            aid = p.get("asset_id")
+            if not aid or "_tech_source_ids" not in p:
+                raise KscError("params", "Откройте отчёт из карточки оборудования")
+            scope = [InvAsset.id == aid]
+            if (location := acc.asset_filter()) is not None:
+                scope.append(location)
+            if (sources := p["_tech_source_ids"]) is not None:
+                scope.append(or_(InvAsset.ksc_source_id.is_(None), InvAsset.ksc_source_id.in_([UUID(sid) for sid in sources])))
+            asset = await db.scalar(select(InvAsset).where(*scope))
+            if asset is None:
+                raise KscError("no_data", "Карточка недоступна")
+            filters = ComponentFilters.model_validate(p.get("os_component_filters") or {})
+            result = await select_rows(db, aid, filters, 0, 20 if ctx.light else ctx.max_rows)
+            selection_total = result["total"]
+            if not ctx.light and selection_total > ctx.max_rows:
+                raise KscError("too_many_rows", f"Под условия подходит {selection_total} записей. Уточните фильтры отчёта.")
+            data = [{**r, "kind": OS_KINDS.get(r["kind"], r["kind"]), "state": OS_STATES[r["state"]]} for r in result["items"]]
+            sub = " · ".join(filter(None, (asset.inv_no, result["computer"] or asset.name, result["source"], result["observed_at"])))
+            tables.append({"id": "rows", "title": TITLE[view], "columns": [col(k, v) for k, v in OS_COLUMNS.items()], "rows": data})
+            notes = ["Охват сбора по разделам. Состояние «Отсутствует» требует явного результата проверки."]
+            coverage = {"ok": "собрано", "partial": "частично", "unknown": "нет сведений"}
+            notes.extend(f"{OS_KINDS[k]} — {coverage[v]}." for k, v in result["sections"].items())
+            metrics = [metric("rows", "Записей", selection_total)]
 
         elif view == "card":
             from .quick_infra import asset_tables

@@ -230,7 +230,7 @@ export const inv = {
 };
 
 /** Параметры отбора списка оборудования: адресная строка ↔ запрос (один набор для списка, группировки, массовых операций и отчёта). */
-export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "city_q", "resp_q", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
+export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "city_q", "resp_q", "installed_component", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
 export const money = (k: number | null | undefined) => (k === null || k === undefined ? "" : `${(k / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`);
 
 export interface NetscanJob { id: string; title: string; targets: string; targets_n: number; status: string; stage_ru: string; pct: number; hosts_up: number; created_by: string; created_at: string; finished_at: string | null; ingested: boolean; stats: Record<string, number> }

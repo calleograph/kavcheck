@@ -44,8 +44,8 @@ def job_out(j: ReportJob) -> dict:
 
 def _scoped_inventory_report(j: ReportJob) -> bool:
     p = j.params or {}
-    return j.kind == "quick_inv" and (p.get("view") in ("overview", "hardware", "software") or p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE
-                                     or p.get("owner_missing") or p.get("ksc_source_id"))
+    return j.kind == "quick_inv" and (p.get("view") in ("overview", "hardware", "software", "os_components") or p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE
+                                     or p.get("installed_component") or p.get("owner_missing") or p.get("ksc_source_id"))
 
 
 def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory: Access | None = None) -> bool:
@@ -73,11 +73,11 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
                 # До исправления файл мог включать документы и инвентаризации из другой области.
                 if p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE and not p.get("_document_scope_checked"):
                     return False
-        if p.get("view") in ("hardware", "software") and not (su.is_admin or su.all_sources):
+        if p.get("view") in ("hardware", "software", "os_components") and not (su.is_admin or su.all_sources):
             saved = p.get("_tech_source_ids")
             if saved is None or not set(saved) <= su.source_ids:
                 return False
-        if (p.get("owner_missing") or p.get("ksc_source_id") or p.get("city_q") or p.get("_asset_cities")) and not (su.is_admin or su.all_sources):
+        if (p.get("installed_component") or p.get("owner_missing") or p.get("ksc_source_id") or p.get("city_q") or p.get("_asset_cities")) and not (su.is_admin or su.all_sources):
             ids = p.get("owner_source_ids")
             if ids is None or not set(ids) <= su.source_ids:
                 return False

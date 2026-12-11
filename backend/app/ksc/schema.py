@@ -8,7 +8,7 @@ from .driver import ConnParams, KscError, Session
 
 FEATURE_TITLES = {"hosts": "Компьютеры и активность", "software": "Реестр установленного ПО", "protection": "Состояние защиты",
                   "vulnerabilities": "Уязвимости (KSC)", "events": "События безопасности", "detections": "История срабатываний", "users": "Пользователи устройств", "hardware": "Оборудование устройств",
-                  "inventory_network": "Сетевые сведения для инвентаризации"}
+                  "inventory_network": "Сетевые сведения для инвентаризации", "windows_updates": "Установленные обновления Windows"}
 
 
 def diagnose(params: ConnParams) -> dict:

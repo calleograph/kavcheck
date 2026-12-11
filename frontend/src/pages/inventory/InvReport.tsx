@@ -47,6 +47,7 @@ export const REPORT_VIEWS: ReportView[] = [
 ];
 
 const CONTEXT_VIEWS: ReportView[] = [
+  { view: "os_components", title: "Компоненты ОС", hint: "состав Windows и состояние компонентов по последнему снимку", group: "Инвентаризация" },
   { view: "overview", title: "Обзор оборудования", hint: "состав, контрольные показатели, документы и последние изменения", group: "Реестры" },
   { view: "geography_card", title: "География карточки оборудования", hint: "город, исходные наблюдения и предложения по карточке", group: "Инфраструктура" },
   { view: "geography_rules", title: "Правила принадлежности", hint: "приоритеты, условия и предлагаемые учётные значения", group: "Инфраструктура" },
