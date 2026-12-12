@@ -1904,6 +1904,7 @@ svg.hier-g { display: block; user-select: none; -webkit-user-select: none; }
 .qa-main > .qa-head:first-child { margin-top: 0; }
 .qa-head h2, .qa-recent h2 { font-size: var(--fs-lg); margin: 0; }
 .qa-head .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.qa-head a, .qa-footer a { color: var(--accent-hover); }
 .qa-footer { padding-block: 12px; border-top: 1px solid var(--line); }
 .qa-tiles, .qa-grid, .qa-rl { list-style: none; padding: 0; margin: 0; }
 .qa-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(264px, 31%), 1fr)); gap: 8px; }

@@ -38,7 +38,7 @@ const { chromium } = require("playwright");
     });
     const button = name => page.getByRole("button", { name, exact: true });
     const ready = () => page.getByText("Компьютеры без антивируса").waitFor();
-    await page.goto(process.env.KC_URL || "http://127.0.0.1:4173");
+    await page.goto(process.env.KC_URL ?? "http://127.0.0.1:44920");
     await ready();
     await button("Скрыть боковое меню").click();
     await page.reload();
