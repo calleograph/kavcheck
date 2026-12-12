@@ -15,7 +15,7 @@ from ..inventory import core as C
 from ..inventory import counting as K
 from ..inventory import model as M
 from ..inventory.query import CountColumns, RegistryOrder, count_order, count_where
-from ..models import InvAsset, InvCount, InvCountItem, InvLocation, InvPerson, utcnow
+from ..models import InvCount, InvCountItem, InvLocation, InvPerson, utcnow
 from .inv import Ix, audit, inv_ctx
 
 router = APIRouter(prefix="/inv", tags=["inventory"])
@@ -108,30 +108,21 @@ async def start(cid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(
     return {"expected": n}
 
 
+class ItemPage(K.CountItemFilters):
+    diff: bool = False
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=200, ge=1, le=2000)
+
+
 @router.get("/counts/{cid}/items")
-async def items(cid: int, state: str = Query("", max_length=80), location: int | None = None, diff: bool = False, q: str = Query("", max_length=200),
-                offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=2000), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    """Строки: по состоянию, по ожидаемому местоположению (location), только расхождения (diff)."""
+async def items(cid: int, filters: Annotated[ItemPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     c = await _count(db, ix, cid)
-    w = [InvCountItem.count_id == c.id]
-    if state:
-        w.append(InvCountItem.state.in_(state.split(",")))
-    if location is not None:
-        w.append((InvCountItem.exp_location_id == location) | (InvCountItem.found_location_id == location))
-    if diff:
-        w.append(InvCountItem.state.in_(("moved", "extra", "unknown", "missing")) | ((InvCountItem.found_user_id.is_not(None)) & ((InvCountItem.exp_user_id.is_(None)) | (InvCountItem.found_user_id != InvCountItem.exp_user_id))))
-    if q.strip():
-        from ..search import column_like  # noqa: PLC0415
-
-        conds = [x for x in (column_like(InvCountItem.code, q.strip()),) if x is not None]
-        conds.append(InvCountItem.asset_id.in_(select(InvAsset.id).where(column_like(InvAsset.search, q.strip()))))
-        from sqlalchemy import or_  # noqa: PLC0415
-
-        w.append(or_(*conds))
-    total = (await db.execute(select(func.count()).select_from(InvCountItem).where(*w))).scalar_one()
-    rows = list((await db.execute(select(InvCountItem).where(*w).order_by(InvCountItem.found_at.desc().nulls_last(), InvCountItem.id).offset(offset).limit(limit))).scalars())
+    w, order = K.item_selection(filters, diff=filters.diff)
+    w.append(InvCountItem.count_id == c.id)
+    total = await db.scalar(select(func.count()).select_from(InvCountItem).where(*w))
+    rows = list(await db.scalars(select(InvCountItem).where(*w).order_by(*order).offset(filters.offset).limit(filters.limit)))
     locs, people = await K.names(db, rows)
-    return {"items": [K.item_out(it, locs, people) for it in rows], "total": total, "offset": offset, "limit": limit}
+    return {"items": [K.item_out(it, locs, people) for it in rows], "total": total, "offset": filters.offset, "limit": filters.limit}
 
 
 class ScanBody(BaseModel):

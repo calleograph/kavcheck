@@ -22,7 +22,7 @@ from .os_assessment import PossibleCve
 
 REPORTS_WITH_DOCUMENT_SCOPE = {"docs", "repair", "card", "count", "count_diff", "count_registry", "people", "infra_objects"}
 
-ASSET_SORT = {"inv_no": InvAsset.inv_no, "name": InvAsset.name, "hostname": InvAsset.hostname, "serial": InvAsset.serial,
+ASSET_SORT = {"inv_no": InvAsset.inv_no, "name": InvAsset.name, "hostname": InvAsset.hostname, "serial": func.lower(func.trim(InvAsset.serial)),
               "updated": InvAsset.updated_at, "created": InvAsset.created_at, "warranty": InvAsset.warranty_until,
               "cost": InvAsset.cost, "purchase": InvAsset.purchase_date, "cls": InvAsset.cls, "status": InvAsset.st_cls}
 
@@ -49,6 +49,26 @@ async def asset_order(db: AsyncSession, sort: str, desc: bool, access: C.Access)
         elif prop_type:
             order = func.lower(value.as_string())
     return [(order.desc() if desc else order.asc()).nulls_last(), A.id]
+
+Quality = Literal["", "complete", "incomplete", "no_serial", "duplicate_serial", "no_cost"]
+QUALITY_RU = {"complete": "Основные поля заполнены", "incomplete": "Не заполнены основные поля",
+              "no_serial": "Без серийного номера (кроме ВМ)", "duplicate_serial": "Повтор серийного номера у действующих",
+              "no_cost": "Не указана стоимость"}
+
+
+def quality_conditions(acc: C.Access) -> dict:
+    """Обзор и реестр. Совпадения проверяем среди всех доступных действующих карточек до отбора класса."""
+    a = InvAsset
+    serial = func.lower(func.trim(a.serial))
+    missing = and_(a.cls != "vm", serial == "")
+    incomplete = or_(missing, a.location_id.is_(None), a.resp_id.is_(None))
+    active = a.st_cls.in_(M.ST_ACTIVE)
+    repeats = select(serial).where(active, serial != "").group_by(serial).having(func.count() > 1).correlate(None)
+    if (scope := acc.asset_filter()) is not None:
+        repeats = repeats.where(scope)
+    return {"complete": ~incomplete, "incomplete": incomplete, "no_serial": missing, "no_cost": a.cost.is_(None),
+            "duplicate_serial": and_(active, serial.in_(repeats))}
+
 
 class Filters(BaseModel):
     """Отбор реестра — общий для списка, группировки, массовых операций и отчётов (тот же набор параметров передаётся в конструктор отчёта)."""
@@ -83,6 +103,7 @@ class Filters(BaseModel):
     transit: bool = False
     no_owner: bool = False
     owner_missing: bool = False
+    quality: Quality = ""
     no_resp: bool = False
     stale: bool = False
     parent: int | None = None
@@ -173,6 +194,8 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
         w.append(and_(InvAsset.user_id.is_(None), InvAsset.owner_id.is_(None)))
     if f.owner_missing:
         w.append(InvAsset.owner_id.is_(None))
+    if f.quality:
+        w.append(quality_conditions(acc)[f.quality])
     if f.no_resp:
         w.append(InvAsset.resp_id.is_(None))
     if f.stale:

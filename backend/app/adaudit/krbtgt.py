@@ -67,9 +67,9 @@ async def snapshot(db, run: AdAuditRun) -> dict:
 
 
 async def finding(db, run: AdAuditRun, *, q="", ou="", code="", severity="", status="", category="",
-                  decision="", carried=False, state="", cols: FindingColumns | None = None) -> dict | None:
+                  decision="", carried=False, fresh=False, reopened=False, state="", cols: FindingColumns | None = None) -> dict | None:
     # Нарушение относится ко всему домену, поэтому исключения отдельных OU и групп его не скрывают.
-    if (clean(ou) or category or state or carried or code not in ("", CODE)
+    if (clean(ou) or category or state or carried or fresh or reopened or code not in ("", CODE)
             or severity not in ("", "critical", "high_or_critical") or status not in ("", "violation")
             or decision not in ("", "open", "unresolved")):
         return None

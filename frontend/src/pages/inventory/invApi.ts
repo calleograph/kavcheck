@@ -71,9 +71,10 @@ export interface License {
 }
 export interface LicenseCard extends License { assignments: { id: number; asset_id: number | null; asset: string; ksc: boolean; person_id: number | null; person: string; at: string; by: string; note: string }[]; files: FileRow[]; usage: Record<string, unknown>; can_key: boolean }
 export interface Install { source_id: string; source: string; host_id: number; name: string; product: string; version: string; assigned: boolean; asset_id: number | null; inv_no: string }
+type CardChecks = { incomplete: number; no_serial: number; duplicate_serial: number; no_cost: number };
 export interface Overview {
-  stats: { total: number; active: number; cost: number; cost_text: string; warranty_soon: number; no_owner: number; no_location: number; no_resp: number; computers: number; ksc_linked: number; ksc_unlinked: number; ksc_lost: number; in_transit: number; stale: number };
-  by_cls: { cls: string; name: string; n: number }[]; by_st: { st: string; name: string; n: number }[]; licenses_soon: number; licenses_expired: number; docs_open: { kind: string; name: string; n: number }[]; repair_open: number; repair_long: number; transit_late: number; counts_open: number;
+  stats: CardChecks & { complete: number; total: number; active: number; cost: number; cost_text: string; warranty_soon: number; no_owner: number; no_location: number; no_resp: number; computers: number; ksc_linked: number; ksc_unlinked: number; ksc_lost: number; in_transit: number; stale: number };
+  by_cls: (CardChecks & { cls: string; name: string; n: number })[]; by_st: { st: string; name: string; n: number }[]; licenses_soon: number; licenses_expired: number; docs_open: { kind: string; name: string; n: number }[]; repair_open: number; repair_long: number; transit_late: number; counts_open: number;
   recent: { at: string; by: string; kind: string; title: string; asset_id: number; inv_no: string; name: string; doc_id: number | null }[]; ksc_sources: number; cfg: { warranty_days: number; license_days: number; stale_days: number };
 }
 export interface Group { id: number | string | null; name: string; n: number; cost: number; cost_text: string }
@@ -230,7 +231,11 @@ export const inv = {
 };
 
 /** Параметры отбора списка оборудования: адресная строка ↔ запрос (один набор для списка, группировки, массовых операций и отчёта). */
-export const FILTER_KEYS = ["q", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "city_q", "resp_q", "installed_component", "possible_cve", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
+export const QUALITY: Record<string, string> = {
+  complete: "Основные поля заполнены", incomplete: "Не заполнены основные поля", no_serial: "Без серийного номера (кроме ВМ)",
+  duplicate_serial: "Повтор серийного номера у действующих", no_cost: "Не указана стоимость",
+};
+export const FILTER_KEYS = ["q", "quality", "inv_no_q", "asset_name_q", "serial_q", "loc_detail_q", "city_q", "resp_q", "installed_component", "possible_cve", "cls", "type_id", "model_id", "manufacturer_id", "status_id", "st", "location", "no_location", "person", "role", "dept_id", "branch_id", "zone_id", "supplier_id", "ksc", "ksc_source_id", "warranty", "warranty_from", "warranty_to", "transit", "no_owner", "owner_missing", "no_resp", "stale", "parent"] as const;
 export const money = (k: number | null | undefined) => (k === null || k === undefined ? "" : `${(k / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`);
 
 export interface NetscanJob { id: string; title: string; targets: string; targets_n: number; status: string; stage_ru: string; pct: number; hosts_up: number; created_by: string; created_at: string; finished_at: string | null; ingested: boolean; stats: Record<string, number> }

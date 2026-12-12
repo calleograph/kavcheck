@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from datetime import date
 
 from sqlalchemy import select
 
@@ -62,12 +61,33 @@ def _acc_row(a: A, at, fcount: dict[str, list[str]]) -> dict:
 
 def _find_row(row, at) -> dict:
     f, d, ou, en, locked, expires = row
-    exp = d is not None and d.state == "exception" and d.due is not None and d.due < date.today()
+    exp = Q.expired(d)
     st = Q.account_state(en, locked, expires, at)
     return {"severity_ru": K.SEV_RU.get(f.severity, f.severity), "login": f.login, "name": f.name, "ou": ou or "", "acc_state": st, "category_ru": K.CATEGORY_RU.get(f.category, f.category), "title": f.title,
             "status_ru": K.STATUS_RU.get(f.status, f.status), "basis": f.basis, "first_seen": _d(f.first_seen), "runs_n": f.runs_n,
             "decision": (DEC_RU.get(d.state, d.state) + (" (срок исключения истёк)" if exp else "")) if d else "решения нет", "owner": d.owner if d else "", "due": d.due.isoformat() if d and d.due else "",
             "comment": d.comment if d else "", "code": f.code, "sev_rank": f.sev_rank}
+
+
+def _workload_table(run, findings, *, domain, has_previous):
+    # Берём решения из уже отобранных строк отчёта, чтобы параллельная правка не изменила итоги.
+    def groups():
+        for row in findings:
+            if not isinstance(row, dict):  # KRBTGT учитывается отдельно.
+                f, d = row[:2]
+                decision = "open" if not d or Q.expired(d) else d.state
+                yield f.severity, decision, 1, int(f.runs_n > 1), int(d is not None and Q.fixed_before_run(d, run))
+
+    w = Q.workload(groups(), has_previous=has_previous, domain=domain is not None)
+    rows = [{"group": "Важность нерешённых", "label": label.capitalize(), "n": w["severity"][key]} for key, label in K.SEV_RU.items()]
+    rows += [{"group": "Решение", "label": label, "n": w[key]} for key, label in (
+        ("open", "Открыты, включая истёкшие исключения"), ("in_progress", "В работе"),
+        ("fixed", "Отмечены устранёнными, но есть в проверке"), ("exception", "Действующие исключения"))]
+    rows += [{"group": "Нерешённые по учётным записям", "label": label, "n": w[key]}
+             for key, label in (("fresh", "Новые"), ("carried", "Повторные"), ("reopened", "Обнаружены после отметки об устранении")) if w[key] is not None]
+    note = "Новые и повторные замечания не включают доменную проверку KRBTGT." if has_previous else "Без предыдущей проверки новые замечания не определяются."
+    return {"id": "workload", "title": "Разбор замечаний", "note": note,
+            "columns": [col("group", "Разрез"), col("label", "Показатель"), col("n", "Замечаний", "num")], "rows": rows}
 
 
 async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
@@ -125,6 +145,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
         event_cols = EventColumns.model_validate(p)
 
         async def findings(snapshot, *, resolved=False, domain=None, **kwargs):
+            if resolved and (kwargs.get("fresh") or kwargs.get("reopened")):
+                return []
             if (snapshot != run and G.membership(snapshot) == "legacy"
                     and any(not k.startswith("name:") for k in exclude_group)):
                 note = "Для предыдущей проверки сохранены только названия прямых групп. Отбор по идентификаторам применён там, где есть сведения."
@@ -138,7 +160,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 rows.insert(await Q.domain_finding_index(db, stmt, domain, sort, desc), domain)
             return rows
 
-        filters = {k: p[k] for k in ("q", "ou", "category", "code", "severity", "status", "decision", "carried", "state") if p.get(k)}
+        filters = {k: p[k] for k in ("q", "ou", "category", "code", "severity", "status", "decision", "carried", "fresh", "reopened", "state") if p.get(k)}
         async def accs(acc_view="", *, bucket="", where=True):
             stmt = Q.accounts(run, include_inactive=include, q=q, category=cat, view=acc_view, bucket=bucket, ou=ou, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=acc_cols).where(where)
             fcount: dict[str, list[str]] = {}
@@ -192,18 +214,33 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 notes.append("Журналы безопасности контроллеров не загружены: способ смены пароля неизвестен, сбросы не выявляются. Загрузите выгрузку скрипта Export-KavPasswordEvents.ps1.")
             metrics.extend((metric("events", "Событий", len(erows)), metric("dcs", "Контроллеров с журналами", len(cov))))
         elif view in ("findings", "audit"):
+            if filters.get("decision"):
+                cond.append({"label": "Решение", "text": DEC_RU.get(filters["decision"], "не решено")})
+            if filters.get("severity"):
+                cond.append({"label": "Важность", "text": K.SEV_RU.get(filters["severity"], "критическое или высокое")})
+            if filters.get("reopened"):
+                cond.append({"label": "Проверка решения", "text": "Обнаружены после отметки об устранении"})
+            if filters.get("fresh") or filters.get("carried"):
+                cond.append({"label": "Динамика", "text": "Новые с прошлой проверки" if filters.get("fresh") else "Остались с прошлых проверок"})
             snapshot = await DF.prev_run(db, run) if p.get("gone") else run
             domain = await KR.finding(db, snapshot, cols=find_cols, **filters) if snapshot and not p.get("gone") else None
-            rows = [row if isinstance(row, dict) else _find_row(row, snapshot.started_at)
-                    for row in await findings(snapshot, resolved=p.get("gone", False), domain=domain, **filters)] if snapshot else []
+            rows = await findings(snapshot, resolved=p.get("gone", False), domain=domain, **filters) if snapshot else []
+            if view == "audit":
+                prev = await DF.prev_run(db, run)
+                breakdown = None if p.get("gone") else _workload_table(run, rows, domain=domain, has_previous=prev is not None)
+            # Не удерживаем объекты ORM вместе с экспортом текущей и предыдущей проверки.
+            for index, row in enumerate(rows):
+                if not isinstance(row, dict):
+                    rows[index] = _find_row(row, snapshot.started_at)
             tables.append({"id": "rows", "title": "Устранены с предыдущей проверки" if p.get("gone") else "Замечания", "columns": FIND_COLS, "rows": rows,
                            "note": "Одна строка — замечание (учётная запись × проверка)."})
             if view == "audit":
                 carried = [r for r in rows if r["runs_n"] > 1]
                 tables.append({"id": "carried", "title": "Остались с предыдущих проверок", "columns": FIND_COLS, "rows": carried})
-                prev = await DF.prev_run(db, run)
                 gone = [_find_row(row, prev.started_at) for row in await findings(prev, resolved=True, **filters)] if prev else []
                 tables.append({"id": "gone", "title": "Устранены с предыдущей проверки", "columns": FIND_COLS[:9], "rows": gone})
+                if breakdown:
+                    tables.append(breakdown)
                 metrics = [metric("all", "Замечаний", len(rows)), metric("carried", "Остались с прошлых проверок", len(carried), "", "warn" if carried else ""), metric("gone", "Устранено", len(gone), "", "ok" if gone else "")]
             else:
                 sev = Counter(r["severity_ru"] for r in rows)
@@ -333,8 +370,7 @@ def policy_text(pol: dict) -> str:
 
 async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_group=(), exclude_ou=()) -> tuple[list[dict], list[dict], list[str]]:
     s = await Q.stats(db, run, include_inactive=include_inactive, exclude_group=exclude_group, exclude_ou=exclude_ou)
-    today = date.today()
-    active = [row for row in fl if not ((d := row[1]) is not None and d.state == "exception" and (d.due is None or d.due >= today))]
+    active = [row for row in fl if not ((d := row[1]) is not None and d.state == "exception" and not Q.expired(d))]
     state_rows = [{"k": k, "v": s.get(key, 0)} for k, key in (("Учётных записей", "accounts"), ("Активных", "enabled"), ("Отключённых", "disabled"), ("Заблокированных", "locked"),
                   ("Пароль без срока действия", "pne"), ("Пароль старше 180 дней", "pwd_gt180"), ("Неиспользуемых", "inactive"),
                   ("Привилегированных", "privileged"), ("Сброс пароля без последующей смены", "reset_pending"), ("Недавно созданных", "new")) if include_inactive or key not in ("disabled", "locked")]
@@ -362,6 +398,7 @@ async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_g
     ou_rows = sorted(({"ou": k or "(корень домена)", "n": v["n"], "viol": v["viol"], "high": v["high"], "accs": len(v["accs"])} for k, v in by_ou.items()), key=lambda r: (-r["high"], -r["n"], r["ou"]))
     tables = [{"id": "top", "title": "Наиболее существенные нарушения", "columns": FIND_COLS[:9], "rows": top},
               {"id": "state", "title": "Состояние домена", "columns": [col("k", "Показатель"), col("v", "Значение", "num")], "rows": state_rows},
+              _workload_table(run, fl, domain=domain, has_previous=any(r.started_at < run.started_at for r in runs)),
               {"id": "codes", "title": "Замечания по видам (без согласованных исключений)", "columns": [col("title", "Замечание"), col("severity_ru", "Важность", "sev"), col("n", "Количество", "num")], "rows": code_rows},
               {"id": "ous", "title": "Замечания по подразделениям (OU)", "columns": [col("ou", "Подразделение (OU)"), col("n", "Замечаний", "num"), col("viol", "Нарушений", "num"), col("high", "Критических и высоких", "num"),
                                                                               col("accs", "Учётных записей с замечаниями", "num")], "rows": ou_rows[:50],

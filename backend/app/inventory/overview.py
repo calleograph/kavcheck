@@ -8,13 +8,19 @@ from ..models import InvAsset, InvCount, InvDoc, InvHistory, InvLicense, KscSour
 from ..services.settings import InventorySettings
 from . import core as C
 from . import model as M
+from .query import quality_conditions
 
 
 async def read_overview(db: AsyncSession, acc: C.Access, cfg: InventorySettings, *, actor: str) -> dict:
     f = acc.asset_filter()
     base = [f] if f is not None else []
     today = date.today()
-    by_cls = dict((await db.execute(select(InvAsset.cls, func.count()).where(*base, InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(InvAsset.cls))).all())
+    quality = quality_conditions(acc)
+    classes = select(InvAsset.cls, func.count().label("n"), *(
+        func.count().filter(condition).label(key) for key, condition in quality.items() if key != "complete"
+    )).where(*base, InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(InvAsset.cls).order_by(func.count().desc(), InvAsset.cls)
+    by_cls = [dict(row, name=M.CLS_RU.get(row.cls, row.cls), complete_pct=100 * (row.n - row.incomplete) // row.n)
+              for row in (await db.execute(classes)).mappings()]
     by_st = dict((await db.execute(select(InvAsset.st_cls, func.count()).where(*base).group_by(InvAsset.st_cls))).all())
     total = sum(by_st.values())
     comp = InvAsset.cls.in_(M.COMPUTERS)
@@ -35,7 +41,10 @@ async def read_overview(db: AsyncSession, acc: C.Access, cfg: InventorySettings,
     ).select_from(InvAsset).where(*base)
     stats = dict((await db.execute(aggregates)).mappings().one())
     stats["cost"] = int(stats["cost"])
-    stats.update(total=total, active=sum(by_cls.values()), cost_text=C.money_str(stats["cost"]))
+    stats.update(total=total, active=sum(row["n"] for row in by_cls), cost_text=C.money_str(stats["cost"]))
+    for key in quality.keys() - {"complete"}:
+        stats[key] = sum(row[key] for row in by_cls)
+    stats["complete"] = stats["active"] - stats["incomplete"]
     lic_soon, lic_expired = (await db.execute(select(func.count(), func.count().filter(InvLicense.valid_until < today)).select_from(InvLicense).where(
         InvLicense.active.is_(True), InvLicense.valid_until <= today + timedelta(days=cfg.license_days)))).one()
     df = acc.document_filter(actor)
@@ -51,7 +60,7 @@ async def read_overview(db: AsyncSession, acc: C.Access, cfg: InventorySettings,
     if (scope := acc.count_filter()) is not None:
         counts.append(scope)
     counts_open = (await db.execute(select(func.count()).select_from(InvCount).where(*counts))).scalar_one()
-    return {"stats": stats, "by_cls": [{"cls": k, "name": M.CLS_RU.get(k, k), "n": v} for k, v in sorted(by_cls.items(), key=lambda x: -x[1])],
+    return {"stats": stats, "by_cls": by_cls,
             "by_st": [{"st": k, "name": M.ST_RU.get(k, k), "n": by_st.get(k, 0)} for k in M.ST_RU if by_st.get(k)], "licenses_soon": lic_soon,
             "licenses_expired": lic_expired, "docs_open": [{"kind": k, "name": M.DOC_SHORT.get(k, k), "n": v} for k, v in docs_open.items()],
             "repair_open": rep_open, "repair_long": rep_long, "transit_late": transit_late,

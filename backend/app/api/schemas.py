@@ -14,11 +14,12 @@ from ..bi.filter_columns import BiDeviceColumns, BiMatchColumns, BiPeopleColumns
 from ..employee_protection.filters import DiagnosticColumns
 from ..employee_protection.filters import Filters as EmployeeProtectionFilters
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns
+from ..inventory.counting import CountItemFilters
 from ..inventory.os_components import ComponentFilters
 from ..inventory.windows_vulns import WindowsVulnFilters
 from ..inventory.os_assessment import PossibleCve
 from ..inventory.geography import GeoFilters, RulePreview
-from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns
+from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns, Quality
 from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
 from ..pentest.service_inventory import ServiceFilters
 from ..services.logq import OutboxColumns
@@ -703,6 +704,8 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
     status: str = Field(default="", pattern=r"^(|violation|review)$")
     decision: str = Field(default="", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$")
     carried: bool = False
+    fresh: bool = False
+    reopened: bool = False
     gone: bool = False
     event_kind: str = Field(default="", pattern=r"^(|reset|change)$")
     change_kind: str = Field(default="", pattern=r"^(|new|removed|disabled|enabled|category|moved|priv_add|priv_del)$")
@@ -748,6 +751,7 @@ class QuickInv(Params):
     transit: bool = False
     no_owner: bool = False
     owner_missing: bool = False
+    quality: Quality = ""
     no_resp: bool = False
     stale: bool = False
     parent: int | None = None
@@ -767,6 +771,7 @@ class QuickInv(Params):
     license_columns: LicenseColumns | None = None
     count_id: int | None = None
     count_columns: CountColumns | None = None
+    count_items: CountItemFilters | None = None
     people_columns: PeopleColumns | None = None
     infra_findings_columns: FindingColumns | None = None
     infra_objects_columns: ObjectColumns | None = None

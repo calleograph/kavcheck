@@ -5,13 +5,17 @@ lost — утрачено), каждое — событием истории к�
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
+from typing import Annotated, Literal
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from pydantic import AfterValidator, BaseModel, Field
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import InvAsset, InvCount, InvCountItem, InvLocation, InvPerson, utcnow
+from ..search import any_of, clean, column_like
+from ..sql_filters import utc_date_range
 from . import core as C
 from . import model as M
 
@@ -119,13 +123,94 @@ async def names(db: AsyncSession, items: list[InvCountItem]) -> tuple[dict, dict
     return locs, people
 
 
-async def stats(db: AsyncSession, cnt: InvCount) -> dict:
-    """Итоги по состояниям и по местоположениям (ожидалось, найдено на месте, осталось) — для вкладки «Статистика» и показателей."""
-    by_state = dict((await db.execute(select(InvCountItem.state, func.count()).where(InvCountItem.count_id == cnt.id).group_by(InvCountItem.state))).all())
-    rows = (await db.execute(select(InvCountItem.exp_location_id, InvCountItem.state, InvCountItem.expected, func.count()).where(InvCountItem.count_id == cnt.id)
-                             .group_by(InvCountItem.exp_location_id, InvCountItem.state, InvCountItem.expected))).all()
+ItemText = Annotated[str, Field(max_length=200), AfterValidator(clean)]
+
+
+class CountItemFilters(BaseModel):
+    """Отбор строк сверки до подсчёта и разбиения на страницы, общий с отчётом."""
+    q: ItemText = ""
+    state: str = Field(default="", max_length=80)
+    location: int | None = None  # прежний фильтр по месту в учёте или по факту
+    room: int | None = Field(default=None, ge=0)  # только ожидаемые, 0 — без места
+    decision: Literal["", "none", "apply", "keep", "lost", "ignore"] = ""
+    user_diff: bool = False
+    number: ItemText = ""
+    name: ItemText = ""
+    serial: ItemText = ""
+    exp_location: ItemText = ""
+    found_location: ItemText = ""
+    user: ItemText = ""
+    found_by: ItemText = ""
+    found_from: date | None = None
+    found_to: date | None = None
+    sort: Literal["", "state", "number", "name", "serial", "exp_location", "found_location", "user", "decision", "found_at"] = ""
+    desc: bool = False
+    item_ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(default_factory=list, max_length=5000)
+
+
+def user_changed():
+    i = InvCountItem
+    return i.found_user_id.is_not(None) & or_(i.exp_user_id.is_(None), i.found_user_id != i.exp_user_id)
+
+
+def item_selection(f: CountItemFilters, *, diff: bool) -> tuple[list, list]:
+    i = InvCountItem
+    where = utc_date_range(i.found_at, f.found_from, f.found_to)
+    if f.item_ids:
+        where.append(i.id.in_(f.item_ids))
+    if f.state:
+        where.append(i.state.in_(f.state.split(",")))
+    if f.location is not None:
+        where.append(or_(i.exp_location_id == f.location, i.found_location_id == f.location))
+    if f.room is not None:
+        where.extend([i.expected.is_(True), i.exp_location_id == (f.room or None)])
+    if f.decision:
+        where.append(i.decision == ("" if f.decision == "none" else f.decision))
+    if f.user_diff:
+        where.append(user_changed())
+    elif diff:
+        where.append(or_(i.state.in_(("moved", "extra", "unknown", "missing")), user_changed()))
+    # Поиск и сортировка опираются на тот же снимок, что и item_out.
+    number = func.coalesce(i.snap["inv_no"].as_string(), i.code)
+    name = func.coalesce(i.snap["name"].as_string(), i.code)
+    serial = i.snap["serial"].as_string()
+    exp = select(InvLocation.path).where(InvLocation.id == i.exp_location_id).scalar_subquery()
+    exp = func.coalesce(exp, i.snap["location"].as_string())
+    found = select(InvLocation.path).where(InvLocation.id == i.found_location_id).scalar_subquery()
+    user = i.snap["user"].as_string()
+    actual = select(InvPerson.name).where(InvPerson.id == i.found_user_id).scalar_subquery()
+    if f.q:
+        where.append(or_(any_of(f.q, number, name, serial, user, actual, i.code),
+                         i.asset_id.in_(select(InvAsset.id).where(column_like(InvAsset.search, f.q)))))
+    if f.user:
+        where.append(any_of(f.user, user, actual))
+    text = {"number": number, "name": name, "serial": serial, "exp_location": exp, "found_location": found, "found_by": i.found_by}
+    for key, col in text.items():
+        if condition := getattr(f, key):
+            where.append(column_like(col, condition))
+    if f.sort:
+        values = {**text, "user": func.coalesce(func.nullif(user, ""), actual), "state": case(M.COUNT_STATE_RU, value=i.state),
+                  "decision": case(M.COUNT_DECISION_RU, value=i.decision)}
+        value = i.found_at if f.sort == "found_at" else func.lower(values[f.sort])
+        order = [(value.desc() if f.desc else value.asc()).nulls_last(), i.id]
+    elif f.room is not None:
+        order = [(i.state == "pending").desc(), i.id]
+    else:
+        order = [i.found_at.desc().nulls_last(), i.id]
+    return where, order
+
+
+async def stats(db: AsyncSession, cnt: InvCount, filters: tuple | list = ()) -> dict:
+    """Итоги по состояниям и ожидаемым местам, включая фильтры отчёта."""
+    i = InvCountItem
+    rows = (await db.execute(select(i.exp_location_id, i.state, i.expected, func.count(), func.count().filter(user_changed()))
+                             .where(i.count_id == cnt.id, *filters).group_by(i.exp_location_id, i.state, i.expected))).all()
+    by_state: dict[str, int] = defaultdict(int)
+    users = 0
     per: dict = defaultdict(lambda: {"expected": 0, "found": 0, "left": 0, "moved_out": 0})
-    for lid, st, exp, n in rows:
+    for lid, st, exp, n, changed in rows:
+        by_state[st] += n
+        users += changed
         if not exp:
             continue
         p = per[lid]
@@ -138,8 +223,6 @@ async def stats(db: AsyncSession, cnt: InvCount) -> dict:
             p["moved_out"] += n
     lids = [k for k in per if k is not None]
     paths = dict((await db.execute(select(InvLocation.id, InvLocation.path).where(InvLocation.id.in_(lids)))).all()) if lids else {}
-    users = (await db.execute(select(func.count()).select_from(InvCountItem).where(InvCountItem.count_id == cnt.id, InvCountItem.found_user_id.is_not(None),
-                                                                                    or_(InvCountItem.exp_user_id.is_(None), InvCountItem.found_user_id != InvCountItem.exp_user_id)))).scalar_one()
     locs = sorted(({"location_id": k, "location": paths.get(k, "Без местоположения"), **v, "done": v["left"] == 0} for k, v in per.items()), key=lambda x: x["location"])
     expected = sum(v["expected"] for v in per.values())
     return {"by_state": {k: by_state.get(k, 0) for k in M.COUNT_STATE_RU}, "expected": expected, "checked": expected - sum(v["left"] for v in per.values()), "user_diff": users, "locations": locs}

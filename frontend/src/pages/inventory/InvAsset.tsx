@@ -26,7 +26,7 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const tab = ((["main", "place", "tech", "infra", "soft", "os_components", "parts", "docs", "history", "files"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "main") as Tab;
   const [a, setA] = useState<AssetCard | null>(null); const [err, setErr] = useState("");
-  const [edit, setEdit] = useState(false);
+  const [edit, setEdit] = useState<"all" | "gaps" | null>(null);
   const [tech, setTech] = useState<Tech | null>(null); const [techErr, setTechErr] = useState("");
   const [toast, show] = useToast();
   const rep = useInvReport();
@@ -38,6 +38,12 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   if (err) return <div className="card"><Empty icon="package" title="Карточка недоступна" action={<Link className="btn" to="/inventory/assets">К списку</Link>}>{err}</Empty></div>;
   if (!a) return <div className="card"><SkelRows rows={8} cols={2} /></div>;
   const go = (t: Tab) => setSp((p) => { if (t === "main") p.delete("tab"); else p.set("tab", t); return p; }, { replace: true });
+  const gaps = [
+    ...(a.can.location && !a.location_id ? ["location_id"] : []),
+    ...(a.can.people && !a.resp_id ? ["resp_id"] : []),
+    ...(a.can.edit && !a.serial?.trim() && a.cls !== "vm" ? ["serial"] : []),
+    ...(a.can.edit && a.cost == null ? ["cost"] : []),
+  ];
   const docKinds = ["issue", "return", "move", "accept", "handover", "defect", ...(can("repair") ? ["repair"] : []), ...(can("writeoff") ? ["writeoff"] : []), "work"];
   const today = new Date().toISOString().slice(0, 10);
   return (
@@ -51,14 +57,15 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
             {a.warranty_until && <span className={`badge ${a.warranty_until < today ? "" : "ok"}`}>{a.warranty_until < today ? "гарантия истекла" : `гарантия до ${fmtDate(a.warranty_until)}`}</span>}</div>
         </div>
         <div className="row wrap inv-card-actions">
-          {(a.can.edit || a.can.location || a.can.people) && !edit && <button className="btn" onClick={() => { setEdit(true); go("main"); }}><Icon name="edit" size={16} />Изменить</button>}
+          {!edit && gaps.length > 0 && <button className="btn" onClick={() => { setEdit("gaps"); go("main"); }}>Заполнить пропуски · {gaps.length}</button>}
+          {(a.can.edit || a.can.location || a.can.people) && !edit && <button className="btn" onClick={() => { setEdit("all"); go("main"); }}><Icon name="edit" size={16} />Изменить</button>}
           {a.can.docs && <select className="btn-select" value="" aria-label="Сформировать документ" onChange={(e) => e.target.value && nav(`/inventory/docs/new?kind=${e.target.value}&ids=${a.id}`)}>
             <option value="">Сформировать документ…</option>{docKinds.map((k) => <option key={k} value={k}>{meta.doc_short[k]}</option>)}</select>}
           <a className="btn" href={inv.labelsUrl([a.id])} target="_blank" rel="noopener"><Icon name="file" size={16} />Этикетка</a>
           {tab !== "os_components" && <button className="btn primary" onClick={() => rep.open(["card"], { asset_id: a.id, ids: [a.id] })} title="Карточка учётной единицы: XLSX, PDF, HTML (вкладками)"><Icon name="download" size={16} />Отчёт</button>}
         </div>
       </div>
-      {edit ? <AssetForm initial={a} onCancel={() => setEdit(false)} onSaved={(x) => { setA(x); setEdit(false); show("Сохранено"); }} /> : <>
+      {edit ? <AssetForm initial={a} gaps={edit === "gaps" ? gaps : undefined} onCancel={() => setEdit(null)} onSaved={(x) => { setA(x); setEdit(null); show("Сохранено"); }} /> : <>
         <Tabs<Tab> scrollable label="Сведения об оборудовании" value={tab} onChange={go} items={[{ id: "main", label: "Учётные сведения" }, { id: "place", label: "Расположение и ответственные" },
           { id: "tech", label: "Техника (KSC)" }, ...(a.has_infra || ["server", "vm", "network", "storage"].includes(a.cls) ? [{ id: "infra" as Tab, label: "Инфраструктура" }] : []), { id: "soft", label: "ПО и лицензии", count: a.licenses.length || undefined }, ...(COMPUTER_CLASSES.includes(a.cls) ? [{ id: "os_components" as Tab, label: "Компоненты ОС" }] : []), { id: "parts", label: "Состав и связи", count: a.children.length || undefined },
           { id: "docs", label: "Документы", count: a.docs.length || undefined }, { id: "history", label: "История" }, { id: "files", label: "Вложения", count: a.files.length || undefined }]} />
@@ -99,7 +106,7 @@ function MainTab({ a, reload }: { a: AssetCard; reload: () => void }) {
         <div className="card"><h2>Приобретение и гарантия</h2>
           <Kv rows={[["Дата приобретения", a.purchase_date && fmtDate(a.purchase_date)], ["Дата поступления", a.received_date && fmtDate(a.received_date)], ["Ввод в эксплуатацию", a.commissioned_date && fmtDate(a.commissioned_date)],
             ["Гарантия до", a.warranty_until && fmtDate(a.warranty_until)], ["Стоимость", a.cost_text && `${a.cost_text} ₽`], ["Поставщик", a.supplier], ["Документ приобретения", a.purchase_doc]]} />
-          {!a.purchase_date && !a.cost && !a.warranty_until && <p className="muted small">Сведения о приобретении не заполнены.</p>}
+          {!a.purchase_date && a.cost == null && !a.warranty_until && <p className="muted small">Сведения о приобретении не заполнены.</p>}
         </div>
         {(props.length > 0 || a.note) && <div className="card"><h2>Дополнительно</h2>
           <Kv rows={props.map((p) => [p.name, p.type === "url" ? <a href={String(a.props[p.code])} target="_blank" rel="noopener noreferrer">{a.props_text[p.code]}</a> : a.props_text[p.code]] as [string, ReactNode])} />
@@ -305,29 +312,33 @@ const toForm = (a: Partial<Asset>): Form => ({ ...a, cost: a.cost !== null && a.
 const EDITABLE = ["purpose", "service", "rack_unit", "rack_units", "no_count", "inv_no", "acc_no", "ownership", "serial", "name", "hostname", "type_id", "model_id", "manufacturer_id", "status_id", "location_id", "loc_detail", "user_id", "owner_id", "resp_id", "mol_id", "it_id", "dept_id", "branch_id", "zone_id", "tags",
   "purchase_date", "received_date", "commissioned_date", "warranty_until", "cost", "supplier_id", "purchase_doc", "note", "props", "parent_id", "rel"];
 
-export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<AssetCard>; onCancel: () => void; onSaved: (a: AssetCard, more?: boolean) => void }) {
+export function AssetForm({ initial, gaps, onCancel, onSaved }: { initial: Partial<AssetCard>; gaps?: string[]; onCancel: () => void; onSaved: (a: AssetCard, more?: boolean) => void }) {
   const { meta, can } = useInv();
   const creating = !initial.id;
   const [f, setF] = useState<Form>(() => toForm(initial));
   const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(PEOPLE.map(([k]) => [k, String((initial as Record<string, unknown>)[k.replace("_id", "")] ?? "")])));
   const [errors, setErrors] = useState<Record<string, string>>({}); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(""); const [dup, setDup] = useState<number | true | null>(null);
+  const [saved, setSaved] = useState(false);
   const [comment, setComment] = useState("");
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const cls = (refsOf(meta, "type").find((r) => r.id === f.type_id)?.data.cls as string) ?? initial.cls ?? "";
   const props = meta.props.filter((p) => p.active && (!p.type_ids.length || (typeof f.type_id === "number" && p.type_ids.includes(f.type_id))));
   const canF = (k: string) => creating || (k === "location_id" || k === "loc_detail" ? can("location") : PEOPLE.some(([p]) => p === k) ? can("people") : can("edit"));
   const save = async (more = false, force = false) => {
-    setBusy(true); setErrors({}); setMsg(""); setDup(null);
+    if (busy) return;
+    setBusy(true); setSaved(false); setErrors({}); setMsg(""); setDup(null);
     const data: Form = {};
-    for (const k of EDITABLE) {
+    for (const k of gaps ?? EDITABLE) {
       if (!canF(k)) continue;
       const v = f[k]; const old = (initial as Record<string, unknown>)[k];
+      if (gaps && (v == null || String(v).trim() === "")) continue;
       if (creating ? v !== undefined && v !== "" && v !== null : JSON.stringify(v ?? null) !== JSON.stringify(k === "cost" ? toForm(initial).cost : k === "props" ? initial.props ?? {} : old ?? null)) data[k] = v === "" ? null : v;
     }
+    if (gaps && !Object.keys(data).length) { setMsg("Заполните хотя бы одно поле."); setBusy(false); return; }
     if (creating && !data.type_id) { setErrors({ type_id: "Выберите тип оборудования" }); setBusy(false); return; }
     try {
       const r = creating ? await inv.create(data, comment, force) : await inv.update(initial.id!, data, initial.version!, comment);
-      if (more) { setF((x) => ({ ...x, serial: "", inv_no: "", hostname: "", acc_no: "" })); setMsg(`Создана карточка ${r.inv_no}. Заполните следующую — остальные поля сохранены.`); }
+      if (more) { setSaved(true); setF((x) => ({ ...x, serial: "", inv_no: "", hostname: "", acc_no: "" })); setMsg(`Создана карточка ${r.inv_no}. Заполните следующую — остальные поля сохранены.`); }
       onSaved(r, more);
     } catch (e) {
       if (e instanceof FieldError) { setErrors(e.errors); setMsg(e.message); }
@@ -336,10 +347,21 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
   };
   const E = (k: string) => errors[k];
   const person = (k: string, lb: string) => <PersonPicker key={k} label={lb} value={f[k] as number | null} name={names[k]} disabled={!canF(k)} error={E(k)} onChange={(id, nm) => { set(k, id); setNames((x) => ({ ...x, [k]: nm })); }} />;
+  const serialField = <label className={`field ${E("serial") ? "invalid" : ""}`}>Серийный номер<input className="mono" value={String(f.serial ?? "")} onChange={(e) => set("serial", e.target.value)} maxLength={120} disabled={!canF("serial")} /></label>;
+  const costField = <label className={`field ${E("cost") ? "invalid" : ""}`}>Стоимость, ₽<input inputMode="decimal" value={String(f.cost ?? "")} onChange={(e) => set("cost", e.target.value)} disabled={!canF("cost")} placeholder="0,00" />{E("cost") && <span className="field-err">{E("cost")}</span>}</label>;
+  const locationField = <LocationPicker label="Местоположение" value={f.location_id as number | null} onChange={(v) => set("location_id", v)} error={E("location_id")} disabled={!canF("location_id")} />;
   return (
     <form className="inv-form" onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
-      {msg && <div className={`alert flat ${Object.keys(errors).length || dup ? "error" : "ok"}`} role="alert"><Icon name={Object.keys(errors).length || dup ? "alert" : "checkCircle"} /><div className="alert-body">{msg}
+      {msg && <div className={`alert flat ${saved ? "ok" : "error"}`} role="alert"><Icon name={saved ? "checkCircle" : "alert"} /><div className="alert-body">{msg}
         {dup && <div className="row">{typeof dup === "number" && <Link to={`/inventory/assets/${dup}`}>Открыть существующую карточку</Link>}<button type="button" className="btn mini" onClick={() => void save(false, true)}>Всё равно создать</button></div>}</div></div>}
+      {gaps ? <fieldset className="inv-fs"><legend>Пустые поля карточки</legend>
+        <div className="inv-grid">
+          {gaps.includes("location_id") && locationField}
+          {gaps.includes("resp_id") && person("resp_id", "Ответственный")}
+          {gaps.includes("serial") && serialField}
+          {gaps.includes("cost") && costField}
+        </div>
+      </fieldset> : <>
       <fieldset className="inv-fs"><legend>Основное</legend><div className="inv-grid">
         <RefSelect kind="type" label="Тип" required value={f.type_id as number | null} onChange={(v) => set("type_id", v)} error={E("type_id")} disabled={!canF("type_id")} />
         <RefSelect kind="manufacturer" label="Производитель" value={f.manufacturer_id as number | null} onChange={(v) => { set("manufacturer_id", v); set("model_id", null); }} disabled={!canF("manufacturer_id")} />
@@ -353,7 +375,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
           </select>
           {E("ownership") && <span className="field-err">{E("ownership")}</span>}
         </label>
-        <label className={`field ${E("serial") ? "invalid" : ""}`}>Серийный номер<input className="mono" value={String(f.serial ?? "")} onChange={(e) => set("serial", e.target.value)} maxLength={120} disabled={!canF("serial")} /></label>
+        {serialField}
         {["workstation", "laptop", "server", "vm"].includes(cls) && <label className="field">Имя компьютера<input className="mono" value={String(f.hostname ?? "")} onChange={(e) => set("hostname", e.target.value)} maxLength={255} disabled={!canF("hostname")} placeholder="как в KSC, без домена" /></label>}
         <RefSelect kind="status" label="Статус" value={f.status_id as number | null} onChange={(v) => set("status_id", v)} disabled={!canF("status_id")} empty={creating ? "«На складе»" : "—"} error={E("status_id")} />
         {["server", "vm", "network", "storage"].includes(cls) && <><label className="field wide">Назначение<input value={String(f.purpose ?? "")} onChange={(e) => set("purpose", e.target.value)} maxLength={500} disabled={!canF("purpose")} placeholder="для чего используется" /></label>
@@ -364,7 +386,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
           {E("tags") && <span className="field-err">{E("tags")}</span>}</div>
       </div></fieldset>
       <fieldset className="inv-fs"><legend>Расположение</legend><div className="inv-grid">
-        <LocationPicker label="Местоположение" value={f.location_id as number | null} onChange={(v) => set("location_id", v)} error={E("location_id")} disabled={!canF("location_id")} />
+        {locationField}
         {["server", "network", "storage"].includes(cls) && <><label className="field">Юнит в стойке (нижний)<input type="number" min={1} max={60} value={String(f.rack_unit ?? "")} onChange={(e) => set("rack_unit", e.target.value)} disabled={!canF("rack_unit")} /></label>
           <label className="field">Высота, юнитов<input type="number" min={1} max={60} value={String(f.rack_units ?? "")} onChange={(e) => set("rack_units", e.target.value)} disabled={!canF("rack_units")} /></label></>}
         <label className="field">Уточнение<input value={String(f.loc_detail ?? "")} onChange={(e) => set("loc_detail", e.target.value)} maxLength={300} disabled={!canF("loc_detail")} placeholder="стол у окна, юнит 12…" /></label>
@@ -376,7 +398,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
       <fieldset className="inv-fs"><legend>Приобретение и гарантия</legend><div className="inv-grid">
         {(["purchase_date", "received_date", "commissioned_date", "warranty_until"] as const).map((k) => <label key={k} className={`field ${E(k) ? "invalid" : ""}`}>{{ purchase_date: "Дата приобретения", received_date: "Дата поступления", commissioned_date: "Ввод в эксплуатацию", warranty_until: "Гарантия до" }[k]}
           <input type="date" value={String(f[k] ?? "")} onChange={(e) => set(k, e.target.value)} disabled={!canF(k)} />{E(k) && <span className="field-err">{E(k)}</span>}</label>)}
-        <label className={`field ${E("cost") ? "invalid" : ""}`}>Стоимость, ₽<input inputMode="decimal" value={String(f.cost ?? "")} onChange={(e) => set("cost", e.target.value)} disabled={!canF("cost")} placeholder="0,00" />{E("cost") && <span className="field-err">{E("cost")}</span>}</label>
+        {costField}
         <RefSelect kind="supplier" label="Поставщик" value={f.supplier_id as number | null} onChange={(v) => set("supplier_id", v)} disabled={!canF("supplier_id")} />
         <label className="field">Документ приобретения<input value={String(f.purchase_doc ?? "")} onChange={(e) => set("purchase_doc", e.target.value)} maxLength={300} disabled={!canF("purchase_doc")} placeholder="счёт, накладная, договор" /></label>
       </div></fieldset>
@@ -384,9 +406,9 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
         {props.map((p) => <PropField key={p.code} p={p} value={(f.props as Record<string, unknown>)[p.code]} error={E(`props.${p.code}`)} onChange={(v) => set("props", { ...(f.props as Record<string, unknown>), [p.code]: v })} />)}</div></fieldset>}
       <fieldset className="inv-fs"><legend>Примечание</legend>
         <label className="field wide"><span className="sr-only">Примечание</span><textarea rows={3} value={String(f.note ?? "")} onChange={(e) => set("note", e.target.value)} disabled={!canF("note")} placeholder="Любые сведения, для которых нет отдельного поля" /></label>
-        {!creating && <label className="field wide">Основание изменения<input value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} placeholder="попадёт в историю карточки" /></label>}
-      </fieldset>
-      <div className="inv-form-foot"><button type="button" className="btn" onClick={onCancel}>Отмена</button><div className="spacer" />
+      </fieldset></>}
+      {!creating && <label className="field wide">Основание изменения<input value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} placeholder="попадёт в историю карточки" /></label>}
+      <div className="inv-form-foot"><button type="button" className="btn" disabled={busy} onClick={onCancel}>Отмена</button><div className="spacer" />
         {creating && <button type="button" className="btn" disabled={busy} onClick={() => void save(true)}>Сохранить и добавить ещё</button>}
         <button type="submit" className="btn primary" disabled={busy} aria-busy={busy}>{creating ? "Создать карточку" : "Сохранить"}</button></div>
     </form>

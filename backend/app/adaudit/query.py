@@ -10,7 +10,7 @@ from ..models import AdAuditFinding as F
 from ..models import AdAuditRun as R
 from ..models import AdPwdEvent as E
 from ..search import any_of, clean, column_like
-from .checks import CATEGORY_RU
+from .checks import CATEGORY_RU, SEV_RU
 from .columns import AccountColumns, EventColumns, FindingColumns
 from .group_scope import without_groups
 
@@ -171,11 +171,45 @@ def accounts(run, *, include_inactive=False, q="", category="", view="", bucket=
     return stmt.where(condition) if condition is not None else stmt
 
 
+def expired(d):
+    return d is not None and d.state == "exception" and d.due is not None and d.due < date.today()
+
+
+def effective_decision():
+    # Истёкшее исключение возвращается в открытые. В самой записи сохраняем исходное решение.
+    return case((or_(D.key.is_(None), and_(D.state == "exception", D.due < date.today())), "open"), else_=D.state)
+
+
 def unresolved():
-    return or_(D.key.is_(None), D.state.in_(("open", "in_progress", "fixed")), and_(D.state == "exception", D.due.is_not(None), D.due < date.today()))
+    return effective_decision() != "exception"
 
 
-def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", status="", category="", decision="", carried=False, state="", exclude_group=(), exclude_ou=(), cols: FindingColumns | None = None):
+def fixed_before_run(decision, run):
+    """Решение должно предшествовать снимку. Применяется к модели в SQL и её экземпляру в отчёте."""
+    return (decision.state == "fixed") & (decision.at < run.started_at)
+
+
+def workload(groups, *, has_previous: bool, domain: bool) -> dict:
+    """По фактической важности каждого замечания. API передаёт группы из SQL, отчёт — свои строки."""
+    counts = dict.fromkeys(SEV_RU, 0)
+    result = {"severity": counts, "open": 0, "fixed": 0, "in_progress": 0, "exception": 0,
+              "carried": 0, "fresh": 0 if has_previous else None, "reopened": 0}
+    for severity, decision, n, repeated, returned in groups:
+        result[decision] += n
+        result["reopened"] += returned
+        if decision != "exception":
+            counts[severity] += n
+            result["carried"] += repeated
+            if has_previous:
+                result["fresh"] += n - repeated
+    if domain:  # У доменного замечания KRBTGT нет истории проверок подряд.
+        counts["critical"] += 1
+        result["open"] += 1
+    return result
+
+
+def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", status="", category="", decision="", carried=False, fresh=False,
+             reopened=False, state="", exclude_group=(), exclude_ou=(), cols: FindingColumns | None = None):
     stmt = (select(F, D, A.ou, A.enabled, A.locked, A.expires)
             .outerjoin(D, D.key == F.key).outerjoin(A, and_(A.run_id == F.run_id, A.guid == F.guid))
             .where(F.run_id == run.id, account_scope(A, run.started_at, include_inactive, state), *scope_exclusions(A, exclude_group, exclude_ou)))
@@ -192,6 +226,10 @@ def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", 
         stmt = stmt.where(F.severity.in_(("critical", "high")) if severity == "high_or_critical" else F.severity == severity)
     if carried:
         stmt = stmt.where(F.runs_n > 1)
+    if fresh:
+        stmt = stmt.where(F.runs_n == 1, select(1).where(R.status == "ok", R.started_at < run.started_at).exists())
+    if reopened:
+        stmt = stmt.where(fixed_before_run(D, run))
     if cols is not None:
         stmt = stmt.where(*range_conditions(F.first_seen, cols.found_from, cols.found_to, exclusive_end=True),
                           *range_conditions(F.runs_n, cols.runs_min, cols.runs_max))
@@ -201,10 +239,8 @@ def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", 
             stmt = stmt.where(column_like(D.owner, cols.decision_owner.strip()))
     if decision == "unresolved":
         stmt = stmt.where(unresolved())
-    elif decision == "open":
-        stmt = stmt.where(or_(D.key.is_(None), D.state == "open"))
     elif decision:
-        stmt = stmt.where(D.state == decision)
+        stmt = stmt.where(effective_decision() == decision)
     return stmt
 
 

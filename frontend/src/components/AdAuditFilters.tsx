@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AdGroupOption, type AdGroupOptions } from "../api";
 import { num } from "../util";
-import { FilterBar } from "./FilterBar";
+import { FilterBar, type FilterChip } from "./FilterBar";
 import { SkelRows } from "./ui";
 
 export const MAX_EXCLUDED_GROUPS = 16;
@@ -56,7 +56,8 @@ function GroupPicker({ run, selected, onPick }: { run: string; selected: readonl
   );
 }
 
-export function AdAuditFilters({ run, include, onInclude, groups, onGroups }: {
+export function AdAuditFilters({ run, include, onInclude, groups, onGroups, overview }: {
+  overview?: { field: React.ReactNode; chips: FilterChip[]; reset: () => void; report: () => void };
   run: string; include: boolean; onInclude: (v: boolean) => void; groups: readonly string[]; onGroups: (v: readonly string[]) => void;
 }) {
   const [known, setKnown] = useState<Record<string, AdGroupOption>>({});
@@ -81,16 +82,17 @@ export function AdAuditFilters({ run, include, onInclude, groups, onGroups }: {
     }
   };
   return (
-    <FilterBar primary={<label className="check"><input type="checkbox" className="switch" checked={include} onChange={(e) => onInclude(e.target.checked)} />Включить неактивные учётные записи</label>}
+    <FilterBar primary={<><label className="check"><input type="checkbox" className="switch" checked={include} onChange={(e) => onInclude(e.target.checked)} />Включить неактивные учётные записи</label>{overview?.field}</>}
       more={run ? <GroupPicker key={run} run={run} selected={groups} onPick={add} /> : undefined}
       moreLabel="Исключить группы" moreActive={groups.length}
-      chips={groups.map((key) => {
+      chips={[...overview?.chips ?? [], ...groups.map((key) => {
         const row = byKey.get(key) ?? known[key];
         const name = row?.missing ? known[key]?.name ?? (key.startsWith("name:") ? key.slice(5) : "Недоступная группа") :
           row?.name ?? (key.startsWith("name:") ? key.slice(5) : "Выбранная группа");
         return { id: key, label: `Исключена: ${name}${row?.missing ? " (нет в проверке)" : ""}`, onRemove: () => remove(key) };
-      })}
+      })]}
+      report={overview && { onClick: overview.report }}
       extra={groups.length > 0 && membership && membership !== "complete" ? <span className="badge warn" title={MEMBERSHIP_NOTE[membership]}>{membership === "legacy" ? "Только прямое членство" : "Членство неполное"}</span> : undefined}
-      onReset={() => onGroups([])} />
+      onReset={overview?.reset ?? (() => onGroups([]))} />
   );
 }

@@ -224,12 +224,13 @@ export type AdSev = "critical" | "high" | "medium" | "low";
 export interface AdRun { id: string; started_at: string; finished_at: string | null; status: "running" | "ok" | "failed"; kind: "manual" | "monthly" | "quarterly"; kind_ru: string; by: string; period: string; domain: string; message: string;
   stats: Record<string, number | string | null>; coverage?: { dcs: string[]; dc_logon_ok: string[]; logs: Record<string, [string, string]>; logs_missing: string[]; window: [string, string] | null }; notes?: string[] | null;
   policy: { pwd_days?: Record<string, number>; inactive_days?: number; new_days?: number; grace_days?: number } }
-export interface AdCodeAgg { code: string; title: string; severity: AdSev; status: "violation" | "review"; total: number; open: number; exception: number; in_progress: number }
+export interface AdCodeAgg { levels?: Partial<Record<AdSev, number>>; code: string; title: string; severity: AdSev; status: "violation" | "review"; total: number; open: number; exception: number; in_progress: number }
 export interface AdKrbtgt { password_set_at: string | null; age_days: number | null; threshold_days: number; status: "ok" | "overdue" | "unknown" }
 export interface AdGroupOption { key: string; name: string; dn: string; missing?: boolean }
 export interface AdGroupOptions { items: AdGroupOption[]; selected: AdGroupOption[]; total: number; membership: "complete" | "partial" | "legacy" }
 export interface AdState { latest: AdRun | null; viewed: AdRun | null; previous: AdRun | null; last: AdRun | null; requested: boolean; next_run: string | null; schedule: { enabled: boolean; day: number; time: string; timezone: string };
   import: { at: string; by: string; file_name: string; events: number; added: number; dcs: { name: string; log_from: string | null; log_to: string | null; error: string }[] } | null;
+  workload?: { severity: Record<"critical" | "high" | "medium" | "low", number>; open: number; in_progress: number; fixed: number; exception: number; carried: number; fresh: number | null; reopened: number };
   open: number | null; exceptions: number | null; carried: number; by_code: AdCodeAgg[]; policy: AdPolicy; can_admin: boolean; krbtgt?: AdKrbtgt | null }
 /** Политика проверки домена: сроки паролей по категориям, пороги, основание; у каждой проверки сохраняется своя. */
 export interface AdPolicy { pwd_days: Record<string, number>; inactive_days: number; new_days: number; grace_days: number; protected_users?: boolean; policy_note?: string; admin_groups?: string[]; per_dc_logon?: boolean; ldap_filter?: string }

@@ -10,7 +10,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, and_, case, func, or_, select
+from sqlalchemy import Integer, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adaudit import checks as K
@@ -63,10 +63,6 @@ def _run_out(r: AdAuditRun | None, stats: dict | None = None) -> dict | None:
             "period": r.period, "domain": r.domain, "message": r.message, "stats": st, "coverage": r.coverage, "notes": r.notes, "policy": r.policy}
 
 
-def _active_exception():
-    return and_(D.state == "exception", or_(D.due.is_(None), D.due >= date.today()))
-
-
 @router.get("/state")
 async def state(request: Request, run: str | None = None, include_inactive: bool = False, exclude_group: GroupFilters = None, exclude_ou: OUFilters = None,
                 su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
@@ -78,34 +74,38 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
     st = await AS.get_state(request.app.state.session_maker)
     cfg = await request.app.state.settings_svc.get(db, "adaudit")
     imp = (await db.execute(select(AdEventImport).order_by(AdEventImport.at.desc()).limit(1))).scalar_one_or_none()
-    open_n = exc_n = None
+    groups = []
+    carried = 0
     by_code: list[dict] = []
     krbtgt = await KR.snapshot(db, current) if current else None
     if current is not None:
         scoped = Q.findings(current, include_inactive=include_inactive, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
-        decision = case((and_(D.state == "exception", ~_active_exception()), "open"), else_=D.state)
-        q = scoped.with_only_columns(Fd.code, Fd.severity, Fd.status, decision, func.count()).group_by(Fd.code, Fd.severity, Fd.status, decision)
+        keys = (Fd.code, Fd.severity, Fd.status, Q.effective_decision())
+        q = scoped.with_only_columns(*keys, func.count(), func.count().filter(Fd.runs_n > 1), func.count().filter(Q.fixed_before_run(D, current))).group_by(*keys)
+        groups = (await db.execute(q)).all()
         agg: dict[str, dict] = {}
-        open_n = exc_n = 0
-        for code, sev, status, dst, n in (await db.execute(q)).all():
+        for code, sev, status, dst, n, repeated, _ in groups:
+            carried += repeated
             a = agg.setdefault(code, {"code": code, "title": K.CHECK_RU.get(code, code), "severity": sev, "status": status, "total": 0, "open": 0, "exception": 0, "in_progress": 0})
             if K.SEV_RANK[sev] > K.SEV_RANK[a["severity"]]:
                 a["severity"] = sev
             if status == "violation":                  # вид замечания с нарушениями и случаями «проверить» — показывается как нарушение
                 a["status"] = "violation"
+            if dst != "exception":
+                levels = a.setdefault("levels", {})
+                levels[sev] = levels.get(sev, 0) + n
             a["total"] += n
-            key = "exception" if dst == "exception" else "in_progress" if dst == "in_progress" else "open"
-            a[key] += n
+            a["open" if dst == "fixed" else dst] += n
         if krbtgt and krbtgt["status"] == "overdue":
             agg[KR.CODE] = {"code": KR.CODE, "title": KR.TITLE, "severity": "critical", "status": "violation",
                             "total": 1, "open": 1, "exception": 0, "in_progress": 0}
-        for a in agg.values():
-            open_n += a["open"] + a["in_progress"]
-            exc_n += a["exception"]
-        by_code = sorted(agg.values(), key=lambda a: (-K.SEV_RANK[a["severity"]], -a["total"]))
-    carried = 0
-    if current is not None:
-        carried = (await db.execute(select(func.count()).select_from(scoped.where(Fd.runs_n > 1).subquery()))).scalar_one()
+        # Действующее исключение не повышает приоритет нерешённых замечаний того же вида.
+        for item in agg.values():
+            if item.get("levels"):
+                item["severity"] = max(item["levels"], key=K.SEV_RANK.__getitem__)
+        by_code = sorted(agg.values(), key=lambda a: (a["exception"] == a["total"], -K.SEV_RANK[a["severity"]], -a["total"], a["code"]))
+    workload = Q.workload(((sev, dst, n, repeated, returned) for _, sev, _, dst, n, repeated, returned in groups),
+                          has_previous=prev is not None, domain=bool(krbtgt and krbtgt["status"] == "overdue"))
     viewed = _run_out(current, await Q.stats(db, current, include_inactive=include_inactive, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())) if current else None
     totals = await Q.totals(db, [r for r in (latest, prev) if r and r != current], include_inactive=include_inactive,
                             exclude_group=exclude_group or (), exclude_ou=exclude_ou or ()) if exclude_group or exclude_ou or not include_inactive else {}
@@ -114,7 +114,8 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
             "requested": bool(st.get("requested")), "next_run": st.get("next_run") if cfg.enabled else None, "schedule": {"enabled": cfg.enabled, "day": cfg.day_of_month, "time": cfg.schedule_time, "timezone": cfg.timezone},
             "import": {"at": _iso(imp.at), "by": imp.by, "file_name": imp.file_name, "events": imp.events, "added": imp.added, "dcs": imp.dcs} if imp else None,
             "krbtgt": krbtgt,
-            "open": open_n, "exceptions": exc_n, "carried": carried, "by_code": by_code, "policy": cfg.model_dump(include=AS.POLICY_FIELDS), "can_admin": su.is_admin}
+            "open": sum(workload["severity"].values()) if current else None, "exceptions": workload["exception"] if current else None,
+            "workload": workload, "carried": carried, "by_code": by_code, "policy": cfg.model_dump(include=AS.POLICY_FIELDS), "can_admin": su.is_admin}
 
 
 @router.get("/krbtgt")
@@ -238,7 +239,7 @@ def _dec_out(d: D | None) -> dict | None:
     if d is None:
         return None
     return {"state": d.state, "state_ru": DECISION_RU.get(d.state, d.state), "comment": d.comment, "owner": d.owner, "due": _iso(d.due), "by": d.by, "at": _iso(d.at), "history": d.history[-20:],
-            "expired": d.state == "exception" and d.due is not None and d.due < date.today()}
+            "expired": Q.expired(d)}
 
 
 @router.get("/accounts/{guid}")
@@ -271,25 +272,26 @@ def _find_out(f: Fd, ou: str | None, enabled: bool | None, acc_state: str) -> di
 @router.get("/findings")
 async def findings(run: str | None = None, q: str = Query("", max_length=200), code: str = Query("", max_length=24), severity: str = Query("", pattern=r"^(|critical|high|medium|low|high_or_critical)$"),
                    status: str = Query("", pattern=r"^(|violation|review)$"), category: str = Query("", pattern=r"^(|user|admin|service|temp|contractor|undefined)$"),
-                   decision: str = Query("", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$"), carried: bool = False, gone: bool = False,
+                   decision: str = Query("", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$"), carried: bool = False, fresh: bool = False, reopened: bool = False, gone: bool = False,
                    ou: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|enabled|disabled)$"), include_inactive: bool = False,
                    sort: str = Query("", pattern=r"^(|" + "|".join(Q.FINDING_SORTS) + ")$"), desc: bool = True,
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), exclude_group: GroupFilters = None, exclude_ou: OUFilters = None, cols: FindingColumns = Depends(),
                    su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Замечания проверки. decision=unresolved — без решения, «в работе» и «отмечено устранённым», но обнаруженные снова (исключения не входят); carried — остались с прошлых проверок;
-    gone — были в предыдущей проверке и в этой не обнаружены (устранены). ou — подразделение (часть пути или маска), state — состояние учётной записи."""
+    fresh — появились по сравнению с предыдущей проверкой, reopened — обнаружены после отметки об устранении,
+    gone — были в предыдущей и не обнаружены в этой. ou — подразделение (часть пути или маска), state — состояние учётной записи."""
     r = await _run(db, run)
     if r is None:
         return {"items": [], "total": 0, "offset": offset, "limit": limit}
     snapshot = await DF.prev_run(db, r) if gone else r
-    if snapshot is None:
+    if snapshot is None or (gone and (fresh or reopened)):
         return {"items": [], "total": 0, "offset": offset, "limit": limit}
     stmt = Q.findings(snapshot, include_inactive=include_inactive, q=q, ou=ou, code=code, severity=severity, status=status,
-                      category=category, decision=decision, carried=carried, state=state, exclude_group=exclude_group or (), exclude_ou=exclude_ou or (), cols=cols)
+                      category=category, decision=decision, carried=carried, fresh=fresh, reopened=reopened, state=state, exclude_group=exclude_group or (), exclude_ou=exclude_ou or (), cols=cols)
     if gone:
         stmt = Q.resolved(stmt, r, include_inactive=include_inactive, state=state, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
     domain = None if gone else await KR.finding(db, snapshot, q=q, ou=ou, code=code, severity=severity, status=status,
-                                                category=category, decision=decision, carried=carried, state=state, cols=cols)
+                                                category=category, decision=decision, carried=carried, fresh=fresh, reopened=reopened, state=state, cols=cols)
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one() + int(domain is not None)
     domain_index = await Q.domain_finding_index(db, stmt, domain, sort, desc) if domain is not None else -1
     on_page = offset <= domain_index < offset + limit

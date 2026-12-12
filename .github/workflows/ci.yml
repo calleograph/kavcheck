@@ -45,12 +45,10 @@ jobs:
           preview_pid=$!
           trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:44920/ >/dev/null
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/pentest-jobs.cjs
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/adaudit-tables.cjs
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/inventory-map.cjs
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/inventory-offline.cjs
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/events-pages.cjs
-          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/quick-reports.cjs
+          for scenario in tests/ui_smoke/*.cjs; do
+            echo "$scenario"
+            NODE_PATH="$ui_deps/node_modules" node "$scenario"
+          done
   scripts:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

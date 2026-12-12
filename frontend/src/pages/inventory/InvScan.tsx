@@ -14,13 +14,15 @@ export default function InvScan() {
   const [recent, setRecent] = useState<Asset[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const last = useRef("");
+  const sequence = useRef(0);
   const find = async (c: string) => {
     const v = c.trim(); if (!v || v === last.current) return;
-    last.current = v; setErr("");
-    if (v.startsWith("LOC:")) { setErr(`Это этикетка помещения (${v}): она переключает помещение при инвентаризации — раздел «Инвентаризации».`); return; }
-    try { const a = await inv.lookup(v); setHit(a); setRecent((r) => [a, ...r.filter((x) => x.id !== a.id)].slice(0, 8)); if (navigator.vibrate) navigator.vibrate(60); }
-    catch (e) { setHit(null); setErr((e as ApiError).message); }
-    window.setTimeout(() => { last.current = ""; }, 2500);
+    const request = ++sequence.current;
+    last.current = v; setErr(""); setHit(null);
+    if (v.startsWith("LOC:")) { setErr(`Это этикетка помещения (${v}): она переключает помещение при инвентаризации — раздел «Сверки».`); return; }
+    try { const a = await inv.lookup(v); if (sequence.current !== request) return; setHit(a); setRecent((r) => [a, ...r.filter((x) => x.id !== a.id)].slice(0, 8)); if (navigator.vibrate) navigator.vibrate(60); }
+    catch (e) { if (sequence.current !== request) return; setErr((e as ApiError).message); }
+    window.setTimeout(() => { if (sequence.current === request) last.current = ""; }, 2500);
   };
   return (
     <div className="inv-page inv-scan">

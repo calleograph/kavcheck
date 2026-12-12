@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { ApiError } from "../../api";
 import type { Ctx } from "../../App";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
+import { ExpandCell, ExpandedRow, ExpandTh, useExpanded, XGrid, XItem } from "../../components/ExpandRow";
 import { FilterBar, ReportButton } from "../../components/FilterBar";
 import HostOwnerActions from "../../components/HostOwnerActions";
 import { Icon } from "../../components/Icons";
@@ -17,12 +18,14 @@ import { InvBulkEdit, filtersForBulk, toggleAssetMarks, type BulkMode } from "./
 import { columnFilterChips, ColumnFilters } from "../../components/ColumnFilters";
 import { InvLogonImport } from "./InvLogonImport";
 import { useInvReport } from "./InvReport";
-import { FILTER_KEYS, inv, type Asset, type BulkSelection, type Group, type KscHost, type View } from "./invApi";
+import { AssetViews } from "./InvAssetViews";
+import "./InvAssets.css";
+import { FILTER_KEYS, QUALITY, inv, type Asset, type BulkSelection, type Group, type KscHost } from "./invApi";
 
 const GROUP_BY: [string, string][] = [["", "Без группировки"], ["type", "Тип"], ["cls", "Класс"], ["manufacturer", "Производитель"], ["model", "Модель"], ["status", "Статус"], ["location", "Местоположение"],
-  ["dept", "Подразделение"], ["branch", "Филиал"], ["zone", "Зона ответственности"], ["user", "Пользователь"], ["resp", "Ответственный"], ["mol", "МОЛ"], ["supplier", "Поставщик"]];
+  ["dept", "Подразделение"], ["branch", "Филиал"], ["zone", "Зона ответственности"], ["user", "Пользователь"], ["owner", "Владелец"], ["resp", "Ответственный"], ["mol", "МОЛ"], ["supplier", "Поставщик"]];
 const GROUP_PARAM: Record<string, string> = { type: "type_id", cls: "cls", manufacturer: "manufacturer_id", model: "model_id", status: "status_id", location: "location", dept: "dept_id", branch: "branch_id",
-  zone: "zone_id", user: "person", resp: "person", mol: "person", supplier: "supplier_id" };
+  zone: "zone_id", user: "person", owner: "person", resp: "person", mol: "person", supplier: "supplier_id" };
 const PAGE_SIZE = 100;
 const EMPTY_MARKS: ReadonlySet<number> = new Set();
 const ASSET_COLUMNS = [
@@ -36,6 +39,18 @@ const ASSET_COLUMNS = [
   ["warranty_from", "Гарантия", "date", "warranty_to"],
 ] as const;
 
+function assetCell(a: Asset, key: string, today: string) {
+  switch (key) {
+    case "status": return <StBadge st={a.st_cls} label={a.status} />;
+    case "location": return <><LocCell path={a.location || a.account_city || ""} detail={a.loc_detail} />{a.zone && <span className="sub">{a.zone}</span>}</>;
+    case "resp": return a.resp ? <>{a.resp}{a.account_city && <span className="muted"> ({a.account_city})</span>}</> : <span className="muted">—</span>;
+    case "user": return a.user || <span className="muted">—</span>;
+    case "serial": return a.serial || "—";
+    case "warranty": return a.warranty_until ? <span className={a.warranty_until < today ? "muted" : ""}>{fmtDate(a.warranty_until)}</span> : "—";
+    default: return a.props_text[key.slice(2)] ?? "";
+  }
+}
+
 export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const { meta, can, locs } = useInv();
   const [sp, setSp] = useSearchParams();
@@ -47,12 +62,23 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   }, [sp]);
   const [q, setQ] = useState(f.q);
   useEffect(() => setQ(f.q), [f.q]);
-  useEffect(() => { const t = window.setTimeout(() => { if (q !== f.q) set({ q }); }, 350); return () => window.clearTimeout(t); }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
-  const set = (kv: Record<string, string | null>) => setSp((p) => { for (const [k, v] of Object.entries(kv)) { if (v) p.set(k, v); else p.delete(k); } return p; }, { replace: true });
-  const sort = sp.get("sort") ?? "inv_no", desc = sp.get("desc") === "1", groupBy = sp.get("group") ?? "";
+  const set = useCallback((kv: Record<string, string | null>) => {
+    const next = new URLSearchParams(window.location.search);
+    for (const [k, v] of Object.entries(kv)) { if (v) next.set(k, v); else next.delete(k); }
+    setSp(next, { replace: true });
+  }, [setSp]);
+  useEffect(() => {
+    if (q === f.q) return;
+    const t = window.setTimeout(() => set({ q }), 350);
+    return () => window.clearTimeout(t);
+  }, [q, f.q, set]);
+  const duplicate = f.quality === "duplicate_serial";
+  const sort = sp.get("sort") ?? (duplicate ? "serial" : "inv_no"), desc = sp.get("desc") === "1", groupBy = sp.get("group") ?? "";
+  const expanded = useExpanded<number>();
   const params = useMemo(() => Object.fromEntries(Object.entries(f).filter(([, v]) => v)), [f]);
   const list = useInfinite<Asset>("inv-assets", [params, sort, desc], (offset, limit) => inv.assets({ ...params, sort, desc, offset, limit }) as unknown as Promise<Chunk<Asset>>, PAGE_SIZE);
   const filterKey = JSON.stringify(params);
+  useEffect(expanded.clear, [filterKey, expanded.clear]);
   const ownerQueue = ["1", "true", "yes"].includes(f.owner_missing.toLowerCase());
   const [selection, setSelection] = useState<{ filterKey?: string; marksKey?: string; marks: ReadonlySet<number> }>({ marks: EMPTY_MARKS });
   useEffect(() => setSelection((s) => (s.filterKey ?? s.marksKey) !== undefined && (s.filterKey ?? s.marksKey) !== filterKey ? { marks: EMPTY_MARKS } : s), [filterKey]);
@@ -76,41 +102,54 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const clear = () => setSelection({ marks: EMPTY_MARKS });
   const [groupRevision, setGroupRevision] = useState(0);
   const groupKey = `${groupBy}:${filterKey}:${groupRevision}`;
-  const [groupState, setGroupState] = useState<{ key: string; items: Group[] }>();
+  const [groupState, setGroupState] = useState<{ key: string; items: Group[]; error?: string }>();
   const groups = groupState?.key === groupKey ? groupState.items : null;
   useEffect(() => {
     if (!groupBy) return;
     let active = true;
     inv.groups(groupBy, params)
       .then(({ items }) => { if (active) setGroupState({ key: groupKey, items }); })
-      .catch(() => { if (active) setGroupState({ key: groupKey, items: [] }); });
+      .catch(e => { if (active) setGroupState({ key: groupKey, items: [], error: (e as ApiError).message }); });
     return () => { active = false; };
   }, [groupBy, params, groupKey]);
-  const [views, setViews] = useState<View[]>([]);
-  const loadViews = () => inv.views("assets").then((r) => setViews(r.items)).catch(() => setViews([]));
-  useEffect(() => { void loadViews(); }, []);
   const [bulk, setBulk] = useState<{ selection: BulkSelection; count: number; mode?: BulkMode } | null>(null);
   const closeBulk = useCallback(() => setBulk(null), []);
-  const [kscOpen, setKscOpen] = useState(sp.get("ksc_import") === "1");
+  const [kscOpen, setKscOpen] = useState(can("create") && sp.get("ksc_import") === "1");
   const [logonOpen, setLogonOpen] = useState(false);
   const logonSources = ctx.sources.filter((s) => s.is_active);
   const closeLogon = useCallback(() => setLogonOpen(false), []);
   const rep = useInvReport();
   const [toast, show] = useToast();
+  const today = new Date().toISOString().slice(0, 10);
   const listProps = meta.props.filter((p) => p.active && p.in_list);
+  const columns: Record<string, string> = {
+    status: "Статус", location: "Местоположение", resp: "Ответственный", user: "Пользователь", serial: "Серийный номер", warranty: "Гарантия",
+    ...Object.fromEntries(listProps.map(p => [`p.${p.code}`, p.name])),
+  };
+  const hidden = new Set(sp.get("hide")?.split(","));
+  const visible = Object.keys(columns).filter(k => !hidden.has(k) && !(duplicate && k === "serial"));
+  if (duplicate) visible.unshift("serial");
+  const assign = ownerQueue && can("people");
+  const colSpan = 4 + visible.length + Number(assign);
   const canBulk = can("edit") || can("location") || can("people");
   const onSort = (k: string) => set(sort === k ? { desc: desc ? null : "1" } : { sort: k, desc: null });
-  const reset = () => setSp(new URLSearchParams(), { replace: true });
+  const applyView = (next: URLSearchParams) => {
+    setQ(next.get("q") || "");
+    setSp(next, { replace: true });
+  };
+  const reset = () => applyView(new URLSearchParams());
   const refN = (kind: string, id: string) => meta.refs.find((r) => r.kind === kind && String(r.id) === id)?.name ?? id;
   const setColumn = (k: string, v: string) => set({ [k]: v });
   const chips = [
     ...(f.q ? [{ id: "q", label: `Поиск: ${f.q}`, onRemove: () => { setQ(""); set({ q: null }); } }] : []),
     ...(f.cls ? [{ id: "cls", label: `Класс: ${f.cls.split(",").map((c) => meta.cls[c] ?? c).join(", ")}`, onRemove: () => set({ cls: null }) }] : []),
+    ...(f.quality ? [{ id: "quality", label: QUALITY[f.quality] ?? f.quality, onRemove: () => set({ quality: null }) }] : []),
     ...(f.st ? [{ id: "st", label: `Состояние: ${f.st === "active" ? "действующее" : f.st.split(",").map((c) => meta.st[c] ?? c).join(", ")}`, onRemove: () => set({ st: null }) }] : []),
     ...(["type_id", "manufacturer_id", "model_id", "status_id", "dept_id", "branch_id", "supplier_id"] as const).filter((k) => f[k]).map((k) => ({ id: k, label: refN(k.replace("_id", ""), f[k]), onRemove: () => set({ [k]: null }) })),
     ...(f.zone_id ? [{ id: "zone", label: (meta.zones ?? []).find((z) => z.id === f.zone_id)?.name ?? f.zone_id, onRemove: () => set({ zone_id: null }) }] : []),
     ...(f.location ? [{ id: "loc", label: `Местоположение: ${locs?.find((l) => String(l.id) === f.location)?.path ?? f.location}`, onRemove: () => set({ location: null }) }] : []),
-    ...(f.person ? [{ id: "person", label: `Сотрудник${f.role ? ` (${meta.roles[f.role]})` : ""}`, onRemove: () => set({ person: null, role: null }) }] : []),
+    ...(f.role && !f.person ? [{ id: "role", label: `Роль · ${meta.roles[f.role]}`, onRemove: () => set({ role: null }) }] : []),
+    ...(f.person ? [{ id: "person", label: `${f.role ? meta.roles[f.role] : "Сотрудник"} · ${sp.get("person_name") || "#" + f.person}`, onRemove: () => set({ person: null, person_name: null, role: null }) }] : []),
     ...(f.ksc ? [{ id: "ksc", label: { linked: "Связаны с KSC", unlinked: "Без связи с KSC", lost: "Пропали из KSC", auto: "Связь предполагается" }[f.ksc] ?? f.ksc, onRemove: () => set({ ksc: null }) }] : []),
     ...(f.warranty ? [{ id: "w", label: { soon: "Гарантия истекает", expired: "Гарантия истекла", none: "Гарантия не указана", valid: "На гарантии" }[f.warranty] ?? f.warranty, onRemove: () => set({ warranty: null }) }] : []),
     ...(f.ksc_source_id ? [{ id: "ksc_source_id", label: `Источник: ${ctx.sources.find((s) => s.id === f.ksc_source_id)?.name ?? f.ksc_source_id}`, onRemove: () => set({ ksc_source_id: null }) }] : []),
@@ -120,11 +159,6 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
     ...columnFilterChips(ASSET_COLUMNS, f, setColumn),
     ...Object.keys(f).filter((k) => k.startsWith("p.")).map((k) => ({ id: k, label: `${meta.props.find((p) => `p.${p.code}` === k)?.name ?? k}: ${f[k]}`, onRemove: () => set({ [k]: null }) })),
   ];
-  const saveView = async () => {
-    const name = window.prompt("Название фильтра", "");
-    if (!name) return;
-    try { await inv.addView("assets", name, Object.fromEntries([...sp.entries()]), false); show("Фильтр сохранён"); void loadViews(); } catch (e) { show((e as ApiError).message, "error"); }
-  };
   const ids = whole ? [] : [...marks];
   const hasSelection = whole || ids.length > 0;
   const bulkFilters = filtersForBulk(params);
@@ -137,12 +171,11 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const openReport = () => rep.open(["registry", "computers", "by_person", "by_resp", "by_location", "cost", "warranty", "hardware", "software", "owner_history", "moves", "duplicates", "components"],
     reportParams, hasSelection ? `Выбрано: ${num(count)}` : "Все единицы, подходящие под фильтры");
   return (
-    <div className="inv-page">
+    <div className="inv-page asset-register">
       <div className="inv-head">
         <h1>{ownerQueue ? "Оборудование без владельца" : "Оборудование"}</h1>
+        <AssetViews params={sp} pending={q !== f.q} apply={applyView} columns={columns} required={duplicate ? "serial" : ""} />
         <div className="row wrap">
-          {views.length > 0 && <label className="field inline"><span className="sr-only">Сохранённые фильтры</span><select value="" onChange={(e) => { const v = views.find((x) => String(x.id) === e.target.value); if (v) setSp(new URLSearchParams(v.params), { replace: true }); }}>
-            <option value="">Сохранённые фильтры…</option>{views.map((v) => <option key={v.id} value={v.id}>{v.name}{v.shared ? " (общий)" : ""}</option>)}</select></label>}
           {ownerQueue && ctx.me.user.is_admin && can("people") && logonSources.length > 0 &&
             <button type="button" className="btn" onClick={() => setLogonOpen(true)}><Icon name="upload" size={16} />Загрузить журнал входов</button>}
           {can("create") && <button className="btn" onClick={() => setKscOpen(true)}><Icon name="monitor" size={16} />Из KSC</button>}
@@ -151,8 +184,13 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
       </div>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Номер, имя, модель, сотрудник, помещение, тег…", label: "Поиск оборудования" }}
         primary={<>
-          <label className="field inline"><span className="sr-only">Класс</span><select value={f.cls} onChange={(e) => set({ cls: e.target.value })}><option value="">Все классы</option>{Object.entries(meta.cls).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-          <label className="field inline"><span className="sr-only">Состояние</span><select value={f.st} onChange={(e) => set({ st: e.target.value })}><option value="">Любое состояние</option><option value="active">Действующее</option>{Object.entries(meta.st).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="field inline"><span className="sr-only">Класс</span><select value={f.cls} onChange={(e) => set({ cls: e.target.value })}><option value="">Все классы</option>{f.cls.includes(",") && <option value={f.cls}>Классы ({f.cls.split(",").length})</option>}{Object.entries(meta.cls).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="field inline"><span className="sr-only">Состояние</span><select value={f.st} onChange={(e) => set({ st: e.target.value })}><option value="">Любое состояние</option>{f.st.includes(",") && <option value={f.st}>Состояния ({f.st.split(",").length})</option>}<option value="active">Действующее</option>{Object.entries(meta.st).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="field inline"><span className="sr-only">Качество карточки</span>
+            <select title={QUALITY[f.quality]} value={f.quality} onChange={e => set({ quality: e.target.value, ...(e.target.value === "duplicate_serial" ? { sort: null, desc: null } : {}) })}>
+              <option value="">Качество карточки</option>{Object.entries(QUALITY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
         </>}
         more={<div className="inv-more wide">
           <ColumnFilters columns={ASSET_COLUMNS} values={f} onChange={setColumn} />
@@ -164,8 +202,8 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
           <RefSelect kind="dept" label="Подразделение" value={f.dept_id ? Number(f.dept_id) : null} onChange={(v) => set({ dept_id: v ? String(v) : null })} empty="Любое" />
           <RefSelect kind="branch" label="Филиал" value={f.branch_id ? Number(f.branch_id) : null} onChange={(v) => set({ branch_id: v ? String(v) : null })} empty="Любой" />
           <InvZoneSelect value={f.zone_id} onChange={(v) => set({ zone_id: v })} empty="Любая" />
-          <PersonPicker label="Сотрудник" value={f.person ? Number(f.person) : null} name={sp.get("person_name") ?? ""} onChange={(id, nm) => set({ person: id ? String(id) : null, person_name: nm || null })} />
-          <label className="field">Роль сотрудника<select value={f.role} onChange={(e) => set({ role: e.target.value })}><option value="">Любая</option>{Object.entries(meta.roles).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          <PersonPicker label="Сотрудник" value={f.person ? Number(f.person) : null} name={sp.get("person_name") ?? ""} onChange={(id, nm) => set({ person: id ? String(id) : null, person_name: nm || null, ...(!id ? { role: null } : {}) })} />
+          <label className="field">Роль сотрудника<select disabled={!f.person} title={!f.person ? "Сначала выберите сотрудника" : undefined} value={f.role} onChange={(e) => set({ role: e.target.value })}><option value="">Любая</option>{Object.entries(meta.roles).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <label className="field">Связь с KSC<select value={f.ksc} onChange={(e) => set({ ksc: e.target.value })}><option value="">Любая</option><option value="linked">Связаны</option><option value="unlinked">Без связи (компьютеры)</option><option value="auto">Предполагается</option><option value="lost">Пропали из KSC</option></select></label>
           {ctx.sources.length > 0 && <label className="field">Источник KSC
             <select value={f.ksc_source_id} onChange={(e) => set({ ksc_source_id: e.target.value })}>
@@ -183,20 +221,19 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
                 inputMode={p.type === "money" ? "decimal" : undefined} placeholder={p.type === "money" ? "₽" : undefined}
                 maxLength={200}
                 value={f[`p.${p.code}`] ?? ""} onChange={(e) => set({ [`p.${p.code}`]: e.target.value })} />}</label>)}
-          <div className="row"><button type="button" className="btn mini" onClick={() => void saveView()}><Icon name="save" size={14} />Сохранить фильтр</button>
-            {views.filter((v) => v.mine).length > 0 && <select className="mini" value="" aria-label="Удалить сохранённый фильтр" onChange={(e) => { if (e.target.value) void inv.delView(Number(e.target.value)).then(loadViews); }}><option value="">Удалить фильтр…</option>{views.filter((v) => v.mine).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select>}</div>
         </div>}
-        moreActive={chips.length - (f.q ? 1 : 0) - (f.cls ? 1 : 0) - (f.st ? 1 : 0)} chips={chips} onReset={reset}
-        count={{ n: list.initial ? null : list.total, noun: ["единица", "единицы", "единиц"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
+        moreActive={chips.length - (f.q ? 1 : 0) - (f.cls ? 1 : 0) - (f.st ? 1 : 0) - (f.quality ? 1 : 0)} chips={chips} onReset={reset}
+        count={{ n: list.initial ? null : list.total, noun: ["единица", "единицы", "единиц"] }} onRefresh={() => { list.reload(); setGroupRevision(n => n + 1); }} refreshing={list.refreshing}
         extra={<>
           <label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>
-          {ownerQueue && can("people") && <button type="button" className="btn mini wrap" disabled={!selectable || !list.total}
+          {assign && !hasSelection && <button type="button" className="btn mini wrap" disabled={!selectable || !list.total}
             onClick={() => ownerBulk("owner_candidates", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
         </>}
-        report={{ onClick: openReport, disabled: reportDisabled, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
+        report={{ onClick: openReport, disabled: reportDisabled, count: hasSelection ? count : undefined, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
       {groupBy && <div className="inv-groups card">
-        {groups === null ? <SkelRows rows={2} cols={4} /> : groups.length === 0 ? <p className="muted small">Нет данных для группировки.</p> :
-          <ul>{groups.map((g) => <li key={String(g.id)}><button type="button" disabled={g.id === null} onClick={() => g.id !== null && set({ [GROUP_PARAM[groupBy]]: String(g.id), ...(["user", "resp", "mol"].includes(groupBy) ? { role: groupBy, person_name: g.name } : {}), group: null })}>
+        {groups && groups.length >= 500 && groups.reduce((n, g) => n + g.n, 0) < list.total && <p className="muted small">Показаны 500 крупнейших групп. Уточните отбор, чтобы увидеть остальные.</p>}
+        {groups === null ? <SkelRows rows={2} cols={4} /> : groupState?.error ? <div role="alert" className="row wrap"><span>{groupState.error}</span><button className="btn mini" onClick={() => setGroupRevision(n => n + 1)}>Повторить</button></div> : groups.length === 0 ? <p className="muted small">Нет данных для группировки.</p> :
+          <ul>{groups.map((g) => <li key={String(g.id)}><button type="button" disabled={g.id === null} onClick={() => g.id !== null && set({ [GROUP_PARAM[groupBy]]: String(g.id), ...(["user", "resp", "mol", "owner"].includes(groupBy) ? { role: groupBy, person_name: g.name } : {}), group: null })}>
             <span>{g.name}</span><b>{num(g.n)}</b>{g.cost ? <span className="muted small">{g.cost_text} ₽</span> : null}</button></li>)}</ul>}
       </div>}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -204,43 +241,60 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         {list.initial ? <SkelRows cols={7} /> : (
           <table className="table virt inv-table">
             <thead><tr><CheckAll all={pageIds.length > 0 && pageIds.every(isSelected)} some={pageIds.some(isSelected)} onToggle={() => toggle(pageIds)} label="Отметить текущую страницу" disabled={!selectable || !pageIds.length} />
+              <ExpandTh />
               <SortTh k="inv_no" label="Инв. номер" sort={sort} desc={desc} onSort={onSort} /><SortTh k="name" label="Наименование" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="status" label="Статус" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="location" label="Местоположение" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-              <SortTh k="resp" label="Ответственный" sort={sort} desc={desc} onSort={onSort} />
-              <SortTh k="user" label="Пользователь" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-              <SortTh k="serial" label="Серийный номер" sort={sort} desc={desc} onSort={onSort} className="hide-md" /><SortTh k="warranty" label="Гарантия" sort={sort} desc={desc} onSort={onSort} className="hide-md" />
-              {listProps.map((p) => <SortTh key={p.code} k={`p.${p.code}`} label={p.name} sort={sort} desc={desc} onSort={onSort} className="hide-md" />)}
-              {ownerQueue && can("people") && <th>Назначение владельца</th>}</tr></thead>
-            <tbody>
-              <VirtualRows list={list} colSpan={9 + listProps.length + Number(ownerQueue && can("people"))} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (
-                <tr className={isSelected(a.id) ? "sel" : ""}>
-                  <td className="check"><input type="checkbox" aria-label={`Выбрать ${a.inv_no}`} checked={isSelected(a.id)} disabled={!selectable} onChange={() => toggle([a.id])} /></td>
-                  <td className="nowrap"><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link>{a.acc_no && <span className="sub">бух. {a.acc_no}</span>}</td>
-                  <td><Link to={`/inventory/assets/${a.id}`}>{shortLabel(a)}</Link><span className="sub">{[a.type, a.hostname].filter(Boolean).join(" · ")}</span><span className="row tight wrap"><KscBadge a={a} />{a.in_transit && <span className="badge accent">в пути</span>}</span></td>
-                  <td><StBadge st={a.st_cls} label={a.status} /></td>
-                  <td className="hide-sm small"><LocCell path={a.location || a.account_city || ""} detail={a.loc_detail} />{a.zone && <span className="sub">{a.zone}</span>}</td>
-                  <td className="small">{a.resp ? <>{a.resp}{a.account_city && <span className="muted"> ({a.account_city})</span>}</> : <span className="muted">—</span>}</td>
-                  <td className="hide-sm small">{a.user || <span className="muted">—</span>}</td>
-                  <td className="hide-md mono small">{a.serial || "—"}</td>
-                  <td className={`hide-md nowrap small ${a.warranty_until && a.warranty_until < new Date().toISOString().slice(0, 10) ? "muted" : ""}`}>{a.warranty_until ? fmtDate(a.warranty_until) : "—"}</td>
-                  {listProps.map((p) => <td key={p.code} className="hide-md small">{a.props_text[p.code] ?? ""}</td>)}
-                  {ownerQueue && can("people") && <td><div className="row wrap tight">
-                    <HostOwnerActions sid={a.ksc_source_id ?? undefined} hid={a.ksc_host_id ?? undefined}
-                      assetId={a.id} owner={a.owner} version={a.version} suggested={a.owner_candidate} canAssign onAssigned={() => assigned(1)} />
-                    {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
-                  </div></td>}
-                </tr>)} />
-              {!list.items.length && !list.loading && !list.error && <tr><td colSpan={9 + listProps.length + Number(ownerQueue && can("people"))}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
+              {assign && <th>Назначение владельца</th>}
+              {visible.map(k => <SortTh key={k} k={k} label={columns[k]} sort={sort} desc={desc} onSort={onSort} />)}
+            </tr></thead>
+            <VirtualRows list={list} group colSpan={colSpan} estimate={52} onVisibleStart={onVisibleStart} row={(a) => (<>
+              <tr className={isSelected(a.id) ? "sel" : ""}>
+                <td className="check"><input type="checkbox" aria-label={`Выбрать ${a.inv_no}`} checked={isSelected(a.id)} disabled={!selectable} onChange={() => toggle([a.id])} /></td>
+                <ExpandCell id={`asset-${a.id}`} open={expanded.has(a.id)} onToggle={() => expanded.toggle(a.id)} label={a.inv_no} />
+                <td className="nowrap"><Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link>{a.acc_no && <span className="sub">бух. {a.acc_no}</span>}</td>
+                <td className="asset-title">
+                  <div className="row tight wrap"><Link to={`/inventory/assets/${a.id}`}>{shortLabel(a)}</Link><KscBadge a={a} />{a.in_transit && <span className="badge accent">в пути</span>}</div>
+                  <span className="sub">{[a.type, a.hostname].filter(Boolean).join(" · ")}</span>
+                </td>
+                {assign && <td><div className="row wrap tight">
+                  <HostOwnerActions sid={a.ksc_source_id ?? undefined} hid={a.ksc_host_id ?? undefined}
+                    assetId={a.id} owner={a.owner} version={a.version} suggested={a.owner_candidate} canAssign onAssigned={() => assigned(1)} />
+                  {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
+                </div></td>}
+                {visible.map(k => <td key={k} className={k === "serial" ? "mono small" : k === "warranty" ? "nowrap small" : "small"}>
+                  {assetCell(a, k, today)}
+                </td>)}
+              </tr>
+              <ExpandedRow id={`asset-${a.id}`} open={expanded.has(a.id)} colSpan={colSpan}>
+                <XGrid>
+                  <XItem label="Статус">{a.status}</XItem>
+                  <XItem label="Владелец">{a.owner || "Не назначен"}</XItem>
+                  <XItem label="Пользователь">{a.user || "Не указан"}</XItem>
+                  <XItem label="Ответственный">{a.resp || "Не назначен"}</XItem>
+                  <XItem label="Подразделение">{a.dept}</XItem>
+                  <XItem label="Местоположение">{[a.location, a.loc_detail, a.account_city].filter(Boolean).join(" · ")}</XItem>
+                  <XItem label="Модель">{[a.manufacturer, a.model].filter(Boolean).join(" · ")}</XItem>
+                  <XItem label="Серийный номер">{a.serial || "Не указан"}</XItem>
+                  <XItem label="Стоимость">{a.cost_text && a.cost_text + " ₽"}</XItem>
+                  <XItem label="Гарантия до">{a.warranty_until && fmtDate(a.warranty_until)}</XItem>
+                  <XItem label="Обновлено">{a.updated_at && fmtDate(a.updated_at)}</XItem>
+                  <XItem label="Теги">{a.tags?.join(", ")}</XItem>
+                </XGrid>
+                <div className="row wrap">
+                  <Link className="btn mini" to={`/inventory/assets/${a.id}`}>Карточка</Link>
+                  {a.owner_id && <Link className="btn mini" to={`/inventory/people/${a.owner_id}`}>Оборудование владельца</Link>}
+                  <ReportButton disabled={!selectable} onClick={() => rep.open(["registry"], { ...bulkFilters, ids: [a.id] }, a.inv_no)} />
+                </div>
+              </ExpandedRow>
+            </>)} />
+            {!list.items.length && !list.loading && !list.error && <tbody><tr><td colSpan={colSpan}><Empty icon="package" title={chips.length ? "Ничего не найдено" : "Карточек пока нет"}
                 action={chips.length ? <button className="btn" onClick={reset}>Сбросить фильтры</button> : can("create") ? <Link className="btn primary" to="/inventory/assets/new">Добавить оборудование</Link> : undefined}>
-                {f.possible_cve ? "Среди выбранных карточек нет сохранённых результатов с возможной подверженностью этой CVE. Даты оценки и охват сбора доступны в карточке компьютера." : chips.length ? "Измените условия отбора." : "Создайте карточки из KSC, загрузите таблицу Excel или добавьте вручную."}</Empty></td></tr>}
-            </tbody>
+                {f.possible_cve ? "Среди выбранных карточек нет сохранённых результатов с возможной подверженностью этой CVE. Даты оценки и охват сбора доступны в карточке компьютера." : chips.length ? "Измените условия отбора." : "Создайте карточки из KSC, загрузите таблицу Excel или добавьте вручную."}</Empty></td></tr></tbody>}
           </table>)}
       </div>
       <ListFoot list={list} />
       {(count > 0 || whole) && <Dock label="Выбранное оборудование">
-        <span aria-live="polite"><b>{num(count)}</b> <span className="muted">{plural(count, "единица выбрана", "единицы выбрано", "единиц выбрано")}{whole ? " по фильтрам" : ""}</span></span>
-        {canBulk && !whole && <button className="btn mini" disabled={!selectable || !list.total} onClick={selectAll}>Вся выборка ({num(list.total)})</button>}
+        <span aria-live="polite"><b>{num(count)}</b> <span className="muted">{plural(count, "единица выбрана", "единицы выбрано", "единиц выбрано")}{whole ? ` по фильтрам${marks.size ? `, исключено ${num(marks.size)}` : ""}` : ""}</span></span>
+        {!whole && <button className="btn mini" disabled={!selectable || !list.total} onClick={selectAll}>Вся выборка ({num(list.total)})</button>}
         <button className="btn mini" disabled={!selectable || !pageIds.length} onClick={() => toggle(pageIds)}>{pageIds.every(isSelected) ? "Снять отметки страницы" : "Отметить страницу"}</button>
         {canBulk && !ownerQueue && <button className="btn mini" disabled={!selectable || !count} onClick={() => setBulk({ count, selection: { filters: { ...bulkFilters, ...(!whole ? { ids } : {}) }, exclude_ids: whole ? [...marks] : [] } })}><Icon name="edit" size={15} />Изменить</button>}
         {ownerQueue && can("people") && <>
@@ -260,7 +314,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         rep.open(["registry"], { ...params, owner_missing: "1" }, "Карточки и предложения владельцев по отбору");
       } : undefined} />}
       {logonOpen && <InvLogonImport sources={logonSources} preferred={f.ksc_source_id || (ctx.all ? undefined : ctx.current?.id)} onClose={closeLogon} />}
-      {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); show(`Создано карточек: ${n}`); }} />}
+      {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); setGroupRevision(n => n + 1); show(`Создано карточек: ${n}`); }} />}
       {rep.node}
       {toast}
     </div>

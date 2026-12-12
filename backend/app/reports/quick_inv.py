@@ -15,7 +15,7 @@ from ..inventory import geography as G
 from ..inventory import model as M
 from ..inventory.owners import public_candidates
 from ..inventory.overview import read_overview
-from ..inventory.query import (CountColumns, Filters, LicenseColumns, PeopleColumns, asset_order, count_order, count_where,
+from ..inventory.query import (QUALITY_RU, CountColumns, Filters, LicenseColumns, PeopleColumns, asset_order, count_order, count_where,
                                document_order, document_where, license_assignments, license_order, license_state, license_where,
                                people_counts, people_order, people_where, where_of)
 from ..ksc.driver import KscError
@@ -110,6 +110,8 @@ def _cond(p: dict) -> list[dict]:
         out.append({"label": "Сняты отметки", "text": f"{len(set(p['exclude_ids']))} карточек"})
     if p.get("scope_ids"):
         out.append({"label": "Область учёта", "text": "ограничена местоположениями пользователя"})
+    if p.get("quality"):
+        out.append({"label": "Качество карточки", "text": QUALITY_RU[p["quality"]]})
     if p.get("owner_missing"):
         out.append({"label": "Владелец", "text": "не назначен"})
     if reason := (p.get("geography") or {}).get("reason"):
@@ -117,6 +119,19 @@ def _cond(p: dict) -> list[dict]:
     for key, label in (("observed_from", "Наблюдение с (UTC)"), ("observed_to", "Наблюдение по (UTC)")):
         if value := (p.get("geography") or {}).get(key):
             out.append({"label": label, "text": str(value)})
+    if p.get("view") in ("count", "count_diff") and (rows := p.get("count_items")):
+        labels = {"q": "Поиск", "number": "Инвентарный номер или код", "name": "Наименование", "serial": "Серийный номер",
+                  "exp_location": "По учёту", "found_location": "Найдено в", "user": "Пользователь", "found_by": "Кто отметил",
+                  "found_from": "Отмечено с (UTC)", "found_to": "Отмечено по (UTC)"}
+        out.extend({"label": label, "text": str(rows[key])} for key, label in labels.items() if rows.get(key))
+        if rows.get("state"):
+            out.append({"label": "Результат", "text": ", ".join(M.COUNT_STATE_RU.get(x, x) for x in rows["state"].split(","))})
+        if rows.get("user_diff"):
+            out.append({"label": "Пользователь", "text": "отличается от учётного"})
+        if rows.get("decision"):
+            out.append({"label": "Решение", "text": M.COUNT_DECISION_RU.get(rows["decision"], "Без решения")})
+        if rows.get("item_ids"):
+            out.append({"label": "Выбрано строк", "text": str(len(rows["item_ids"]))})
     if p.get("view") == "docs":
         for key, label, names in (("doc_kind", "Вид документа", M.DOC_SHORT), ("status", "Этап", M.DOC_STATUS_RU)):
             if p.get(key):
@@ -166,6 +181,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 (f"Лицензии истекают в ближайшие {cfg.license_days} дн.", data["licenses_soon"] - data["licenses_expired"]),
                 ("Просроченные лицензии", data["licenses_expired"]),
                 ("Выдано без пользователя и владельца", stats["no_owner"]),
+                *((label, stats[key]) for key, label in QUALITY_RU.items()),
                 ("Без ответственного", stats["no_resp"]), ("Без учётной площадки", stats["no_location"]),
                 ("В пути", stats["in_transit"]), ("Просрочено перемещений", data["transit_late"]),
                 ("Открытые ремонты", data["repair_open"]), ("Долго в ремонте", data["repair_long"]),
@@ -176,7 +192,12 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                            "rows": [{"name": name, "value": value} for name, value in values]})
             for key, title, label in [("by_cls", "Действующее оборудование по классам", "Класс"), ("by_st", "Карточки по состояниям", "Состояние"),
                                        ("docs_open", "Документы в работе", "Вид документа")]:
-                tables.append({"id": key, "title": title, "columns": [col("name", label), col("n", "Количество", "num")], "rows": data[key]})
+                columns = [col("name", label), col("n", "Количество", "num")]
+                if key == "by_cls":
+                    columns.append(col("complete_pct", "Заполнено, %", "num"))
+                    columns.extend(col(k, QUALITY_RU[k], "num") for k in ("incomplete", "no_serial", "duplicate_serial", "no_cost"))
+                tables.append({"id": key, "title": title, "columns": columns, "rows": data[key]})
+            notes.append("Для действующих карточек проверены площадка, ответственный и серийный номер (кроме ВМ). Стоимость и совпадения номеров показаны отдельно.")
             tables.append({"id": "recent", "title": "Последние изменения", "columns": [col("at", "Когда (UTC)", "date"), col("inv_no", "Инв. номер"),
                                                                                        col("name", "Единица"), col("title", "Событие"), col("by", "Кто")], "rows": data["recent"]})
             tabs = [{"id": t["id"], "title": t["title"]} for t in tables]
@@ -694,22 +715,42 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if cnt is None:
                 raise KscError("no_data", "Инвентаризация не найдена или вне вашей области учёта")
             sub = f"{cnt.no} · {cnt.title}"
-            item_query = select(InvCountItem).where(InvCountItem.count_id == cnt.id)
+            filters = K.CountItemFilters.model_validate(p.get("count_items") or {})
+            if filters.room is not None:
+                location = await db.get(InvLocation, filters.room) if filters.room else None
+                if filters.room and (not location or not acc.loc_ok(location)):
+                    raise KscError("no_data", "Помещение не найдено или вне вашей области учёта")
+                sub += f" · {location.path if location else 'Без местоположения'}"
+            w, order = K.item_selection(filters, diff=view == "count_diff")
             if (scope := acc.asset_filter()) is not None:
-                item_query = item_query.where(or_(InvCountItem.asset_id.is_(None), InvCountItem.asset_id.in_(select(InvAsset.id).where(scope))))
-            items = list(await db.scalars(item_query.order_by(InvCountItem.id)))
-            locs, people = await K.names(db, items)
-            data = [K.item_out(it, locs, people) for it in items]
-            for r in data:
-                r["found_at"] = r["found_at"] or None
-            cols = [col("state_ru", "Результат"), col("inv_no", "Инв. номер"), col("name", "Наименование"), col("serial", "Серийный номер"), col("exp_location", "По учёту"),
-                    col("found_location", "Найдено в"), col("user", "Пользователь по учёту"), col("found_user", "Фактический пользователь"), col("found_at", "Отмечено (UTC)", "date"),
-                    col("found_by", "Кто отметил"), col("decision_ru", "Решение"), col("note", "Примечание")]
-            diff = [r for r in data if r["discrepancy"]]
-            if view == "count":
-                tables.append({"id": "rows", "title": "Все строки", "columns": cols, "rows": data})
-            tables.append({"id": "diff", "title": "Расхождения", "columns": cols, "rows": diff, "note": "Найдено в другом месте, не ожидалось, код не найден в учёте, не найдено, другой пользователь."})
-            st = await K.stats(db, cnt) if cnt.status in ("active", "closed") else {"locations": [], "by_state": {}, "expected": 0, "checked": 0}
+                w.append(or_(InvCountItem.asset_id.is_(None), InvCountItem.asset_id.in_(select(InvAsset.id).where(scope))))
+            st = await K.stats(db, cnt, w)
+            if p.get("detail") != "summary":
+                selection_total = sum(st["by_state"].values())
+                if not ctx.light and selection_total > ctx.max_rows:
+                    raise KscError("too_many_rows", f"Выбрано {selection_total} строк. Уточните фильтры или увеличьте предел отчёта ({ctx.max_rows}).")
+                query = select(InvCountItem).where(InvCountItem.count_id == cnt.id, *w).order_by(*order)
+                if ctx.light:
+                    query = query.limit(min(200, ctx.max_rows))
+                data = []
+                items = await db.stream_scalars(query.execution_options(yield_per=1000))
+                try:
+                    async for part in items.partitions(1000):
+                        if ctx.cancelled():
+                            raise RuntimeError("cancelled")
+                        locs, people = await K.names(db, part)
+                        data.extend(K.item_out(it, locs, people) for it in part)
+                        if not ctx.light:
+                            await RES.breathe("Строки инвентаризации")
+                finally:
+                    await items.close()
+                cols = [col("state_ru", "Результат"), col("inv_no", "Инв. номер"), col("code", "Неизвестный код"), col("name", "Наименование"), col("serial", "Серийный номер"), col("exp_location", "По учёту"),
+                        col("found_location", "Найдено в"), col("user", "Пользователь по учёту"), col("found_user", "Фактический пользователь"), col("found_at", "Отмечено (UTC)", "date"),
+                        col("found_by", "Кто отметил"), col("decision_ru", "Решение"), col("note", "Примечание")]
+                diff = [r for r in data if r["discrepancy"]]
+                if view == "count":
+                    tables.append({"id": "rows", "title": "Все строки", "columns": cols, "rows": data})
+                tables.append({"id": "diff", "title": "Расхождения", "columns": cols, "rows": diff, "note": "Найдено в другом месте, не ожидалось, код не найден в учёте, не найдено, другой пользователь."})
             tables.append({"id": "locs", "title": "По местоположениям", "columns": [col("location", "Местоположение"), col("expected", "Ожидалось", "num"), col("found", "Найдено на месте", "num"),
                                                                                    col("moved_out", "Найдено в другом месте", "num"), col("left", "Не найдено / осталось", "num")], "rows": st["locations"]})
             tabs = [{"id": t["id"], "title": t["title"]} for t in tables]

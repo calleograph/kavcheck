@@ -1,16 +1,16 @@
-import { StaticTable } from "../../components/TableSort";
+import { StaticTable, useTableOrder } from "../../components/TableSort";
 /** Инвентаризация со сканированием: список, создание (область — местоположение с вложенными и классы), сканирование по помещениям (камера, ручной сканер, этикетка помещения
  *  «LOC:<id>» переключает помещение), автономный режим (без связи отметки копятся на устройстве и отправляются позже), статистика по помещениям, расхождения и решения. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError } from "../../api";
-import { Modal } from "../../components/Dialogs";
-import { FilterBar } from "../../components/FilterBar";
+import { ConfirmDialog, Modal } from "../../components/Dialogs";
+import { CountButton, FilterBar } from "../../components/FilterBar";
 import { Icon } from "../../components/Icons";
 import { ListFoot, VirtualRows, useInfinite } from "../../components/Infinite";
 import { CheckAll, useRowSel } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
-import { BackLink, Empty, Segmented, SkelRows, Tabs, SortTh } from "../../components/ui";
+import { BackLink, Empty, SkelRows, Tabs, SortTh } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
 import { LocationPicker, PersonPicker, useInv } from "./InvBits";
 import { Camera, hasDetector } from "./InvCamera";
@@ -102,10 +102,16 @@ export function CountPage({ operator }: { operator: string }) {
   const { can, meta } = useInv();
   const [sp, setSp] = useSearchParams();
   const requested = ((["scan", "stats", "diff", "all"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "scan") as Tab;
-  const [c, setC] = useState<Count | null>(null); const [err, setErr] = useState("");
+  const [c, setC] = useState<Snapshot | null>(null); const [err, setErr] = useState("");
   const [toast, show] = useToast();
   const rep = useInvReport();
-  const load = useCallback(() => inv.count(cid).then((x) => { setC(x); setErr(""); }).catch((e) => setErr((e as ApiError).message)), [cid]);
+  const revision = useRef(0);
+  const load = useCallback(() => {
+    const current = ++revision.current;
+    return inv.count(cid).then((x) => {
+      if (current === revision.current) { setC({ ...x, revision: performance.now() }); setErr(""); }
+    }).catch((e) => { if (current === revision.current) setErr((e as ApiError).message); });
+  }, [cid]);
   useEffect(() => { void load(); }, [load]);
   const [closing, setClosing] = useState(false);
   if (err) return <div className="card"><Empty icon="target" title="Инвентаризация недоступна">{err}</Empty></div>;
@@ -120,7 +126,11 @@ export function CountPage({ operator }: { operator: string }) {
     setClosing(false); go("scan"); show("Остались неотправленные отметки на этом устройстве", "error");
     return false;
   };
-  const go = (t: Tab) => setSp((p) => { p.set("tab", t); return p; }, { replace: true });
+  const go = (t: Tab, filter: Record<string, string> = {}) => {
+    const next = new URLSearchParams({ tab: t, ...filter });
+    if (sp.has("loc") && !next.has("loc")) next.set("loc", sp.get("loc")!);
+    setSp(next, { replace: !Object.keys(filter).length });
+  };
   const done = st.expected ? Math.round((st.checked / st.expected) * 100) : 0;
   return (
     <div className="inv-page">
@@ -129,21 +139,21 @@ export function CountPage({ operator }: { operator: string }) {
         <div className="inv-card-title"><span className="inv-card-no mono">{c.no}</span><h1>{c.title}</h1>
           <div className="row tight wrap"><span className={`badge ${c.status === "active" ? "accent" : c.status === "closed" ? "ok" : ""}`}>{c.status_ru}</span><span className="muted small">{c.location} · начата {fmt(c.started_at)}{c.closed_at ? ` · завершена ${fmt(c.closed_at)}` : ""}</span></div></div>
         <div className="row wrap inv-card-actions">
-          <button className="btn" onClick={() => rep.open(["count", "count_diff"], { count_id: c.id }, c.no)}><Icon name="download" size={16} />Отчёт</button>
+          {(tab === "stats" || tab === "scan") && <button className="btn" onClick={() => rep.open(["count", "count_diff"], { count_id: c.id }, c.no)}><Icon name="download" size={16} />Отчёт по всей сверке</button>}
           {c.status === "active" && can("count") && <button className="btn primary" onClick={() => checkClose() && setClosing(true)}>Завершить</button>}
         </div>
       </div>
       {st.by_state && <div className="meters">
-        <div className="meter"><span className="l">Проверено</span><span className="v">{num(st.checked)}<small> / {num(st.expected)}</small></span><span className="t"><span className="inv-progress"><i style={{ width: `${done}%` }} /></span></span></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff")}><span className="l">Не найдено</span><span className={`v ${c.status === "closed" && st.by_state.missing ? "bad-text" : ""}`}>{num(c.status === "closed" ? st.by_state.missing : st.by_state.pending)}</span><span className="t">{c.status === "closed" ? "по итогам" : "ещё не отмечено"}</span></button></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff")}><span className="l">В другом месте · не ожидалось</span><span className={`v ${st.by_state.moved + st.by_state.extra ? "warn-text" : ""}`}>{num(st.by_state.moved)} · {num(st.by_state.extra + st.by_state.unknown)}</span><span className="t">включая коды без учётной карточки</span></button></div>
-        <div className="meter"><span className="l">Другой пользователь</span><span className={`v ${st.user_diff ? "warn-text" : ""}`}>{num(st.user_diff)}</span><span className="t">отмечен фактический пользователь</span></div>
+        <div className="meter"><button type="button" className="meter-link" onClick={() => go("all", { state: "found,moved" })}><span className="l">Проверено</span><span className="v">{num(st.checked)}<small> / {num(st.expected)}</small></span><span className="t"><span className="inv-progress"><i style={{ width: `${done}%` }} /></span></span></button></div>
+        <div className="meter"><button type="button" className="meter-link" onClick={() => c.status === "closed" ? go("diff", { state: "missing" }) : go("all", { state: "pending" })}><span className="l">{c.status === "closed" ? "Не найдено" : "Осталось проверить"}</span><span className={`v ${c.status === "closed" && st.by_state.missing ? "bad-text" : ""}`}>{num(c.status === "closed" ? st.by_state.missing : st.by_state.pending)}</span><span className="t">{c.status === "closed" ? "по итогам" : "ещё не отмечено"}</span></button></div>
+        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff", { state: "moved,extra,unknown" })}><span className="l">В другом месте · не ожидалось</span><span className={`v ${st.by_state.moved + st.by_state.extra + st.by_state.unknown ? "warn-text" : ""}`}>{num(st.by_state.moved)} · {num(st.by_state.extra + st.by_state.unknown)}</span><span className="t">включая коды без карточки</span></button></div>
+        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff", { user_diff: "1" })}><span className="l">Другой пользователь</span><span className={`v ${st.user_diff ? "warn-text" : ""}`}>{num(st.user_diff)}</span><span className="t">отличается от учётного</span></button></div>
       </div>}
-      <Tabs<Tab> label="Инвентаризация" value={tab} onChange={go} items={[...(scanAllowed ? [{ id: "scan" as Tab, label: "Сканирование" }] : []), { id: "stats", label: "По помещениям" }, { id: "diff", label: "Расхождения" }, { id: "all", label: "Все строки" }]} />
+      <Tabs<Tab> scrollable label="Инвентаризация" value={tab} onChange={(t) => go(t)} items={[...(scanAllowed ? [{ id: "scan" as Tab, label: "Сканирование" }] : []), { id: "stats", label: "По помещениям" }, { id: "diff", label: "Расхождения" }, { id: "all", label: "Все строки" }]} />
       {tab === "scan" && scanAllowed && <ScanTab storageKey={storageKey} c={c} onChange={load} show={show} />}
-      {tab === "stats" && <StatsTab st={st} onPick={(lid) => { setSp((p) => { p.set("tab", "scan"); if (lid) p.set("loc", String(lid)); else p.delete("loc"); return p; }); }} active={scanAllowed} />}
-      {tab === "diff" && <ItemsTab c={c} diff onChange={load} show={show} />}
-      {tab === "all" && <ItemsTab c={c} onChange={load} show={show} />}
+      {tab === "stats" && <StatsTab st={st} active={scanAllowed} closed={c.status === "closed"} onPick={(lid) => go("scan", { loc: String(lid) })}
+        onRows={(lid, state) => go("all", { room: String(lid ?? 0), state })} />}
+      {(tab === "diff" || tab === "all") && <ItemsTab key={tab} c={c} diff={tab === "diff"} onChange={load} show={show} />}
       {closing && <Modal title={`Завершить ${c.no}?`} lede="Неотмеченное станет «Не найдено». Учётные данные не изменятся: решения по расхождениям принимаются после завершения во вкладке «Расхождения»." onClose={() => setClosing(false)}
         footer={<><button className="btn" onClick={() => setClosing(false)}>Отмена</button><div className="spacer" /><button className="btn primary" onClick={() => checkClose() && void inv.closeCount(c.id).then(() => { setClosing(false); go("diff"); void load(); show("Инвентаризация завершена"); }).catch((e) => show((e as ApiError).message, "error"))}>Завершить</button></>}>
         <p>Ещё не отмечено: <b>{num(st.by_state?.pending ?? 0)}</b>. {meta.st.lost ? "«Утрачено» можно назначить решением по не найденному." : ""}</p></Modal>}
@@ -152,7 +162,10 @@ export function CountPage({ operator }: { operator: string }) {
   );
 }
 
-function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey: string; onChange: () => void; show: (t: string, tone?: "ok" | "error") => void }) {
+type Snapshot = Count & { revision: number };
+type TabProps = { c: Snapshot; onChange: () => void; show: (t: string, tone?: "ok" | "error") => void };
+
+function ScanTab({ c, storageKey: key, onChange, show }: TabProps & { storageKey: string }) {
   const [sp, setSp] = useSearchParams();
   const legacyKey = `kc:inv-count:${c.id}:queue`;
   const [legacy, setLegacy] = useState(() => store.get<Queued[]>(legacyKey, []).length);
@@ -167,12 +180,9 @@ function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey:
   const [userId, setUserId] = useState<number | null>(null); const [uname, setUname] = useState("");
   const [code, setCode] = useState(""); const [cam, setCam] = useState(false); const [camErr, setCamErr] = useState("");
   const [last, setLast] = useState<{ result: string; item?: CountItem; code: string; scan?: Queued }[]>([]);
-  const [here, setHere] = useState<CountItem[] | null>(null);
   const input = useRef<HTMLInputElement>(null); const recent = useRef<Record<string, number>>({});
   const loadPack = useCallback(() => inv.countOffline(c.id).then((p) => { setPack(p as unknown as Pack); store.set(`${key}:pack`, p); }).catch(() => undefined), [c.id, key]);
   useEffect(() => { void loadPack(); }, [loadPack]);
-  const loadHere = useCallback(() => { if (loc === null) { setHere([]); return; } inv.countItems(c.id, { location: loc, limit: 2000 }).then((r) => setHere(r.items)).catch(() => undefined); }, [c.id, loc]);
-  useEffect(() => { loadHere(); }, [loadHere]);
   useEffect(() => { setSp((p) => { if (loc) p.set("loc", String(loc)); else p.delete("loc"); return p; }, { replace: true }); }, [loc]); // eslint-disable-line react-hooks/exhaustive-deps
   const readQueue = useCallback(() => store.get<Queued[]>(key + ":queue", []), [key]);
   const saveQueue = useCallback((q: Queued[]) => {
@@ -222,9 +232,9 @@ function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey:
     } catch (e) { setProblem((e as Error).message); }
     finally {
       sending.current = false; setBusy(false);
-      if (accepted) { show(`Принято отметок: ${accepted}`); onChange(); loadHere(); }
+      if (accepted) { show(`Принято отметок: ${accepted}`); onChange(); }
     }
-  }, [c.id, readQueue, saveQueue, onChange, loadHere, show]);
+  }, [c.id, readQueue, saveQueue, onChange, show]);
   useEffect(() => {
     const h = () => void flush();
     const update = (e: StorageEvent) => { if (e.key === key + ":queue") setQueue(readQueue()); };
@@ -242,7 +252,7 @@ function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey:
     try {
       const r = await inv.countScan(c.id, { code: v, location_id: loc, user_id: userId });
       setLast((x) => [{ result: r.result, item: r.item, code: v }, ...x].slice(0, 12)); if (navigator.vibrate) navigator.vibrate(r.result === "found" ? 40 : [40, 60, 40]);
-      onChange(); loadHere();
+      onChange();
     } catch (e) {
       if ((e as ApiError).status === 0) {                       // нет связи: отметка — в очередь на устройстве, распознавание по пакету
         const a = pack?.items.find((x) => [x.inv_no, x.serial].some((y) => y && y.toLowerCase() === v.toLowerCase()) || (x.uid && v.includes(x.uid)));
@@ -255,8 +265,7 @@ function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey:
       } else show((e as ApiError).message, "error");
     }
   };
-  const expectedHere = (here ?? []).filter((i) => i.expected && i.exp_location_id === loc);
-  const left = expectedHere.filter((i) => i.state === "pending");
+  const room = (c.stats as CountStats).locations?.find(l => l.location_id === loc);
   return (
     <div className="stack">
       <div className="card inv-scanbar">
@@ -287,55 +296,129 @@ function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey:
         <span className={`badge ${TONE[l.result] ?? ""}`}>{RES_RU[l.result] ?? l.result}</span>
         {l.item?.asset_id ? <Link to={`/inventory/assets/${l.item.asset_id}`} className="mono">{l.item.inv_no}</Link> : <span className="mono">{l.code}</span>}
         <span>{l.item?.name}</span>{l.result === "moved" && l.item && <span className="muted small">по учёту: {l.item.exp_location}</span>}</li>)}</ul>}
-      <div className="card flush"><div className="card-head"><h2>Ожидается в «{locName(loc)}»</h2><div className="spacer" /><span className={`badge ${expectedHere.length && !left.length ? "ok" : ""}`}>{expectedHere.length - left.length} из {expectedHere.length}</span></div>
-        {loc === null ? <p className="muted small pad">Выберите помещение или отсканируйте его этикетку.</p> : !here ? <SkelRows rows={3} cols={3} /> : !expectedHere.length ? <p className="muted small pad">По учёту здесь ничего нет.</p> :
-          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">Серийный номер</th><th>Отметка</th></tr></thead>
-            <tbody>{[...left, ...expectedHere.filter((i) => i.state !== "pending")].map((i) => <tr key={i.id} className={i.state === "found" ? "row-ok" : ""}><td className="mono">{i.inv_no}</td><td>{i.name}</td><td className="hide-sm mono small">{i.serial}</td>
-              <td>{i.state === "pending" ? <span className="muted small">ожидается</span> : <span className={`badge ${TONE[i.state]}`}>{i.state_ru}</span>}</td></tr>)}</tbody></StaticTable></div>}
-      </div>
+      {loc === null ? <p className="muted small">Выберите помещение или отсканируйте его этикетку.</p> : <>
+        <div className="row wrap"><h2>По учёту в помещении «{room?.location ?? locName(loc)}»</h2>
+          {room && <span className={`badge ${room.done ? "ok" : ""}`}>Проверено {num(room.expected - room.left)} из {num(room.expected)}</span>}</div>
+        <ItemsTab key={loc} c={c} scanRoom={loc} onChange={onChange} show={show} />
+      </>}
     </div>
   );
 }
 
-function StatsTab({ st, onPick, active }: { st: CountStats; onPick: (lid: number | null) => void; active: boolean }) {
+function StatsTab({ st, onPick, active, closed, onRows }: { st: CountStats; onPick: (lid: number) => void; active: boolean; closed: boolean; onRows: (lid: number | null, state: string) => void }) {
   if (!st.locations?.length) return <div className="card"><Empty icon="sitemap" title="Нет данных">Ожидаемый список пуст.</Empty></div>;
+  const columns = [["expected", "Ожидалось", ""], ["found", "На месте", "found"], ["moved_out", "В другом месте", "moved"], ["left", closed ? "Не найдено" : "Осталось", closed ? "missing" : "pending"]] as const;
   return (
-    <div className="table-scroll"><StaticTable className="table"><thead><tr><th>Помещение</th><th className="num">Ожидалось</th><th className="num">На месте</th><th className="num">В другом месте</th><th className="num">Осталось</th><th /></tr></thead>
-      <tbody>{st.locations.map((l) => <tr key={String(l.location_id)} className={l.done ? "row-ok" : ""}><td>{l.location}</td><td className="num">{l.expected}</td><td className="num">{l.found}</td><td className="num">{l.moved_out}</td>
-        <td className="num">{l.left ? <b>{l.left}</b> : <span className="badge ok">готово</span>}</td><td>{active && <button className="btn mini" onClick={() => onPick(l.location_id)}>Сканировать здесь</button>}</td></tr>)}</tbody></StaticTable></div>
+    <div className="table-scroll"><StaticTable className="table"><thead><tr><th>Помещение</th>{columns.map(([key, title]) => <th key={key} className="num">{title}</th>)}{active && <th />}</tr></thead>
+      <tbody>{st.locations.map((l) => <tr key={String(l.location_id)} className={l.done ? "row-ok" : ""}><td>{l.location}</td>
+        {columns.map(([key, title, state]) => <td key={key} data-sort={l[key]} className="num"><CountButton n={l[key]} label={`${title} · ${l.location}`} onClick={() => onRows(l.location_id, state)} /></td>)}
+        {active && <td>{l.location_id !== null && <button className="btn mini" onClick={() => onPick(l.location_id!)}>Сканировать здесь</button>}</td>}</tr>)}</tbody></StaticTable></div>
   );
 }
 
-function ItemsTab({ c, diff, onChange, show }: { c: Count; diff?: boolean; onChange: () => void; show: (t: string, tone?: "ok" | "error") => void }) {
+const BASIC_FIELDS = [["number", "Инв. номер или код", 200], ["name", "Наименование", 200], ["serial", "Серийный номер", 200]] as const;
+const ITEM_FIELDS = [...BASIC_FIELDS, ["exp_location", "По учёту", 200], ["found_location", "Найдено в", 200],
+  ["user", "Пользователь по учёту или по факту", 200], ["found_by", "Кто отметил", 200], ["found_from", "Отметка (UTC)", "date", "found_to"]] as const;
+const STATES: Record<string, string> = {
+  pending: "Ожидается", found: "На месте", moved: "В другом месте", extra: "Не ожидалось", unknown: "Нет в учёте", missing: "Не найдено",
+  "found,moved": "Проверено", "moved,extra,unknown": "В другом месте и сверх списка",
+};
+const DECISIONS: Record<string, string> = { none: "Без решения", apply: "Принять фактическое", keep: "Оставить учётное", lost: "Утрачено", ignore: "Без изменений" };
+const SCAN_HEADERS = [["number", "Инв. номер"], ["name", "Наименование"], ["serial", "Серийный номер"], ["state", "Отметка"]];
+const HEADERS = [["state", "Результат"], ["number", "Инв. номер"], ["name", "Наименование"], ["exp_location", "По учёту"],
+  ["found_location", "Найдено в"], ["found_at", "Отметка"], ["user", "Пользователь"], ["decision", "Решение"]];
+
+function ItemsTab({ c, diff = false, scanRoom, show, onChange }: TabProps & { diff?: boolean; scanRoom?: number }) {
   const { can } = useInv();
-  const [state, setState] = useState(""); const [rows, setRows] = useState<CountItem[] | null>(null); const [total, setTotal] = useState(0);
+  const scan = scanRoom !== undefined;
+  const [sp, setSp] = useSearchParams();
+  const fields = scan ? BASIC_FIELDS : ITEM_FIELDS;
+  const filters = columnFilterValues(sp, fields, "q", "state", ...(scan ? [] : ["room", "decision", "user_diff"]));
+  const set = (key: string, value: string) => {
+    const next = new URLSearchParams(window.location.search);
+    if (value) next.set(key, value.slice(0, 200)); else next.delete(key);
+    setSp(next, { replace: true });
+  };
+  const reset = () => setSp(p => { for (const k of Object.keys(filters)) p.delete(k); return p; }, { replace: true });
+  const { onSort, ...order } = useTableOrder(scan ? "" : "found_at", !scan);
+  const params = { ...filters, ...order, room: scanRoom ?? filters.room };
+  const list = useInfinite<CountItem>("inventory-count-items", [c.id, c.revision, params, diff],
+    (offset, limit) => inv.countItems(c.id, { ...params, diff, offset, limit }));
+  const rep = useInvReport();
   const sel = useRowSel<number>();
-  const load = useCallback(() => inv.countItems(c.id, { diff: diff || undefined, state, limit: 2000 }).then((r) => { setRows(r.items); setTotal(r.total); }).catch((e) => show((e as ApiError).message, "error")), [c.id, diff, state, show]);
-  useEffect(() => { void load(); }, [load]);
-  const decide = async (d: string) => { try { const r = await inv.countDecide(c.id, sel.ids, d); show(r.changed ? `Изменено карточек: ${r.changed}` : "Решение сохранено"); sel.clear(); void load(); onChange(); } catch (e) { show((e as ApiError).message, "error"); } };
-  const unscan = async (it: CountItem) => { try { await inv.countUnscan(c.id, it.id); void load(); onChange(); } catch (e) { show((e as ApiError).message, "error"); } };
-  const opts = useMemo<[string, string][]>(() => diff ? [["", "Все расхождения"], ["moved", "В другом месте"], ["extra", "Не ожидалось"], ["unknown", "Нет в учёте"], ["missing,pending", "Не найдено"]]
-    : [["", "Все"], ["found", "На месте"], ["moved", "В другом месте"], ["extra", "Не ожидалось"], ["pending", "Ожидается"], ["missing", "Не найдено"]], [diff]);
+  const [decision, setDecision] = useState("");
+  const [undo, setUndo] = useState<CountItem | null>(null);
+  const canDecide = diff && can("count") && ["active", "closed"].includes(c.status);
+  const canUndo = !scan && !diff && can("count") && c.status === "active";
+  const loaded = list.items.map(i => i.id);
+  const selected = list.items.filter(i => sel.has(i.id));
+  const selectionKey = JSON.stringify([params, diff, c.revision]);
+  useEffect(() => { sel.clear(); setDecision(""); setUndo(null); }, [selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const report = (selectedOnly = false) => rep.open([diff ? "count_diff" : "count"], {
+    count_id: c.id, count_items: selectedOnly ? { ...params, item_ids: sel.ids } : params,
+  });
+  const decide = async () => {
+    const r = await inv.countDecide(c.id, sel.ids, decision);
+    show(r.changed ? `Изменено карточек: ${r.changed}` : "Решение сохранено");
+    sel.clear(); onChange();
+  };
+  const chips = columnFilterChips(fields, filters, set);
+  if (filters.user_diff) chips.push({ id: "user_diff", label: "Другой пользователь", onRemove: () => set("user_diff", "") });
+  const extraCount = chips.length;
+  const room = (c.stats as CountStats).locations?.find(l => String(l.location_id ?? 0) === filters.room);
+  if (filters.room) chips.push({ id: "room", label: room?.location ?? "Помещение по учёту", onRemove: () => set("room", "") });
+  if (filters.q) chips.push({ id: "q", label: `Поиск · ${filters.q}`, onRemove: () => set("q", "") });
+  if (filters.state) chips.push({ id: "state", label: STATES[filters.state] ?? filters.state, onRemove: () => set("state", "") });
+  if (filters.decision) chips.push({ id: "decision", label: DECISIONS[filters.decision], onRemove: () => set("decision", "") });
+  const headers = scan ? SCAN_HEADERS : HEADERS;
+  const listed = Object.entries(STATES).filter(([k]) => (!diff || !["pending", "found,moved"].includes(k)) && (!scan || !["extra", "unknown", "missing", "moved,extra,unknown"].includes(k)));
   return (
     <div className="stack">
-      <div className="row wrap"><Segmented label="Отбор" value={state} onChange={setState} options={opts} /><span className="muted small">{num(total)} строк</span></div>
-      {diff && <p className="muted small">Обнаружение само по себе учёт не меняет. «Принять фактическое» записывает в карточку место, где единица найдена (и фактического пользователя, если он отмечен); «Утрачено» — для не найденного (право списания). Каждое изменение попадает в историю карточки с номером инвентаризации.</p>}
-      {!rows ? <div className="card"><SkelRows rows={4} cols={5} /></div> : !rows.length ? <div className="card"><Empty icon="check" title={diff ? "Расхождений нет" : "Строк нет"} /></div> :
-        <div className="table-scroll"><StaticTable className="table compact"><thead><tr>{diff && can("count") && <CheckAll all={sel.allOf(rows.map((r) => r.id))} some={sel.someOf(rows.map((r) => r.id))} onToggle={() => sel.toggleMany(rows.map((r) => r.id))} />}
-          <th>Результат</th><th>Инв. номер</th><th>Наименование</th><th className="hide-sm">По учёту</th><th className="hide-sm">Найдено в</th><th className="hide-md">Пользователь</th><th>Решение</th>{!diff && c.status === "active" && <th />}</tr></thead>
-          <tbody>{rows.map((r) => <tr key={r.id} className={sel.has(r.id) ? "sel" : ""}>
-            {diff && can("count") && <td className="check"><input type="checkbox" aria-label={`Выбрать ${r.inv_no || r.code}`} checked={sel.has(r.id)} onChange={() => sel.toggle(r.id)} /></td>}
-            <td><span className={`badge ${TONE[r.state] ?? ""}`}>{r.state_ru}</span>{r.user_diff && <span className="badge warn">другой пользователь</span>}</td>
-            <td>{r.asset_id ? <Link to={`/inventory/assets/${r.asset_id}`} className="mono">{r.inv_no}</Link> : <span className="mono">{r.code}</span>}</td>
-            <td>{r.name}<span className="sub mono">{r.serial}</span></td><td className="hide-sm small">{r.exp_location}</td><td className="hide-sm small">{r.found_location}{r.found_at && <span className="sub">{fmt(r.found_at)} · {r.found_by}</span>}</td>
-            <td className="hide-md small">{r.user}{r.user_diff && <span className="sub warn-text">факт: {r.found_user}</span>}</td><td className="small">{r.decision_ru || <span className="muted">—</span>}</td>
-            {!diff && c.status === "active" && <td>{r.found_at && can("count") && <button className="btn mini ghost" onClick={() => void unscan(r)}>Отменить отметку</button>}</td>}</tr>)}</tbody></StaticTable></div>}
-      {diff && sel.count > 0 && <div className="row wrap inv-decide">
-        <span><b>{sel.count}</b> выбрано</span>
-        <button className="btn mini primary" onClick={() => void decide("apply")}>Принять фактическое</button>
-        <button className="btn mini" onClick={() => void decide("keep")}>Оставить учётное</button>
-        {can("writeoff") && <button className="btn mini" onClick={() => void decide("lost")}>Утрачено</button>}
-        <button className="btn mini ghost" onClick={() => void decide("ignore")}>Без изменений</button></div>}
+      <FilterBar search={{ value: filters.q ?? "", onChange: v => set("q", v), placeholder: "Номер, оборудование, пользователь", label: "Поиск по сверке" }}
+        primary={<><select aria-label="Результат" value={filters.state ?? ""} onChange={e => set("state", e.target.value)}><option value="">{diff ? "Все расхождения" : "Все результаты"}</option>
+            {listed.map(([k, title]) => <option value={k} key={k}>{title}</option>)}</select>
+          {!scan && <select aria-label="Решение" value={filters.decision ?? ""} onChange={e => set("decision", e.target.value)}>
+            <option value="">Любое решение</option>{Object.entries(DECISIONS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>}</>}
+        more={<div className="inv-more wide"><ColumnFilters columns={fields} values={filters} onChange={set} />
+          {!scan && <label className="row"><input type="checkbox" checked={!!filters.user_diff} onChange={e => set("user_diff", e.target.checked ? "1" : "")} />Другой пользователь</label>}</div>}
+        chips={chips} moreActive={extraCount} onReset={reset} onRefresh={() => { sel.clear(); onChange(); }} refreshing={list.refreshing}
+        count={{ n: list.initial ? null : list.total, noun: ["строка", "строки", "строк"] }} report={{ onClick: () => report(), disabled: list.refreshing }} />
+      {canDecide && <p className="muted small">Отметки сохраняются отдельно. Чтобы обновить место или пользователя, выберите строки и нажмите «Принять фактическое».</p>}
+      {list.initial ? <div className="card"><SkelRows rows={4} cols={headers.length} /></div> : !list.items.length ? !list.error &&
+        <div className="card"><Empty icon="check" title={chips.length ? "Нет строк по этим условиям" : diff ? "Расхождений нет" : "Строк нет"} /></div> :
+        <div className="table-scroll"><table className="table compact"><thead><tr>
+          {canDecide && <CheckAll all={sel.allOf(loaded)} some={sel.someOf(loaded)} onToggle={() => sel.toggleMany(loaded)} />}
+          {headers.map(([k, label]) => <SortTh key={k} k={k} label={label} {...order} onSort={onSort} />)}{canUndo && <th />}</tr></thead>
+          <tbody><VirtualRows list={list} colSpan={headers.length + Number(canDecide || canUndo)} estimate={54} row={r => {
+            const badge = <span className={`badge ${TONE[r.state] ?? ""}`}>{r.state_ru}</span>;
+            return <tr key={r.id} className={sel.has(r.id) ? "sel" : scan && r.state === "found" ? "row-ok" : ""}>
+              {canDecide && <td className="check"><input type="checkbox" aria-label={`Выбрать ${r.inv_no || r.code}`} checked={sel.has(r.id)} onChange={() => sel.toggle(r.id)} /></td>}
+              {!scan && <td>{badge}{r.user_diff && <span className="sub warn-text">Другой пользователь</span>}</td>}
+              <td>{r.asset_id ? <Link to={`/inventory/assets/${r.asset_id}`} className="mono">{r.inv_no}</Link> : <span className="mono">{r.code}</span>}</td>
+              <td>{r.name}{!scan && <span className="sub mono">{r.serial}</span>}</td>
+              {scan ? <><td className="mono small">{r.serial}</td><td>{badge}</td></> : <>
+                <td className="small">{r.exp_location || "—"}</td><td className="small">{r.found_location || "—"}</td>
+                <td className="small">{r.found_at ? <>{fmt(r.found_at)}<span className="sub">{r.found_by}</span></> : "—"}</td>
+                <td className="small">{r.user || "—"}{r.user_diff && <span className="sub warn-text">Факт · {r.found_user}</span>}</td>
+                <td className="small">{r.decision_ru || "—"}</td></>}
+              {canUndo && <td>{r.found_at && <button className="btn mini ghost" onClick={() => setUndo(r)}>Отменить отметку</button>}</td>}
+            </tr>;
+          }} /></tbody></table></div>}
+      <ListFoot list={list} />
+      {canDecide && selected.length > 0 && <div className="row wrap inv-decide">
+        <span>Выбрано <b>{num(sel.count)}</b></span>
+        {sel.count > 5000 ? <span className="warn-text">Выберите до 5 000 строк за раз.</span> : <>
+          {selected.every(r => r.asset_id && r.found_at) && <button className="btn mini primary" onClick={() => setDecision("apply")}>Принять фактическое</button>}
+          <button className="btn mini" onClick={() => setDecision("keep")}>Оставить учётное</button>
+          {can("writeoff") && selected.every(r => r.state === "missing") && <button className="btn mini" onClick={() => setDecision("lost")}>Утрачено</button>}
+          <button className="btn mini ghost" onClick={() => setDecision("ignore")}>Без изменений</button>
+          <button className="btn mini" onClick={() => report(true)}>Отчёт по выбранным</button></>}
+        <button className="btn mini ghost" onClick={sel.clear}>Снять выбор</button></div>}
+      {decision && <ConfirmDialog title={DECISIONS[decision]} confirmLabel="Подтвердить" danger={decision === "lost"} onClose={() => setDecision("")} onConfirm={decide}
+        body={<>Выбрано строк · {num(sel.count)}. {decision === "apply" ? "В карточках изменятся отмеченные при сверке место и пользователь. Изменения попадут в историю." : decision === "lost" ? "Карточки получат статус «Утрачено»." : "Решение сохранится без изменений карточек."}</>} />}
+      {undo && <ConfirmDialog title="Отменить отметку?" confirmLabel="Отменить отметку" body={undo.inv_no || undo.code}
+        onClose={() => setUndo(null)} onConfirm={async () => { await inv.countUnscan(c.id, undo.id); onChange(); }} />}
+      {rep.node}
     </div>
   );
 }

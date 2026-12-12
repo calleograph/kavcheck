@@ -160,12 +160,13 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
   const busy = !!st && (st.requested || st.last?.status === "running");
   useEffect(() => { if (!busy) return; const t = window.setInterval(() => void load(), 8000); return () => window.clearInterval(t); }, [busy, load]);
   const go = (t: Tab, extra: Record<string, string> = {}) => setSp((p) => {
-    p.set("tab", t);
-    if (extra.code === "krbtgt_overdue") {
+    if (tab === "overview" && t !== tab) {
+      // Показатель относится ко всему срезу. Фильтры прежде открытой таблицы его не сужают.
       for (const key of [...p.keys()]) {
-        if (key.startsWith("ada_findings_") || ["finding_q", "finding_status", "finding_category", "finding_state"].includes(key)) p.delete(key);
+        if (!["run", "include_inactive", "exclude_group", "exclude_ou"].includes(key)) p.delete(key);
       }
     }
+    p.set("tab", t);
     for (const [k, v] of Object.entries(extra)) { if (v) p.set(k, v); else p.delete(k); }
     return p;
   });
@@ -188,14 +189,18 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
   const scopeReady = state?.exclude === exclude && state.excludeOus === excludeOus;
   return (
     <section className="adaudit">
-      <PageHead title="Аудит домена" lede="Регулярная проверка учётных записей Active Directory: пароли и сроки, активность, привилегированные и сервисные учётные записи, смена и сброс пароля. Раздел только читает домен и ничего в нём не меняет.">
+      <PageHead title="Аудит домена" lede="Учётные записи, пароли и привилегии Active Directory. Только чтение.">
         <div className="row">
           <button className="btn" disabled={busy} onClick={() => void start("quarterly")} title="Квартальная проверка: те же проверки, отчёт с разделом неиспользуемых учётных записей и давних паролей"><Icon name="clock" size={16} />Квартальная</button>
           <button className="btn primary" disabled={busy} aria-busy={busy} onClick={() => void start("manual")}><Icon name="refresh" size={16} />{busy ? "Идёт проверка…" : "Запустить проверку"}</button>
         </div>
       </PageHead>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
-      <AdAuditFilters run={run || state?.data.latest?.id || ""} include={include} groups={exclude} onGroups={setGroups} onInclude={(on) => {
+      <AdAuditFilters overview={tab === "overview" && latest && scopeReady ? {
+        field: <ExcludeOuField {...auditScope} />, chips: excludedOuChips(excludeOus, setExcludedOus),
+        reset: () => { setReport(null); setAcc(null); setSp((p) => { p.delete("exclude_group"); p.delete("exclude_ou"); return p; }); },
+        report: () => open({ title: "Результаты проверки домена", params: { view: "audit" } }),
+      } : undefined} run={run || state?.data.latest?.id || ""} include={include} groups={exclude} onGroups={setGroups} onInclude={(on) => {
         setAcc(null);
         setReport(null);
         setSp((p) => { if (on) p.set("include_inactive", "1"); else p.delete("include_inactive"); return p; });
@@ -251,6 +256,35 @@ function RunLine({ st, viewing, run, onBack }: { st: AdState; viewing: boolean; 
   );
 }
 
+function Workload({ data, show }: { data: NonNullable<AdState["workload"]>; show: (filters: Record<string, string>) => void }) {
+  const [mode, setMode] = useState("severity");
+  const rows: [string, number, string, Record<string, string>][] = mode === "severity" ? [
+    ["Критические", data.severity.critical, "critical", { severity: "critical" }],
+    ["Высокие", data.severity.high, "high", { severity: "high_only" }],
+    ["Средние", data.severity.medium, "warning", { severity: "medium" }],
+    ["Низкие", data.severity.low, "protection", { severity: "low" }],
+  ] : [
+    ["Без решения", data.open, "warning", { decision: "open" }],
+    ["В работе", data.in_progress, "protection", { decision: "in_progress" }],
+    ["Отмечены устранёнными", data.fixed, "high", { decision: "fixed" }],
+    ["Исключения", data.exception, "none", { decision: "exception" }],
+  ];
+  const total = rows.reduce((sum, row) => sum + row[1], 0);
+  return <div className="card ada-work">
+    <div className="card-head"><h2>Разбор замечаний</h2><div className="spacer" />
+      <Segmented label="Группировка замечаний" value={mode} onChange={setMode} options={[["severity", "Важность"], ["decision", "Решение"]]} />
+    </div>
+    <ul className="hbars">{rows.map(([label, count, tone, filters]) => <li key={label}>
+      <button type="button" className={`hbar tone-${tone}`} disabled={!count} onClick={() => show(filters)}>
+        <span className="hb-l">{label}</span><span className="hb-track"><i style={{ width: `${100 * count / (total || 1)}%` }} /></span><span className="hb-v">{num(count)}</span>
+      </button>
+    </li>)}</ul>
+    <button className="ada-return" disabled={!data.reopened} onClick={() => show({ reopened: "1" })}>
+      Найдены после устранения <b className={data.reopened ? "bad-text" : ""}>{num(data.reopened)}</b>
+    </button>
+  </div>;
+}
+
 function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
   const { include } = scope;
   const r = st.viewed ?? st.latest;
@@ -258,28 +292,40 @@ function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: 
   const s = r.stats as Record<string, number>;
   const v = (k: string) => Number(s[k] ?? 0);
   const enabled = v("enabled") || 1;
-  const crit = st.by_code.filter((c) => c.severity === "critical" || c.severity === "high").reduce((a, c) => a + c.open + c.in_progress, 0);
-  const cov = (st.viewed ?? st.latest)?.coverage; const logs = cov ? Object.keys(cov.logs ?? {}) : [];
+  const w = st.workload;
+  const cov = r.coverage; const logs = cov ? Object.keys(cov.logs ?? {}) : [];
   return (
     <>
-      <div className="meters">
-        <div className="meter"><span className="l">Учётных записей</span><span className="v">{num(v("accounts"))}</span><span className="t">{include ? `включённых ${num(v("enabled"))}, отключённых ${num(v("disabled"))}` : "активные на дату проверки"}</span></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("findings", { decision: "unresolved" })}><span className="l">Требуют внимания</span><span className={`v ${st.open ? "warn-text" : ""}`}>{num(st.open ?? 0)}</span><span className="t">замечаний без решения или в работе; исключений — {num(st.exceptions ?? 0)}</span></button></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("findings", { severity: "high" })}><span className="l">Критических и высоких</span><span className={`v ${crit ? "bad-text" : ""}`}>{num(crit)}</span><span className="t">открытых замечаний</span></button></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("findings", { carried: "1" })}><span className="l">С прошлых проверок</span><span className={`v ${st.carried ? "warn-text" : ""}`}>{num(st.carried)}</span><span className="t">{s.prev_run ? `новых ${num(v("new_since_prev"))}, устранено ${num(v("fixed_since_prev"))}` : "первая проверка — сравнивать не с чем"}</span></button></div>
+      <div className="work-summary ada-summary">
+        <button onClick={() => go("accounts")}><span>Учётные записи</span><strong>{num(v("accounts"))}</strong><small>{include ? `Активны ${num(v("enabled"))} · отключены ${num(v("disabled"))}` : "Активны на дату проверки"}</small></button>
+        <button onClick={() => go("findings")}><span>Требуют внимания</span><strong className={st.open ? "warn-text" : ""}>{num(st.open ?? 0)}</strong><small>Без действующих исключений</small></button>
+        <button disabled={!w} onClick={() => go("findings", { severity: "high" })}><span>Критические и высокие</span><strong className={w && (w.severity.critical || w.severity.high) ? "bad-text" : ""}>{w ? num(w.severity.critical + w.severity.high) : "—"}</strong><small>Открытые замечания</small></button>
+        <button disabled={w?.fresh == null} onClick={() => go("findings", { fresh: "1" })}><span>Новые</span><strong>{w?.fresh == null ? "—" : num(w.fresh)}</strong><small>{st.previous ? "С прошлой проверки" : "Нет предыдущей проверки"}</small></button>
+        <button disabled={!st.previous} onClick={() => go("findings", { carried: "1" })}><span>Повторные</span><strong>{st.previous ? num(w?.carried ?? st.carried) : "—"}</strong><small>Две проверки подряд и более</small></button>
       </div>
       <div className="split ada-split">
+        <div className="ada-side">
         <div className="card">
-          <div className="card-head"><h2>Что требует внимания</h2><div className="spacer" /><button className="btn mini" onClick={() => report({ title: "Результаты проверки домена", params: { view: "audit" } })}><Icon name="file" size={15} />Отчёт о проверке</button></div>
+          <div className="card-head"><h2>Что требует внимания</h2><div className="spacer" />
+            {st.previous && <button className="btn mini" onClick={() => go("findings", { gone: "1" })}>Устранено за период · {num(v("fixed_since_prev"))}</button>}
+          </div>
           {st.by_code.length === 0 ? <p className="muted">Замечаний нет.</p> : (
             <ul className="ada-issues">{st.by_code.map((c) => (
-              <li key={c.code}><button type="button" className="ada-issue" onClick={() => go("findings", { code: c.code, ou: "", severity: "", carried: "", gone: "", decision: "" })}>
-                <span className={`badge ${SEV_TONE[c.severity]}`}>{SEV_RU[c.severity]}</span>
+              <li key={c.code}><button type="button" className="ada-issue" onClick={() => go("findings", { code: c.code, decision: c.open + c.in_progress ? "unresolved" : "exception" })}>
+                <span className="ada-levels">{c.levels && Object.keys(c.levels).length > 1
+                  ? Object.keys(SEV_RU).map(k => {
+                    const n = c.levels?.[k as typeof c.severity];
+                    return n ? <span key={k} className={`badge ${SEV_TONE[k]}`}>{SEV_RU[k]} · {num(n)}</span> : null;
+                  })
+                  : <span className={`badge ${SEV_TONE[c.severity]}`}>{SEV_RU[c.severity]}</span>}</span>
                 <span className="ada-issue-t">{c.title}{c.code === "krbtgt_overdue" && st.krbtgt?.password_set_at && <span className="sub muted">Последняя смена {fmtDate(st.krbtgt.password_set_at)} · {days(st.krbtgt.age_days)}</span>}{c.status === "review" && <span className="sub muted">требует дополнительной проверки</span>}</span>
-                <span className="ada-issue-n"><b>{num(c.open + c.in_progress)}</b>{c.exception > 0 && <span className="sub muted">+{num(c.exception)} искл.</span>}</span>
+                <span className="ada-issue-n">{c.open + c.in_progress > 0 && <b>{num(c.open + c.in_progress)}</b>}{c.exception > 0 && <span className="sub muted">{num(c.exception)} искл.</span>}</span>
               </button></li>))}</ul>)}
         </div>
+        <OusCard {...scope} go={go} report={report} />
+        </div>
         <div className="ada-side">
+          {w && <Workload data={w} show={(filters) => go("findings", filters)} />}
           <div className="card">
             <div className="card-head"><h2>Пароли активных учётных записей</h2></div>
             <ul className="hbars" aria-label="Давность смены пароля">{BUCKETS.map(([k, l, tone]) => { const n = v(`pwd_${k}`); return (
@@ -301,7 +347,6 @@ function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: 
           </div>
         </div>
       </div>
-      <OusCard {...scope} go={go} report={report} />
       {!!r.notes?.length && <details className="disclosure"><summary>Примечания проверки ({r.notes.length})</summary><ul className="small">{r.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
     </>
   );
@@ -367,7 +412,9 @@ function DecisionForm({ keys, init, onDone, onCancel }: { keys: string[]; init?:
 
 function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, onOpen, report }: AuditScope & { st: AdState; onOpen: (g: string) => void; report: (r: Report) => void }) {
   const [sp, setSp] = useSearchParams();
-  const code = sp.get("code") ?? ""; const severity = sp.get("severity") ?? ""; const carried = sp.get("carried") === "1"; const gone = sp.get("gone") === "1"; const ou = sp.get("ou") ?? "";
+  const code = sp.get("code") ?? ""; const severity = sp.get("severity") ?? ""; const gone = sp.get("gone") === "1";
+  const fresh = !gone && sp.get("fresh") === "1"; const carried = !gone && sp.get("carried") === "1";
+  const reopened = !gone && sp.get("reopened") === "1"; const ou = sp.get("ou") ?? "";
   const set = (k: string, v: string, replace = false) => setSp((p) => { if (v) p.set(k, v); else p.delete(k); return p; }, { replace });
   const q = sp.get("finding_q") ?? "";
   const [applied, setApplied] = useState(q);
@@ -378,12 +425,12 @@ function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, o
   const columns = useAuditColumns("findings", auditFindingColumns);
   const order = useAuditSort("severity", true);
   const { sort, desc } = order;
-  const filter = { ...columns.values, include_inactive: include, q: applied, code, severity: severity === "high" ? "high_or_critical" : severity,
-    status, category: cat, decision: gone || decision === "all" ? "" : decision, carried, gone, ou, state: astate };
+  const filter = { ...columns.values, include_inactive: include, q: applied, code, severity: severity === "high" ? "high_or_critical" : severity === "high_only" ? "high" : severity,
+    status, category: cat, decision: gone || decision === "all" ? "" : decision, carried, fresh, reopened, gone, ou, state: astate };
   const [sel, setSel] = useState<string[]>([]); const [deciding, setDeciding] = useState(false);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
-  useEffect(() => { setSel([]); setDeciding(false); }, [applied, code, severity, status, cat, decision, carried, gone, ou, astate, run, include, exclude, excludeOus, columns.key]);
-  const list = useInfinite<AdFinding>(`ada-f:${run}`, [applied, code, severity, status, cat, decision, carried, gone, ou, astate, run, include, exclude, excludeOus, columns.key, sort, desc], (offset, limit) =>
+  useEffect(() => { setSel([]); setDeciding(false); }, [applied, code, severity, status, cat, decision, carried, fresh, reopened, gone, ou, astate, run, include, exclude, excludeOus, columns.key]);
+  const list = useInfinite<AdFinding>(`ada-f:${run}`, [applied, code, severity, status, cat, decision, carried, fresh, reopened, gone, ou, astate, run, include, exclude, excludeOus, columns.key, sort, desc], (offset, limit) =>
     api.adaudit.findings({ run: run || undefined, ...filter, exclude_group: exclude, exclude_ou: excludeOus, sort, desc, offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
   const toggle = (k: string) => setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]));
   const title = st.by_code.find((c) => c.code === code)?.title;
@@ -396,29 +443,35 @@ function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, o
           <label className="field">Решение<select value={gone ? "gone" : decision} onChange={(e) => {
             const value = e.target.value;
             setSp((p) => {
-              if (value === "gone") p.set("gone", "1");
+              if (value === "gone") { p.set("gone", "1"); p.delete("fresh"); p.delete("carried"); p.delete("reopened"); }
               else { p.delete("gone"); p.set("decision", value); }
               return p;
             });
           }}>
-            <option value="unresolved">Не решённые</option><option value="all">Все</option><option value="open">Без решения</option><option value="in_progress">В работе</option><option value="exception">Исключения</option><option value="fixed">Отмечены устранёнными, но найдены снова</option><option value="gone">Устранены с прошлой проверки</option></select></label>
+            <option value="unresolved">Не решённые</option><option value="all">Все</option><option value="open">Без решения</option><option value="in_progress">В работе</option><option value="exception">Исключения</option><option value="fixed">Отмечены устранёнными</option><option value="gone">Устранены с прошлой проверки</option></select></label>
         </>}
         more={<>
           <label className="field">Замечание<select value={code} onChange={(e) => set("code", e.target.value)}><option value="">Все</option>{code && !title && <option value={code}>Нет в текущей выборке</option>}{st.by_code.map((c) => <option key={c.code} value={c.code}>{c.title}</option>)}</select></label>
-          <label className="field">Важность<select value={severity} onChange={(e) => set("severity", e.target.value)}><option value="">Любая</option><option value="high">Критическая и высокая</option><option value="critical">Критическая</option><option value="medium">Средняя</option><option value="low">Низкая</option></select></label>
+          <label className="field">Важность<select value={severity} onChange={(e) => set("severity", e.target.value)}><option value="">Любая</option><option value="high">Критическая и высокая</option><option value="critical">Критическая</option><option value="high_only">Высокая</option><option value="medium">Средняя</option><option value="low">Низкая</option></select></label>
           <label className="field">Категория<select value={cat} onChange={(e) => set("finding_category", e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>
           <OuField value={ou} onChange={(v) => set("ou", v)} run={run} include={include} exclude={exclude} />
           <ExcludeOuField run={run} include={include} exclude={exclude} excludeOus={excludeOus} setExcludedOus={setExcludedOus} />
           {include && <label className="field">Учётная запись<select value={astate} onChange={(e) => set("finding_state", e.target.value)}><option value="">Любая</option><option value="enabled">Активная</option><option value="disabled">Отключённая</option></select></label>}
-          <label className="check"><input type="checkbox" className="switch" checked={carried} onChange={(e) => set("carried", e.target.checked ? "1" : "")} />Остались с прошлых проверок</label>
+          {!gone && <><label className="field">Появление<select disabled={!st.previous} value={fresh ? "fresh" : carried ? "carried" : ""} onChange={(e) => {
+            const value = e.target.value;
+            setSp((p) => { p.delete("fresh"); p.delete("carried"); if (value) p.set(value, "1"); return p; });
+          }}><option value="">{st.previous ? "Все проверки" : "Нет предыдущей проверки"}</option><option value="fresh">Новые</option><option value="carried">Повторные</option></select></label>
+          <label className="check"><input type="checkbox" className="switch" checked={reopened} onChange={(e) => set("reopened", e.target.checked ? "1" : "")} />Найдены после устранения</label></>}
           {columns.controls}
-        </>} moreActive={[code, severity, cat, ou, astate, carried ? "1" : ""].filter(Boolean).length + excludeOus.length + columns.chips.length}
-        chips={[...excludedOuChips(excludeOus, setExcludedOus), ...(code ? [{ id: "code", label: title ?? code, onRemove: () => set("code", "") }] : []), ...(severity ? [{ id: "sev", label: severity === "high" ? "Критические и высокие" : `Важность: ${SEV_RU[severity]}`, onRemove: () => set("severity", "") }] : []),
+        </>} moreActive={[code, severity, cat, ou, astate, carried, fresh, reopened].filter(Boolean).length + excludeOus.length + columns.chips.length}
+        chips={[...excludedOuChips(excludeOus, setExcludedOus), ...(code ? [{ id: "code", label: title ?? code, onRemove: () => set("code", "") }] : []), ...(severity ? [{ id: "sev", label: severity === "high" ? "Критические и высокие" : `Важность: ${SEV_RU[severity === "high_only" ? "high" : severity]}`, onRemove: () => set("severity", "") }] : []),
+          ...(fresh ? [{ id: "fresh", label: "Новые", onRemove: () => set("fresh", "") }] : []),
+          ...(reopened ? [{ id: "reopened", label: "Найдены после устранения", onRemove: () => set("reopened", "") }] : []),
           ...(carried ? [{ id: "car", label: "С прошлых проверок", onRemove: () => set("carried", "") }] : []), ...(gone ? [{ id: "gone", label: "Устранены с прошлой проверки", onRemove: () => set("gone", "") }] : []),
           ...(cat ? [{ id: "cat", label: CAT_RU[cat as AdCategory], onRemove: () => set("finding_category", "") }] : []), ...(ou ? [{ id: "ou", label: `OU: ${ou}`, onRemove: () => set("ou", "") }] : []),
           ...(astate ? [{ id: "ast", label: astate === "enabled" ? "Активные учётные записи" : "Отключённые учётные записи", onRemove: () => set("finding_state", "") }] : []), ...columns.chips]}
         onReset={() => setSp((p) => {
-          ["code", "severity", "carried", "gone", "ou", "exclude_ou", "decision", "finding_q", "finding_status", "finding_category", "finding_state"].forEach((k) => p.delete(k));
+          ["code", "severity", "carried", "fresh", "reopened", "gone", "ou", "exclude_ou", "decision", "finding_q", "finding_status", "finding_category", "finding_state"].forEach((k) => p.delete(k));
           columns.clear(p);
           return p;
         })}
