@@ -4,14 +4,14 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user
 from ..ksc import dashboard as D
 from ..ksc import vulns as V
 from ..ksc.driver import KscError
-from ..models import KscSource, ReportJob
+from ..models import KscSource
+from .reports import visible_jobs
 
 router = APIRouter(tags=["dashboard"])
 _REFRESHING: set[tuple] = set()
@@ -61,8 +61,7 @@ async def dashboard(request: Request, refresh: bool = False, su: SessionUser = D
         except KscError as exc:
             error = exc.message
             data = await D.cached(db, src.id, key, 10**9)   # устаревший кэш лучше пустоты, с пометкой времени
-    reports_total = (await db.execute(select(func.count()).select_from(ReportJob).where(ReportJob.source_id == src.id))).scalar_one()
-    recent = (await db.execute(select(ReportJob).where(ReportJob.source_id == src.id).order_by(ReportJob.created_at.desc()).limit(5))).scalars().all()
+    recent, reports_total = await visible_jobs(request, db, su, offset=0, limit=5, dashboard_source=src.id)
     return {"source": {"id": str(src.id), "name": src.name, "last_check_at": src.last_check_at, "last_check_ok": src.last_check_ok, "ksc_version": (src.last_check or {}).get("ksc_version"),
                        "features": {k: v.get("ok") for k, v in ((src.last_check or {}).get("features") or {}).items()}},
             "summary": data, "error": error, "reports_total": reports_total,

@@ -235,3 +235,14 @@ VALUES (801,2,'2026-01-07T01:02:03.003','61','Trojan.Example',NULL,NULL),
        (802,2,'2026-01-07T01:02:03.003','61','Trojan.Example',NULL,NULL),
        (803,9999,'2026-01-07T01:02:03.007','71',NULL,810,'GNRL_EV_OBJECT_BLOCKED');
 GO
+
+-- Минимальные строки WUS для двух компьютеров. Одна статья представлена разными ревизиями.
+CREATE TABLE dbo.v_akpub_wus_upd_revision_vuln (nRevisionID int PRIMARY KEY, strMSKB nvarchar(32));
+CREATE TABLE dbo.v_akpub_wus_upd_host_state_vuln (
+    nID int PRIMARY KEY, nHostID int, nRevisionID int, nSource int, nInstallState int
+);
+INSERT INTO dbo.v_akpub_wus_upd_revision_vuln VALUES
+    (1,N'9000001'),(2,N'KB9000001'),(3,N'KB9000002'),(4,NULL);
+INSERT INTO dbo.v_akpub_wus_upd_host_state_vuln VALUES
+    (1,6,1,1,5),(2,6,2,1,7),(3,6,3,1,2),(4,7,3,1,5),(5,7,1,2,5),(6,7,4,1,5);
+GO

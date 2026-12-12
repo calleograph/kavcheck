@@ -7,7 +7,7 @@ import { num } from "../util";
 /** Порция с сервера: строки, общее число и любые дополнительные поля ответа (сводка, время получения…). */
 export type Chunk<T> = { items: T[]; total: number } & Record<string, unknown>;
 
-interface Saved { deps: string; items: unknown[]; total: number; extra: Record<string, unknown> | null; scrollY: number; measures?: unknown }
+interface Saved { deps: string; items: unknown[]; total: number; extra: Record<string, unknown> | null; scrollY: number; offset: number }
 // состояние списков на время сеанса: при возврате из карточки — те же строки, фильтры и место прокрутки, без повторной загрузки
 const memory = new Map<string, Saved>();
 const sizes = new Map<string, VirtualItem[]>();
@@ -39,13 +39,15 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   const [error, setError] = useState("");
   const [initial, setInitial] = useState(!hit);
   const restoreY = useRef<number | null>(hit ? hit.scrollY : null);
+  // Смещение по строкам ответа сервера. При пересечении страниц видимых строк меньше.
+  const [offsetNext, setOffsetNext] = useState(hit?.offset ?? 0);
   const req = useRef(0);
   const currentKey = useRef(requestKey);
   currentKey.current = requestKey;
   const dataKey = useRef(hit ? requestKey : null);
   const retryReset = useRef(false);
-  const state = useRef({ items, total, loading });
-  state.current = { items, total, loading };
+  const state = useRef({ items, total, loading, offsetNext });
+  state.current = { items, total, loading, offsetNext };
   const fetcher = useRef(fetchPage);
   fetcher.current = fetchPage;
   const extraRef = useRef(extra);
@@ -71,7 +73,8 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
         return [...cur, ...got.filter((x) => { const k = rowKey(x); return k === undefined || !seen.has(k); })];
       });
       // пустая порция при «всего» больше загруженного (число устарело) — список закончен: не грузить бесконечно
-      setTotal(!reset && !got.length ? offset : t);
+      setOffsetNext(offset + got.length);
+      setTotal(got.length ? t : offset);
       setExtra((old) => reset || !retainExtraOnAppend ? rest : { ...old, ...rest });
       dataKey.current = requestKey;
       setInitial(false);
@@ -87,6 +90,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
     restoreY.current = null;
     dataKey.current = null;
     setItems([]);
+    setOffsetNext(0);
     setTotal(0);
     setExtra(null);
     setInitial(true);
@@ -104,12 +108,12 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   }, []);
   useEffect(() => () => {                                               // уходим со страницы: запоминаем строки и место прокрутки
     if (dataKey.current === requestKey)
-      memory.set(key, { deps: depsKey, items: state.current.items, total: state.current.total, extra: extraRef.current, scrollY: lastY.current });
+      memory.set(key, { offset: state.current.offsetNext, deps: depsKey, items: state.current.items, total: state.current.total, extra: extraRef.current, scrollY: lastY.current });
   }, [key, depsKey, requestKey]);
 
   const loadMore = useCallback(() => {
     const s = state.current;
-    if (dataKey.current === requestKey && !s.loading && s.items.length < s.total) load(s.items.length, false);
+    if (dataKey.current === requestKey && !s.loading && s.offsetNext < s.total) load(s.offsetNext, false);
   }, [load, requestKey]);
   const reload = useCallback(() => { restoreY.current = null; load(0, true); }, [load]);
   const retry = useCallback(() => {
@@ -118,7 +122,7 @@ export function useInfinite<T>(key: string, deps: unknown[], fetchPage: (offset:
   }, [reload, loadMore]);
   const switching = loadedFor.current !== requestKey;
   return { items: switching ? [] : items, total: switching ? 0 : total, extra: switching ? null : extra,
-    loading: switching || loading, refreshing, error: switching ? "" : error, done: !switching && !initial && items.length >= total,
+    loading: switching || loading, refreshing, error: switching ? "" : error, done: !switching && !initial && offsetNext >= total,
     initial: switching || initial, loadMore, reload, retry, key, restoreY: switching ? null : restoreY.current };
 }
 
@@ -240,6 +244,8 @@ export function ListFoot<T>({ list, scrollEl }: { list: Infinite<T>; scrollEl?: 
       <div ref={sentinel} className="list-sentinel" aria-hidden />
       {list.error ? <><span className="bad-text">Ошибка загрузки. {list.error}</span><button type="button" className="btn mini" onClick={list.retry}>Повторить</button></>
         : list.loading && list.items.length ? <><span className="dots" aria-hidden><i /><i /><i /></span>Загрузка… {num(list.items.length)} из {num(list.total)}</>
+          : list.done && list.items.length < list.total ? <>Список изменился. Показано {num(list.items.length)} из {num(list.total)}
+            <button type="button" className="link-btn" onClick={list.reload}>Обновить список</button></>
           : list.total ? <>{list.done ? (list.total > 50 ? `Это все записи: ${num(list.total)}` : `Всего: ${num(list.total)}`) : `Показано ${num(list.items.length)} из ${num(list.total)}`}
             {!list.done && <button type="button" className="link-btn" onClick={list.loadMore}>Загрузить ещё</button>}</> : null}
     </div>
@@ -250,9 +256,12 @@ export function ListFoot<T>({ list, scrollEl }: { list: Infinite<T>; scrollEl?: 
 function rowKey(x: unknown): string | undefined {
   const o = x as Record<string, unknown> | null;
   if (!o || typeof o !== "object") return undefined;
-  if (o.id !== undefined) return String(o.id);
-  if (o.key !== undefined) return String(o.key);
-  if (o.host_id !== undefined) return `${o.source_id ?? ""}:${o.host_id}`;
+  const source = o.source_id ?? "";
+  if (o.id != null) return `${source}:id:${o.id}`;
+  if (o.key != null) return `${source}:key:${o.key}`;
+  // В журнале KSC на одном компьютере много событий. В AD event_id — тип события.
+  if ("host_id" in o && o.event_id != null) return `${source}:event:${o.event_id}`;
+  if (o.host_id != null) return `${source}:host:${o.host_id}`;
   return undefined;
 }
 

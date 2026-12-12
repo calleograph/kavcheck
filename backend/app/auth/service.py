@@ -24,6 +24,7 @@ from ..security import totp
 from ..security.passwords import verify_password
 from ..services.jobs import _insert
 from . import ldap as ldapmod
+from .sessions import revoke_sessions
 
 log = logging.getLogger("app.auth")
 _LOGIN = re.compile(r"^[\w][\w.@\\-]{0,255}$")
@@ -160,10 +161,13 @@ class AuthService:
         if role is None:                                   # правил нет — может быть, это ответственный за зону: вход только в портал своих зон, без источников KSC
             if await zones_for(db, username=ident.username, email=ident.email or "", upn=ident.upn or "", groups=ident.groups, netbios=netbios):
                 role, all_sources, source_ids = ZONE_ROLE, False, []
+        user = (await db.execute(select(User).where(User.ldap_guid == ident.guid))).scalar_one_or_none()
         if role is None:
+            if user is not None:
+                await revoke_sessions(db, user.id)
+                await db.commit()
             raise AuthError("no_role", reason="no_access_rule", detail=f"ни учётная запись, ни её группы не разрешены правилами доступа и не назначены ответственными за зону (подключение «{ident.connection}»)")
         conn_id = uuid.UUID(ident.connection_id) if ident.connection_id else None
-        user = (await db.execute(select(User).where(User.ldap_guid == ident.guid))).scalar_one_or_none()
         if user is None:   # запись без GUID (созданная до 0.2.0) — только из того же подключения: одинаковое имя в другом домене — другой человек
             user = (await db.execute(select(User).where(User.auth_source == "ldap", func.lower(User.username) == ident.username.lower(),
                                                         User.ldap_connection_id.is_(None) | (User.ldap_connection_id == conn_id)))).scalar_one_or_none()
@@ -174,6 +178,8 @@ class AuthService:
         if user.is_active is False:                         # отключён администратором в KAV Checker (независимо от каталога)
             await db.commit()
             raise AuthError("account_disabled", reason="disabled_in_kavchecker")
+        if user.role != role:
+            await revoke_sessions(db, user.id)
         user.username, user.display_name, user.email, user.ldap_guid, user.role = username, ident.display_name, ident.email, ident.guid, role
         user.all_sources, user.source_ids = all_sources, source_ids
         user.upn = (ident.upn or "")[:300] or None

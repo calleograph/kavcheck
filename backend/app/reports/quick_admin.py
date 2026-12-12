@@ -98,7 +98,7 @@ async def _journal(db, p: dict, ctx: Ctx) -> dict:
     columns = JournalColumns.model_validate(p.get("journal_columns") or {})
     stmt = journal_stmt(p.get("q") or "", p.get("level") or "", p.get("category") or "", p.get("range") or "24h", since, until, columns=columns)
     rows = [{"at": r.at, "level_ru": LEVEL_RU.get(r.level, r.level), "category": r.category, "event": r.event, "user": r.user or "", "source": r.source or "", "message": r.message or "",
-             "duration_ms": r.duration_ms, "ip": r.ip or ""} for r in await _paged(db, stmt, journal_order(columns), ctx)]
+             "duration_ms": r.duration_ms, "ip": r.ip or "", "request_id": r.request_id or ""} for r in await _paged(db, stmt, journal_order(columns), ctx)]
     lv = Counter(r["level_ru"] for r in rows)
     cond = [{"label": "Период", "text": _period_label(since, until, RANGE_RU.get(p.get("range") or "24h", "за сутки"))}]
     level = p.get("level") or ""
@@ -109,7 +109,7 @@ async def _journal(db, p: dict, ctx: Ctx) -> dict:
     return {"metrics": [metric("n", "Записей", len(rows)), metric("errors", "Ошибок", lv.get("ошибка", 0), "", "danger" if lv.get("ошибка") else "ok"), metric("warn", "Предупреждений", lv.get("предупреждение", 0))],
             "conditions": cond, "notes": ["Время — UTC."],
             "tables": [{"id": "rows", "title": "События", "columns": [col("at", "Время (UTC)", "date"), col("level_ru", "Уровень"), col("category", "Компонент"), col("event", "Событие", "mono"), col("user", "Пользователь"),
-                                                                   col("source", "Источник"), col("message", "Сообщение"), col("duration_ms", "мс", "num"), col("ip", "IP", "mono")], "rows": rows},
+                                                                   col("source", "Источник"), col("message", "Сообщение"), col("duration_ms", "мс", "num"), col("ip", "IP", "mono"), col("request_id", "Код запроса", "mono")], "rows": rows},
                        {"id": "by_event", "title": "Чаще всего", "columns": [col("event", "Событие", "mono"), col("n", "Записей", "num")],
                         "rows": [{"event": k, "n": v} for k, v in Counter(r["event"] for r in rows).most_common(20)]}]}
 
@@ -122,7 +122,7 @@ async def _audit(db, p: dict, ctx: Ctx) -> dict:
     columns = AuditColumns.model_validate(p.get("audit_columns") or {})
     stmt = audit_stmt(p.get("q") or "", p.get("action") or "", since, until, columns=columns)
     rows = [{"at": r.at, "actor": r.actor, "action": r.action, "target": f"{r.target_type} {r.target_id}".strip(), "details": "; ".join(f"{k}: {v}" for k, v in (r.details or {}).items() if v not in (None, "")),
-             "result_ru": RESULT_RU.get(r.result, r.result), "ip": r.ip or "", "duration_ms": r.duration_ms} for r in await _paged(db, stmt, audit_order(columns), ctx)]
+             "result_ru": RESULT_RU.get(r.result, r.result), "ip": r.ip or "", "duration_ms": r.duration_ms, "request_id": r.request_id or ""} for r in await _paged(db, stmt, audit_order(columns), ctx)]
     cond = [{"label": k, "text": v} for k, v in (("Поиск", f"«{p['q']}»" if p.get("q") else ""), ("Действие", f"{p['action']}…" if p.get("action") else ""),
                                                   ("Период", _period_label(since, until, RANGE_RU.get(p.get("range") or "", "весь журнал")))) if v]
     cond += _column_conditions(columns, {"actor_q": "Кто", "target_q": "Объект", "details_q": "Подробности", "ip": "IP-адрес",
@@ -133,7 +133,7 @@ async def _audit(db, p: dict, ctx: Ctx) -> dict:
                         metric("denied", "Отказов и ошибок", sum(1 for r in rows if r["result_ru"] != "успех"))],
             "conditions": cond, "notes": ["Пароли и секреты в журнал действий не записываются. Время — UTC."],
             "tables": [{"id": "rows", "title": "Действия", "columns": [col("at", "Время (UTC)", "date"), col("actor", "Кто"), col("action", "Действие", "mono"), col("target", "Объект", "mono"), col("details", "Подробности"),
-                                                                    col("result_ru", "Результат"), col("ip", "IP", "mono"), col("duration_ms", "мс", "num")], "rows": rows}]}
+                                                                    col("result_ru", "Результат"), col("ip", "IP", "mono"), col("duration_ms", "мс", "num"), col("request_id", "Код запроса", "mono")], "rows": rows}]}
 
 
 async def _users(db, p: dict, ctx: Ctx) -> dict:

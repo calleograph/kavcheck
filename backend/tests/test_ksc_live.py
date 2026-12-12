@@ -427,3 +427,13 @@ def test_detection_cursor_includes_distinct_rows_and_removed_host():
             p.update(first=0, cursor=row["found_at"], event=row["event_id"], host=row["host_id"])
     assert [row["event_id"] for row in events] == [801, 802, 803]
     assert events[2]["device"] is None and events[2]["result_event"] == "GNRL_EV_OBJECT_BLOCKED"
+
+
+async def test_windows_updates_by_host_across_pages(monkeypatch):
+    from app.inventory import ksc_components
+
+    monkeypatch.setattr(ksc_components, "PAGE", 1)
+    client = SourceClient(params(), name="test")
+    assert await ksc_components.read_updates(client, [6, 7, 8]) == {
+        6: {"KB9000001": 7}, 7: {"KB9000002": 5}, 8: {},
+    }

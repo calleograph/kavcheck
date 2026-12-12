@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rollback.sh — возврат кода и образов к предыдущей рабочей версии (после scripts/update.sh), без пересборки.
 #   scripts/rollback.sh [--env FILE] [--yes]
-# Откат кода ≠ откат базы: если схема внутренней базы изменилась новой миграцией, скрипт останавливается и предлагает восстановить резервную копию (scripts/restore.sh).
+# Откат кода ≠ откат базы: если схема внутренней базы изменилась новой миграцией, скрипт останавливается до переключения кода и образов.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 YES=0; SKIP_SCHEMA=0
@@ -14,9 +14,8 @@ PREV_REPO="$(state_get previous_repo)"; PREV_REPO="${PREV_REPO:-${IMAGE_REPO:-ka
 log "Откат: $CUR_VER → ${PREV_VER:-?} (образы ${PREV_REPO}:${PREV_TAG})"
 for svc in backend web; do docker image inspect "${PREV_REPO}-${svc}:${PREV_TAG}" >/dev/null 2>&1 || die "Образ ${PREV_REPO}-${svc}:${PREV_TAG} не найден — откат без пересборки невозможен; обновитесь до исправленной версии"; done
 # совместимость схемы: ревизия базы должна быть известна коду предыдущей версии
-DBREV="$(dc exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'SELECT version_num FROM alembic_version' 2>/dev/null | tr -d '[:space:]')"
-if [ "$SKIP_SCHEMA" -eq 0 ] && [ -n "$DBREV" ] && ! git -C "$REPO_ROOT" grep -q "revision = \"$DBREV\"" "$PREV_HEAD" -- backend/migrations/versions 2>/dev/null; then
-  fail "База на ревизии $DBREV, неизвестной предыдущей версии. Сначала восстановите резервную копию, снятую перед обновлением: scripts/restore.sh $(ls -1t "${BACKUP_DIR:-$DATA_ROOT/backups}"/*pre-*.dump 2>/dev/null | head -1), затем повторите откат."
+if [ "$SKIP_SCHEMA" -eq 0 ] && ! check_rollback_schema "$PREV_HEAD"; then
+  fail "$RECOVER_ADVICE"
   history_append rollback failed "$CUR_VER" "$PREV_VER" "schema"; exit 3
 fi
 if [ "$YES" -ne 1 ]; then read -r -p "Откатить код и образы? [y/N] " a; [ "$a" = y ] || die "Отменено."; fi

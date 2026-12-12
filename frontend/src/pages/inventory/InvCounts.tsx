@@ -19,7 +19,7 @@ import { useInvReport } from "./InvReport";
 import { inv, type Count, type CountItem, type CountStats } from "./invApi";
 
 const TONE: Record<string, string> = { found: "ok", moved: "warn", extra: "accent", unknown: "err", missing: "err", pending: "" };
-const RES_RU: Record<string, string> = { found: "Найдено на месте", moved: "Найдено в другом месте", extra: "Не ожидалось здесь", unknown: "Код не найден в учёте", again: "Уже отмечено", queued: "Сохранено на устройстве — отправится при связи" };
+const RES_RU: Record<string, string> = { found: "Найдено на месте", moved: "Найдено в другом месте", extra: "Не ожидалось здесь", unknown: "Код не найден в учёте", again: "Уже отмечено", queued: "В очереди", accepted: "Принято" };
 const COUNT_COLUMNS = [
   ["q", "Номер или название", 200], ["scope_q", "Местоположение", 200],
   ["expected_min", "Ожидалось", "number", "expected_max"],
@@ -92,16 +92,16 @@ interface Pack { items: { asset_id: number; inv_no: string; serial: string; uid:
 interface Queued { code: string; location_id: number | null; user_id: number | null; at: string }
 const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } },
-  set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* хранилище недоступно — работаем без него */ } },
+  set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
 };
 
 type Tab = "scan" | "stats" | "diff" | "all";
 
-export function CountPage() {
+export function CountPage({ operator }: { operator: string }) {
   const { id } = useParams(); const cid = Number(id);
   const { can, meta } = useInv();
   const [sp, setSp] = useSearchParams();
-  const tab = ((["scan", "stats", "diff", "all"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "scan") as Tab;
+  const requested = ((["scan", "stats", "diff", "all"] as Tab[]).includes(sp.get("tab") as Tab) ? sp.get("tab") : "scan") as Tab;
   const [c, setC] = useState<Count | null>(null); const [err, setErr] = useState("");
   const [toast, show] = useToast();
   const rep = useInvReport();
@@ -110,7 +110,16 @@ export function CountPage() {
   const [closing, setClosing] = useState(false);
   if (err) return <div className="card"><Empty icon="target" title="Инвентаризация недоступна">{err}</Empty></div>;
   if (!c) return <div className="card"><SkelRows rows={5} cols={3} /></div>;
+  const scanAllowed = c.status === "active" && can("count");
+  const tab = requested === "scan" && !scanAllowed ? "stats" : requested;
   const st = c.stats as CountStats;
+  const storageKey = `kc:inv-count:${c.id}:${operator}`;
+  const hasPending = () => store.get<Queued[]>(storageKey + ":queue", []).length > 0;
+  const checkClose = () => {
+    if (!hasPending()) return true;
+    setClosing(false); go("scan"); show("Остались неотправленные отметки на этом устройстве", "error");
+    return false;
+  };
   const go = (t: Tab) => setSp((p) => { p.set("tab", t); return p; }, { replace: true });
   const done = st.expected ? Math.round((st.checked / st.expected) * 100) : 0;
   return (
@@ -121,38 +130,43 @@ export function CountPage() {
           <div className="row tight wrap"><span className={`badge ${c.status === "active" ? "accent" : c.status === "closed" ? "ok" : ""}`}>{c.status_ru}</span><span className="muted small">{c.location} · начата {fmt(c.started_at)}{c.closed_at ? ` · завершена ${fmt(c.closed_at)}` : ""}</span></div></div>
         <div className="row wrap inv-card-actions">
           <button className="btn" onClick={() => rep.open(["count", "count_diff"], { count_id: c.id }, c.no)}><Icon name="download" size={16} />Отчёт</button>
-          {c.status === "active" && can("count") && <button className="btn primary" onClick={() => setClosing(true)}>Завершить</button>}
+          {c.status === "active" && can("count") && <button className="btn primary" onClick={() => checkClose() && setClosing(true)}>Завершить</button>}
         </div>
       </div>
       {st.by_state && <div className="meters">
         <div className="meter"><span className="l">Проверено</span><span className="v">{num(st.checked)}<small> / {num(st.expected)}</small></span><span className="t"><span className="inv-progress"><i style={{ width: `${done}%` }} /></span></span></div>
-        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff")}><span className="l">Не найдено</span><span className={`v ${st.by_state.missing + (c.status === "closed" ? 0 : 0) ? "bad-text" : ""}`}>{num(c.status === "closed" ? st.by_state.missing : st.by_state.pending)}</span><span className="t">{c.status === "closed" ? "по итогам" : "ещё не отмечено"}</span></button></div>
+        <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff")}><span className="l">Не найдено</span><span className={`v ${c.status === "closed" && st.by_state.missing ? "bad-text" : ""}`}>{num(c.status === "closed" ? st.by_state.missing : st.by_state.pending)}</span><span className="t">{c.status === "closed" ? "по итогам" : "ещё не отмечено"}</span></button></div>
         <div className="meter"><button type="button" className="meter-link" onClick={() => go("diff")}><span className="l">В другом месте · не ожидалось</span><span className={`v ${st.by_state.moved + st.by_state.extra ? "warn-text" : ""}`}>{num(st.by_state.moved)} · {num(st.by_state.extra + st.by_state.unknown)}</span><span className="t">включая коды без учётной карточки</span></button></div>
         <div className="meter"><span className="l">Другой пользователь</span><span className={`v ${st.user_diff ? "warn-text" : ""}`}>{num(st.user_diff)}</span><span className="t">отмечен фактический пользователь</span></div>
       </div>}
-      <Tabs<Tab> label="Инвентаризация" value={tab} onChange={go} items={[...(c.status === "active" ? [{ id: "scan" as Tab, label: "Сканирование" }] : []), { id: "stats", label: "По помещениям" }, { id: "diff", label: "Расхождения" }, { id: "all", label: "Все строки" }]} />
-      {tab === "scan" && c.status === "active" && <ScanTab c={c} onChange={load} show={show} />}
-      {tab === "stats" && <StatsTab st={st} onPick={(lid) => { setSp((p) => { p.set("tab", "scan"); if (lid) p.set("loc", String(lid)); else p.delete("loc"); return p; }); }} active={c.status === "active"} />}
+      <Tabs<Tab> label="Инвентаризация" value={tab} onChange={go} items={[...(scanAllowed ? [{ id: "scan" as Tab, label: "Сканирование" }] : []), { id: "stats", label: "По помещениям" }, { id: "diff", label: "Расхождения" }, { id: "all", label: "Все строки" }]} />
+      {tab === "scan" && scanAllowed && <ScanTab storageKey={storageKey} c={c} onChange={load} show={show} />}
+      {tab === "stats" && <StatsTab st={st} onPick={(lid) => { setSp((p) => { p.set("tab", "scan"); if (lid) p.set("loc", String(lid)); else p.delete("loc"); return p; }); }} active={scanAllowed} />}
       {tab === "diff" && <ItemsTab c={c} diff onChange={load} show={show} />}
       {tab === "all" && <ItemsTab c={c} onChange={load} show={show} />}
       {closing && <Modal title={`Завершить ${c.no}?`} lede="Неотмеченное станет «Не найдено». Учётные данные не изменятся: решения по расхождениям принимаются после завершения во вкладке «Расхождения»." onClose={() => setClosing(false)}
-        footer={<><button className="btn" onClick={() => setClosing(false)}>Отмена</button><div className="spacer" /><button className="btn primary" onClick={() => void inv.closeCount(c.id).then(() => { setClosing(false); go("diff"); void load(); show("Инвентаризация завершена"); }).catch((e) => show((e as ApiError).message, "error"))}>Завершить</button></>}>
+        footer={<><button className="btn" onClick={() => setClosing(false)}>Отмена</button><div className="spacer" /><button className="btn primary" onClick={() => checkClose() && void inv.closeCount(c.id).then(() => { setClosing(false); go("diff"); void load(); show("Инвентаризация завершена"); }).catch((e) => show((e as ApiError).message, "error"))}>Завершить</button></>}>
         <p>Ещё не отмечено: <b>{num(st.by_state?.pending ?? 0)}</b>. {meta.st.lost ? "«Утрачено» можно назначить решением по не найденному." : ""}</p></Modal>}
       {rep.node}{toast}
     </div>
   );
 }
 
-function ScanTab({ c, onChange, show }: { c: Count; onChange: () => void; show: (t: string, tone?: "ok" | "error") => void }) {
+function ScanTab({ c, storageKey: key, onChange, show }: { c: Count; storageKey: string; onChange: () => void; show: (t: string, tone?: "ok" | "error") => void }) {
   const [sp, setSp] = useSearchParams();
-  const key = `kc:inv-count:${c.id}`;
+  const legacyKey = `kc:inv-count:${c.id}:queue`;
+  const [legacy, setLegacy] = useState(() => store.get<Queued[]>(legacyKey, []).length);
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [errors, setErrors] = useState<{ scan: Queued; message: string }[]>([]);
   const [pack, setPack] = useState<Pack | null>(() => store.get<Pack | null>(`${key}:pack`, null));
   const [queue, setQueue] = useState<Queued[]>(() => store.get<Queued[]>(`${key}:queue`, []));
   const firstLeft = ((c.stats as CountStats).locations ?? []).find((l) => l.left > 0)?.location_id ?? null;
   const [loc, setLoc] = useState<number | null>(sp.get("loc") ? Number(sp.get("loc")) : firstLeft ?? c.location_id);
   const [userId, setUserId] = useState<number | null>(null); const [uname, setUname] = useState("");
   const [code, setCode] = useState(""); const [cam, setCam] = useState(false); const [camErr, setCamErr] = useState("");
-  const [last, setLast] = useState<{ result: string; item?: CountItem; code: string }[]>([]);
+  const [last, setLast] = useState<{ result: string; item?: CountItem; code: string; scan?: Queued }[]>([]);
   const [here, setHere] = useState<CountItem[] | null>(null);
   const input = useRef<HTMLInputElement>(null); const recent = useRef<Record<string, number>>({});
   const loadPack = useCallback(() => inv.countOffline(c.id).then((p) => { setPack(p as unknown as Pack); store.set(`${key}:pack`, p); }).catch(() => undefined), [c.id, key]);
@@ -160,15 +174,68 @@ function ScanTab({ c, onChange, show }: { c: Count; onChange: () => void; show: 
   const loadHere = useCallback(() => { if (loc === null) { setHere([]); return; } inv.countItems(c.id, { location: loc, limit: 2000 }).then((r) => setHere(r.items)).catch(() => undefined); }, [c.id, loc]);
   useEffect(() => { loadHere(); }, [loadHere]);
   useEffect(() => { setSp((p) => { if (loc) p.set("loc", String(loc)); else p.delete("loc"); return p; }, { replace: true }); }, [loc]); // eslint-disable-line react-hooks/exhaustive-deps
-  const saveQueue = (q: Queued[]) => { setQueue(q); store.set(`${key}:queue`, q); };
+  const readQueue = useCallback(() => store.get<Queued[]>(key + ":queue", []), [key]);
+  const saveQueue = useCallback((q: Queued[]) => {
+    if (!store.set(key + ":queue", q)) {
+      setProblem("Запись на устройство не удалась. Проверьте свободное место и доступ к хранилищу браузера.");
+      return false;
+    }
+    setQueue(q);
+    return true;
+  }, [key]);
+  const adopt = () => {
+    const old = store.get<Queued[]>(legacyKey, []);
+    if (!old.length || !window.confirm("Это ваши отметки с предыдущей версии? Они будут отправлены от вашего имени.")) return;
+    if (saveQueue([...readQueue(), ...old])) { localStorage.removeItem(legacyKey); setLegacy(0); }
+  };
+  const remove = (scan: Queued) => {
+    if (!window.confirm("Убрать эту отметку из очереди? На сервер она не попадёт.")) return;
+    if (saveQueue(readQueue().filter(x => x.at !== scan.at || x.code !== scan.code))) {
+      setErrors(prev => prev.filter(x => x.scan !== scan));
+      setLast(prev => prev.filter(x => x.scan?.at !== scan.at || x.scan.code !== scan.code));
+    }
+  };
   const flush = useCallback(async () => {
-    const q = store.get<Queued[]>(`${key}:queue`, []); if (!q.length) return;
-    try { const r = await inv.countSync(c.id, q); saveQueue([]); show(`Отправлено отметок: ${r.results.length}`); onChange(); loadHere(); } catch { /* связи всё ещё нет */ }
-  }, [c.id, key, onChange, loadHere, show]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const h = () => void flush(); window.addEventListener("online", h); void flush(); return () => window.removeEventListener("online", h); }, [flush]);
+    const q = readQueue();
+    if (sending.current || !q.length) return;
+    sending.current = true;
+    setBusy(true); setProblem("");
+    const failed: typeof errors = [];
+    let accepted = 0;
+    try {
+      // Сверяем ответ по позиции и коду. Пока запрос в пути, в конец могут добавить новые отметки.
+      for (let i = 0; i < q.length; i += 500) {
+        const batch = q.slice(i, i + 500);
+        const { results } = await inv.countSync(c.id, batch);
+        const sent = new Set<string>();
+        batch.forEach((scan, n) => {
+          const r = results[n];
+          if (r?.code === scan.code && ["found", "moved", "unknown", "again", "extra"].includes(r.result))
+            sent.add(JSON.stringify(scan));
+          else failed.push({ scan, message: r?.error || "Нет подтверждения от сервера" });
+        });
+        if (!saveQueue(readQueue().filter(x => !sent.has(JSON.stringify(x))))) break;
+        setLast(prev => prev.map(x => x.scan && sent.has(JSON.stringify(x.scan)) ? { ...x, result: "accepted" } : x));
+        accepted += sent.size;
+        setErrors([...failed]);
+      }
+    } catch (e) { setProblem((e as Error).message); }
+    finally {
+      sending.current = false; setBusy(false);
+      if (accepted) { show(`Принято отметок: ${accepted}`); onChange(); loadHere(); }
+    }
+  }, [c.id, readQueue, saveQueue, onChange, loadHere, show]);
+  useEffect(() => {
+    const h = () => void flush();
+    const update = (e: StorageEvent) => { if (e.key === key + ":queue") setQueue(readQueue()); };
+    window.addEventListener("online", h); window.addEventListener("storage", update);
+    h();
+    return () => { window.removeEventListener("online", h); window.removeEventListener("storage", update); };
+  }, [flush, key, readQueue]);
   const locName = (id: number | null) => pack?.locations.find((l) => l.id === id)?.path ?? (id === null ? "не выбрано" : `#${id}`);
   const handle = async (raw: string) => {
     const v = raw.trim(); if (!v) return;
+    if (v.length > 500) { show("Код длиннее 500 символов. Проверьте этикетку.", "error"); return; }
     const now = Date.now(); if (recent.current[v] && now - recent.current[v] < 2500) return; recent.current[v] = now;   // камера видит код несколько раз подряд
     const m = /^LOC:(\d+)$/i.exec(v);
     if (m) { setLoc(Number(m[1])); show(`Помещение: ${locName(Number(m[1]))}`); return; }
@@ -179,8 +246,12 @@ function ScanTab({ c, onChange, show }: { c: Count; onChange: () => void; show: 
     } catch (e) {
       if ((e as ApiError).status === 0) {                       // нет связи: отметка — в очередь на устройстве, распознавание по пакету
         const a = pack?.items.find((x) => [x.inv_no, x.serial].some((y) => y && y.toLowerCase() === v.toLowerCase()) || (x.uid && v.includes(x.uid)));
-        saveQueue([...store.get<Queued[]>(`${key}:queue`, []), { code: v, location_id: loc, user_id: userId, at: new Date().toISOString() }]);
-        setLast((x) => [{ result: "queued", code: a ? `${a.inv_no} · ${a.name}` : v }, ...x].slice(0, 12));
+        const scan = { code: v, location_id: loc, user_id: userId, at: new Date(now).toISOString() };
+        if (!saveQueue([...readQueue(), scan])) {
+          delete recent.current[v];
+          setCode(v); return;
+        }
+        setLast((x) => [{ result: "queued", scan, code: a ? `${a.inv_no} · ${a.name}` : v }, ...x].slice(0, 12));
       } else show((e as ApiError).message, "error");
     }
   };
@@ -190,20 +261,27 @@ function ScanTab({ c, onChange, show }: { c: Count; onChange: () => void; show: 
     <div className="stack">
       <div className="card inv-scanbar">
         <div className="inv-grid">
-          <LocationPicker label="Текущее помещение (или отсканируйте его этикетку)" value={loc} onChange={setLoc} />
-          <PersonPicker label="Фактический пользователь (необязательно)" value={userId} name={uname} onChange={(id, n) => { setUserId(id); setUname(n); }} />
+          <LocationPicker label="Помещение или его этикетка" value={loc} onChange={setLoc} />
+          <PersonPicker label="Пользователь (необязательно)" value={userId} name={uname} onChange={(id, n) => { setUserId(id); setUname(n); }} />
         </div>
         <form className="row wrap" onSubmit={(e) => { e.preventDefault(); void handle(code); setCode(""); input.current?.focus(); }}>
-          <div className="input-icon grow"><Icon name="search" size={16} /><input ref={input} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Отсканируйте этикетку или введите номер и нажмите Enter" aria-label="Код или номер" /></div>
+          <div className="input-icon grow"><Icon name="search" size={16} /><input ref={input} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Этикетка или номер" aria-label="Код или номер" /></div>
           <button className="btn primary" type="submit">Отметить</button>
           {hasDetector() && <button type="button" className={`btn ${cam ? "" : "ghost"}`} onClick={() => setCam(!cam)}><Icon name={cam ? "stop" : "eye"} size={16} />{cam ? "Выключить камеру" : "Камера"}</button>}
         </form>
         {camErr && <p className="field-err">{camErr}</p>}
         <Camera on={cam} onCode={(v) => void handle(v)} onError={(m) => { setCamErr(m); setCam(false); }} />
         <div className="row wrap small muted">
-          {queue.length > 0 ? <><span className="badge warn">не отправлено: {queue.length}</span><button type="button" className="btn mini" onClick={() => void flush()}>Отправить сейчас</button></>
+          {queue.length > 0 ? <><span className="badge warn">не отправлено: {queue.length}</span><button type="button" className="btn mini" disabled={busy} onClick={() => void flush()}>{busy ? "Отправляем…" : "Отправить сейчас"}</button></>
             : <span>Без связи отметки сохраняются на этом устройстве и отправляются при восстановлении сети{pack ? ` · список для работы без связи загружен ${fmt(pack.at)}` : ""}.</span>}
         </div>
+        {legacy > 0 && <div className="row wrap small"><span>Отметки до обновления без автора · {legacy}</span>
+          <button type="button" className="btn mini" disabled={busy} onClick={adopt}>Добавить в мою очередь</button></div>}
+        {problem && <div className="field-err" role="alert">{problem}</div>}
+        {errors.length > 0 && <ul className="inv-scanlog" aria-live="polite">
+          {errors.map(({ scan, message }, i) => <li key={i}><b className="mono">{scan.code}</b><span className="bad-text grow">{message}</span>
+            <button type="button" className="btn mini" disabled={busy} onClick={() => remove(scan)}>Убрать из очереди</button></li>)}
+        </ul>}
       </div>
       {last.length > 0 && <ul className="inv-scanlog" aria-live="polite">{last.map((l, i) => <li key={i} className={`r-${l.result}`}>
         <span className={`badge ${TONE[l.result] ?? ""}`}>{RES_RU[l.result] ?? l.result}</span>

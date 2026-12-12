@@ -40,7 +40,7 @@ def code_at(secret: str, at: float | None = None) -> str:
 def verify(secret: str, code: str, last_step: int | None = None, at: float | None = None) -> int | None:
     """Номер принятого шага или None. Шаг не больше `last_step` (уже использованный) не принимается — защита от повтора перехваченного кода."""
     code = "".join(ch for ch in code if ch.isdigit())
-    if len(code) != DIGITS:
+    if len(code) != DIGITS or not code.isascii():
         return None
     now = int((time.time() if at is None else at) // STEP_S)
     hit: int | None = None

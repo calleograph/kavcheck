@@ -35,7 +35,7 @@ async def test_totp_full_flow(client, app):
     setup = (await client.post("/api/v1/auth/totp/setup", json={"password": "Admin-Passw0rd-123"})).json()
     secret = setup["secret"].replace(" ", "")
     assert setup["qr_svg"].startswith("<svg") and setup["uri"].startswith("otpauth://totp/KAV%20Checker")
-    assert (await client.post("/api/v1/auth/totp/enable", json={"code": "000000"})).status_code == 422
+    assert (await client.post("/api/v1/auth/totp/enable", json={"code": "１２３４５６"})).status_code == 422
     r = await client.post("/api/v1/auth/totp/enable", json={"code": totp.code_at(secret)})
     codes = r.json()["backup_codes"]
     assert r.status_code == 200 and len(codes) == 10
@@ -58,6 +58,25 @@ async def test_totp_full_flow(client, app):
     r = await client.post("/api/v1/auth/login", json={"login": "admin", "password": "Admin-Passw0rd-123"}, headers={"Origin": "http://testserver"})
     again = await client.post("/api/v1/auth/login/totp", json={"challenge": r.json()["challenge"], "code": codes[0]}, headers={"Origin": "http://testserver"})
     assert again.status_code == 401
+
+
+async def test_role_change_requires_new_login_and_current_totp_policy(client, app):
+    from httpx import ASGITransport, AsyncClient
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    assert (await client.put("/api/v1/admin/settings/auth_security", json={"totp_policy": "admins"})).status_code == 200
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as other:
+        me = await login(other, "viewer", "Viewer-Passw0rd-123")
+        path = f"/api/v1/admin/users/{me['user']['id']}"
+        assert (await client.patch(path, json={"role": "viewer"})).status_code == 200
+        assert (await other.get("/api/v1/auth/me")).status_code == 200
+        assert (await client.patch(path, json={"role": "admin"})).status_code == 200
+        assert (await other.get("/api/v1/admin/users")).status_code == 401
+        assert (await login(other, "viewer", "Viewer-Passw0rd-123"))["must_enroll_totp"]
+        assert (await other.get("/api/v1/admin/users")).status_code == 403
+        assert (await client.patch(path, json={"role": "viewer"})).status_code == 200
+        assert (await other.get("/api/v1/auth/me")).status_code == 401
+        assert not (await login(other, "viewer", "Viewer-Passw0rd-123"))["must_enroll_totp"]
 
 
 async def test_totp_policy_requires_enrollment_and_admin_reset(client, app):

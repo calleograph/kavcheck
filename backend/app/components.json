@@ -1,6 +1,6 @@
 {
- "reviewed_for": "0.69.0",
- "reviewed_at": "2026-12-11",
+ "reviewed_for": "0.70.0",
+ "reviewed_at": "2026-12-12",
  "note": "Реестр проверяется при подготовке каждого выпуска (docs/RELEASE.md): verified — версия, проверенная в выпуске; decision — решение разработчика.",
  "components": [
   {
@@ -297,6 +297,40 @@
    }
   },
   {
+   "key": "py_opentelemetry_api",
+   "title": "opentelemetry-api",
+   "group": "Backend (Python)",
+   "purpose": "API телеметрии FastAPI",
+   "installed": "py:opentelemetry-api",
+   "source": "pypi:opentelemetry-api",
+   "verified": "1.46.1",
+   "release_notes": "https://pypi.org/project/opentelemetry-api/1.46.1/",
+   "compat": "Диапазон версий — backend/requirements.txt",
+   "limits": "",
+   "decision": {
+    "status": "ok",
+    "reason": "",
+    "note": ""
+   }
+  },
+  {
+   "key": "py_pyasn1",
+   "title": "pyasn1",
+   "group": "Backend (Python)",
+   "purpose": "Разбор ASN.1 в ldap3",
+   "installed": "py:pyasn1",
+   "source": "pypi:pyasn1",
+   "verified": "0.6.5",
+   "release_notes": "https://pypi.org/project/pyasn1/0.6.5/",
+   "compat": "Диапазон версий — backend/requirements.txt",
+   "limits": "",
+   "decision": {
+    "status": "ok",
+    "reason": "",
+    "note": ""
+   }
+  },
+  {
    "key": "py_cryptography",
    "title": "cryptography",
    "group": "Backend (Python)",
@@ -507,8 +541,8 @@
    "purpose": "Маршрутизация",
    "installed": "static",
    "source": "npm:react-router-dom",
-   "verified": "7.18.5",
-   "release_notes": "https://www.npmjs.com/package/react-router-dom?activeTab=versions",
+   "verified": "7.18.7",
+   "release_notes": "https://www.npmjs.com/package/react-router-dom/v/7.18.7",
    "compat": "Версии зафиксированы в frontend/package-lock.json",
    "limits": "",
    "decision": {
@@ -524,8 +558,8 @@
    "purpose": "Виртуальные списки",
    "installed": "static",
    "source": "npm:@tanstack/react-virtual",
-   "verified": "3.14.23",
-   "release_notes": "https://www.npmjs.com/package/@tanstack/react-virtual?activeTab=versions",
+   "verified": "3.14.34",
+   "release_notes": "https://www.npmjs.com/package/@tanstack/react-virtual/v/3.14.34",
    "compat": "Версии зафиксированы в frontend/package-lock.json",
    "limits": "",
    "decision": {
@@ -558,8 +592,8 @@
    "purpose": "Сборка интерфейса",
    "installed": "static",
    "source": "npm:vite",
-   "verified": "6.4.5",
-   "release_notes": "https://www.npmjs.com/package/vite?activeTab=versions",
+   "verified": "6.4.6",
+   "release_notes": "https://www.npmjs.com/package/vite/v/6.4.6",
    "compat": "Версии зафиксированы в frontend/package-lock.json",
    "limits": "",
    "decision": {
@@ -575,13 +609,13 @@
    "purpose": "Тесты интерфейса (не входит в образ)",
    "installed": "static",
    "source": "npm:vitest",
-   "verified": "3.2.7",
-   "release_notes": "https://www.npmjs.com/package/vitest?activeTab=versions",
+   "verified": "4.1.12",
+   "release_notes": "https://www.npmjs.com/package/vitest/v/4.1.12",
    "compat": "Версии зафиксированы в frontend/package-lock.json",
    "limits": "",
    "decision": {
     "status": "deferred",
-    "reason": "Основная версия: переход требует отдельной проверки сборки и интерфейса — не выполнен в этом релизе.",
+    "reason": "Vitest 5 требует Node.js 22.12 или новее. Для совместимости с Node.js 20.19 оставлена исправленная ветка 4.",
     "note": ""
    }
   }

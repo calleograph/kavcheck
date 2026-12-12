@@ -111,10 +111,10 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const r = await fetch(`/api/v1${path}`, { method, headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" })
     .catch(() => { throw new ApiError(0, "Нет связи с сервером KAV Checker. Проверьте сеть и повторите.", "network"); });
   if (!r.ok) {
-    let msg = `Ошибка ${r.status}`; let errors: Record<string, string> | null = null; let dup: number | undefined;
+    let msg = `Ошибка ${r.status}`; let errors: Record<string, string> | null = null; let dup: number | true | undefined;
     try { const d = await r.json(); const det = d.detail; if (typeof det === "string") msg = det; else if (det && typeof det === "object" && !Array.isArray(det)) { msg = det.message ?? msg; errors = det.errors ?? null; dup = det.duplicate; } else if (typeof d.detail === "undefined" && d.message) msg = d.message; } catch { /* текст по умолчанию */ }
     if (errors) throw new FieldError(msg, errors);
-    const e = new ApiError(r.status, msg); if (dup) (e as ApiError & { duplicate?: number }).duplicate = dup; throw e;
+    const e = new ApiError(r.status, msg); if (dup) (e as ApiError & { duplicate?: number | true }).duplicate = dup; throw e;
   }
   return r.json() as Promise<T>;
 }
@@ -196,7 +196,7 @@ export const inv = {
   closeCount: (id: number) => req<Count>("POST", `/inv/counts/${id}/close`),
   countItems: (id: number, p: Q) => req<Page<CountItem>>("GET", `/inv/counts/${id}/items${qs(p)}`),
   countScan: (id: number, b: { code: string; location_id: number | null; user_id?: number | null }) => req<{ result: string; item: CountItem }>("POST", `/inv/counts/${id}/scan`, b),
-  countSync: (id: number, scans: { code: string; location_id: number | null; user_id: number | null; at: string }[]) => req<{ results: { code: string; result: string }[] }>("POST", `/inv/counts/${id}/sync`, { scans }),
+  countSync: (id: number, scans: { code: string; location_id: number | null; user_id: number | null; at: string }[]) => req<{ results: { code: string; result: string; error?: string }[] }>("POST", `/inv/counts/${id}/sync`, { scans }),
   countUnscan: (id: number, iid: number) => req<{ ok: boolean }>("DELETE", `/inv/counts/${id}/items/${iid}`),
   countDecide: (id: number, item_ids: number[], decision: string, note = "") => req<{ changed: number }>("POST", `/inv/counts/${id}/decide`, { item_ids, decision, note }),
   countOffline: (id: number) => req<Record<string, unknown>>("GET", `/inv/counts/${id}/offline`),

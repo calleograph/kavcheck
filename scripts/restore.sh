@@ -18,14 +18,25 @@ action_reset
 postgres_prepare || die "Образ PostgreSQL не получен. $(diag_advice "$HUB_CODE")"
 dc up -d postgres >/dev/null && wait_healthy 60 postgres || die "PostgreSQL не запустился перед восстановлением"
 "$SCRIPTS_DIR/backup.sh" --env "$ENV_FILE" --label pre-restore >/dev/null && ok "Перед восстановлением снята копия текущей базы (метка pre-restore)" || die "Не удалось снять копию текущей базы — восстановление не начато"
-restore_verified_db "$FILE" before_restore || { dc up -d >/dev/null; die "Восстановление не выполнено; база оставлена как была, сервисы запущены"; }
-# старые отложенные базы: оставить две последние каждого вида
+restore_verified_db "$FILE" before_restore migrate || {
+  [ "$?" -ne 2 ] || die "Восстановление не выполнено. Приложение остановлено до проверки базы."
+  dc up -d >/dev/null || die "Прежняя база на месте. Не удалось запустить сервисы."
+  die "Восстановление не выполнено. Сервисы запущены с прежней базой."
+}
+# Удалять только отложенные базы этой установки с точной отметкой времени.
 for kind in before_restore failed; do
-  dc exec -T postgres psql -U "$POSTGRES_USER" -d postgres -tAc "SELECT datname FROM pg_database WHERE datname LIKE '${POSTGRES_DB}\\_${kind}\\_%' ORDER BY datname DESC OFFSET 2" 2>/dev/null \
-    | tr -d '\r' | while read -r old; do [ -n "$old" ] && dc exec -T postgres psql -U "$POSTGRES_USER" -d postgres -tAc "DROP DATABASE \"$old\"" >/dev/null 2>&1 && info "Удалена старая отложенная база $old"; done
+  if ! dc exec -T postgres psql -X -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v prefix="${POSTGRES_DB}_${kind}_" <<'SQL'
+SELECT format('DROP DATABASE %I', datname)
+FROM pg_database
+WHERE starts_with(datname, :'prefix')
+  AND substr(datname, length(:'prefix') + 1) ~ '^[0-9]{14}$'
+ORDER BY datname DESC OFFSET 2
+\gexec
+SQL
+  then
+    warn "Не удалось очистить старые отложенные базы ($kind). Проверьте PostgreSQL после запуска."
+  fi
 done
-# копия могла быть снята до обновления: схема приводится к текущему коду (сама служба миграции при запуске не выполняет)
-if dc run --rm --no-deps backend alembic upgrade head >/dev/null 2>&1; then ok "Схема базы приведена к текущей версии (миграции применены)"
-else warn "Миграции после восстановления не применились: копия снята более новой версией или повреждена. Проверьте: ./scripts/ctl.sh migrate; прежняя база сохранена — её можно вернуть"; fi
 dc up -d >/dev/null
+wait_healthy 180 backend web || die "База восстановлена, но сервисы не прошли проверку работоспособности. Проверьте журнал."
 ok "База восстановлена из $FILE; сервисы запущены. Прежняя база сохранена (см. журнал выше)."

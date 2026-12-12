@@ -310,7 +310,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
   const creating = !initial.id;
   const [f, setF] = useState<Form>(() => toForm(initial));
   const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(PEOPLE.map(([k]) => [k, String((initial as Record<string, unknown>)[k.replace("_id", "")] ?? "")])));
-  const [errors, setErrors] = useState<Record<string, string>>({}); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(""); const [dup, setDup] = useState<number | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({}); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(""); const [dup, setDup] = useState<number | true | null>(null);
   const [comment, setComment] = useState("");
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const cls = (refsOf(meta, "type").find((r) => r.id === f.type_id)?.data.cls as string) ?? initial.cls ?? "";
@@ -331,7 +331,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
       onSaved(r, more);
     } catch (e) {
       if (e instanceof FieldError) { setErrors(e.errors); setMsg(e.message); }
-      else { const d = (e as ApiError & { duplicate?: number }).duplicate; if (d) setDup(d); setMsg((e as ApiError).message); }
+      else { const d = (e as ApiError & { duplicate?: number | true }).duplicate; if (d) setDup(d); setMsg((e as ApiError).message); }
     } finally { setBusy(false); }
   };
   const E = (k: string) => errors[k];
@@ -339,7 +339,7 @@ export function AssetForm({ initial, onCancel, onSaved }: { initial: Partial<Ass
   return (
     <form className="inv-form" onSubmit={(e) => { e.preventDefault(); void save(); }} noValidate>
       {msg && <div className={`alert flat ${Object.keys(errors).length || dup ? "error" : "ok"}`} role="alert"><Icon name={Object.keys(errors).length || dup ? "alert" : "checkCircle"} /><div className="alert-body">{msg}
-        {dup && <div className="row"><Link to={`/inventory/assets/${dup}`}>Открыть существующую карточку</Link><button type="button" className="btn mini" onClick={() => void save(false, true)}>Всё равно создать</button></div>}</div></div>}
+        {dup && <div className="row">{typeof dup === "number" && <Link to={`/inventory/assets/${dup}`}>Открыть существующую карточку</Link>}<button type="button" className="btn mini" onClick={() => void save(false, true)}>Всё равно создать</button></div>}</div></div>}
       <fieldset className="inv-fs"><legend>Основное</legend><div className="inv-grid">
         <RefSelect kind="type" label="Тип" required value={f.type_id as number | null} onChange={(v) => set("type_id", v)} error={E("type_id")} disabled={!canF("type_id")} />
         <RefSelect kind="manufacturer" label="Производитель" value={f.manufacturer_id as number | null} onChange={(v) => { set("manufacturer_id", v); set("model_id", null); }} disabled={!canF("manufacturer_id")} />

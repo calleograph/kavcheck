@@ -113,7 +113,7 @@ export default function InvApp({ ctx }: { ctx: Ctx }) {
             <Route path="counts" element={<Counts />} />
             <Route path="stock" element={<Stock />} />
             <Route path="infra" element={<Infra />} />
-            <Route path="counts/:id" element={<CountPage />} />
+            <Route path="counts/:id" element={<CountPage key={pathname} operator={user.id} />} />
             <Route path="*" element={<Empty icon="package" title="Страница не найдена">Проверьте адрес или вернитесь к обзору инвентаризации.</Empty>} />
           </Routes>
         </Suspense>

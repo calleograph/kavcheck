@@ -12,6 +12,7 @@ COMPUTERS = ("workstation", "laptop", "server", "vm")
 # состояние учёта: на складе, выдано (в эксплуатации), зарезервировано, в ремонте, списано, выведено из эксплуатации, утрачено
 ST_RU = {"stock": "На складе", "use": "В эксплуатации", "reserve": "Зарезервировано", "repair": "В ремонте", "writeoff": "Списано", "decom": "Выведено из эксплуатации", "lost": "Утрачено"}
 ST_ACTIVE = ("stock", "use", "reserve", "repair")
+WRITEOFF_STATES = ("writeoff", "lost")
 OWNERSHIP_RU = {"corporate": "Корпоративное", "personal": "Личное"}
 OWNERSHIP_AUTO = "По данным учёта и BI"
 LOC_RU = {"country": "Страна", "region": "Регион", "city": "Город", "address": "Адрес", "building": "Здание", "floor": "Этаж", "room": "Помещение", "workplace": "Рабочее место", "site": "Площадка",

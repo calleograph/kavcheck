@@ -2249,7 +2249,7 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .inv-progress { display: block; height: 6px; border-radius: 3px; background: var(--sunken); overflow: hidden; margin-top: 4px; } .inv-progress i { display: block; height: 100%; background: var(--ok); }
 .inv-scanbar { display: flex; flex-direction: column; gap: 8px; }
 .inv-scanlog { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.inv-scanlog li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 40px; padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.inv-scanlog li { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 40px; padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .inv-scanlog li:first-child { border-color: var(--accent-line); box-shadow: var(--sh-1); }
 .inv-scanlog li.r-found:first-child { border-color: var(--ok); } .inv-scanlog li.r-unknown:first-child, .inv-scanlog li.r-moved:first-child { border-color: var(--warn); }
 .table tr.row-ok td { background: color-mix(in srgb, var(--ok-bg) 55%, transparent); }

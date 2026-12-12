@@ -120,12 +120,12 @@ step "Остановка приложения и резервная копия �
 marker_set stage stopped
 # каталог BI-выгрузок (с 0.17.0 — общий для backend и worker): без него docker создал бы каталог от root, и загрузка файла не записалась бы
 [ -d "$DATA_ROOT/bi" ] || { mkdir -p "$DATA_ROOT/bi" && { chown 10001 "$DATA_ROOT/bi" 2>/dev/null || chmod 777 "$DATA_ROOT/bi"; }; } || stop_update generic "Не удалось создать $DATA_ROOT/bi"
-dc stop backend worker pentest >/dev/null 2>&1 || true            # после копии в базу никто не пишет: восстановление при ошибке — без потери данных
+dc stop backend worker pentest >/dev/null || stop_update generic "Не удалось остановить приложение. Копирование и миграции отменены."
 dc up -d postgres >/dev/null && wait_healthy 120 postgres || stop_update generic "PostgreSQL не запустился"
 action_log "приложение остановлено на время резервной копии и миграций"
 cp -p "$ENV_FILE" "$ENV_FILE.backup-$(date +%Y%m%d-%H%M%S)" && chmod 600 "$ENV_FILE".backup-* 2>/dev/null
 run_guarded "резервная копия" "$T_BACKUP" "$T_BACKUP" "$SCRIPTS_DIR/backup.sh" --env "$ENV_FILE" --label "pre-${OLD_VER}" || stop_update "$(guard_fail_code generic)" "Резервная копия не создана — миграции без неё не выполняются"
-BACKUP="$(ls -1t "${BACKUP_DIR:-$DATA_ROOT/backups}"/*-db-*-pre-"${OLD_VER}".dump 2>/dev/null | head -1)"
+BACKUP="$(ls -1t "${BACKUP_DIR:-$DATA_ROOT/backups}/$COMPOSE_PROJECT_NAME"-db-*-pre-"${OLD_VER}".dump 2>/dev/null | head -1)"
 [ -s "$BACKUP" ] || stop_update generic "Файл резервной копии не найден после backup.sh"
 marker_set backup "$BACKUP"; marker_set stage backup_done
 action_log "резервная копия базы: $(basename "$BACKUP")"

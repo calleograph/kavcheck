@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, isSecurity, setAllSources, setCsrf, setSourceId, setUnauthorizedHandler, type Me, type QuickPrefs, type SourceRef } from "./api";
+import { api, type ApiError, isSecurity, setAllSources, setCsrf, setSourceId, setUnauthorizedHandler, type Me, type QuickPrefs, type SourceRef } from "./api";
 import { Icon, Mark } from "./components/Icons";
 import { Empty, ToTop } from "./components/ui";
 import { GlobalSearch } from "./components/GlobalSearch";
@@ -8,9 +8,9 @@ import LoginPage from "./pages/LoginPage";
 import ChangePasswordPage from "./pages/ChangePasswordPage";
 import SecurityPage from "./pages/SecurityPage";
 import DashboardPage from "./pages/DashboardPage";
-import HierarchyPage from "./pages/HierarchyPage";
 import QuickPage from "./pages/QuickPage";
 // разделы загружаются по первому обращению: стартовая загрузка — оболочка, вход и главная
+const HierarchyPage = lazy(() => import("./pages/HierarchyPage"));
 const PentestPage = lazy(() => import("./pages/PentestPage"));
 const AdAuditPage = lazy(() => import("./pages/AdAuditPage"));
 const HuntPage = lazy(() => import("./pages/HuntPage"));
@@ -34,7 +34,7 @@ const EolPage = lazy(() => import("./pages/EolPage"));
 const DevicesPage = lazy(() => import("./pages/DevicesPage"));
 const AppearancePage = lazy(() => import("./pages/AppearancePage"));
 const InvApp = lazy(() => import("./pages/inventory/InvApp"));
-import { ADMIN_GROUPS, ADMIN_ICONS, ADMIN_TABS, NAV_GROUPS, NAV_REPORTS, NAV_TOP, roleOk, type NavItem } from "./navModel";
+import { ADMIN_GROUPS, ADMIN_ICONS, ADMIN_TABS, INV_NAV, NAV_GROUPS, NAV_REPORTS, NAV_TOP, roleOk, type NavItem } from "./navModel";
 import { pushRecent } from "./recent";
 import { DEFAULT_THEME, THEMES, chooseTheme, isTheme, syncTheme, type ThemeId } from "./theme";
 
@@ -274,15 +274,27 @@ export default function App() {
   }, [me, reloadSources]);
   useEffect(() => { setUnauthorizedHandler(() => { setCsrf(""); setMe(null); }); return () => setUnauthorizedHandler(null); }, []);
   useEffect(() => {
-    const titles: [string, string][] = [["/overview", "Обзор"], ["/software", "Программное обеспечение"], ["/hosts", "Компьютеры"], ["/devices", "Устройства и пользователи"], ["/eol", "EOL"], ["/vulnerabilities", "Уязвимости"], ["/protection", "Состояние защиты"], ["/employee-protection", "Антивирусная защита сотрудников"], ["/events", "События безопасности"], ["/zones", "Зоны ответственности"], ["/pentest", "Pentest"], ["/hunt", "CVE Hunt"], ["/reports", "Отчёты"], ["/admin", "Администрирование"], ["/security", "Безопасность входа"]];
-    const t = me ? (titles.find(([p]) => pathname.startsWith(p))?.[1] ?? "Быстрый доступ") : "Вход";
+    const section = [...INV_NAV.filter((item) => !item.end), ...NAV_TOP, ...NAV_GROUPS.flatMap((g) => g.items), NAV_REPORTS]
+      .find(({ to }) => pathname === to || pathname.startsWith(to + "/"));
+    const t = !me ? "Вход" : section?.label ?? ({ "/security": "Безопасность входа", "/admin": "Администрирование",
+      "/appearance": "Внешний вид" } as Record<string, string>)[pathname] ?? "KAV Checker";
     document.title = `${t} — ${me?.site_name || "KAV Checker"}`;
   }, [pathname, me]);
 
-  const onLogin = useCallback((m: Me) => { setCsrf(m.csrf_token); setMe(m); navigate("/"); }, [navigate]);
+  // Новый сеанс не должен наследовать строки, фильтры, справочники и незавершённые запросы старого.
+  const onLogin = () => window.location.replace("/");
   useEffect(() => { if (me) syncTheme(me); }, [me]);
   const onTheme = (id: ThemeId | null) => { setMe((m) => (m ? { ...m, theme: id } : m)); void chooseTheme(id, me?.default_theme ?? DEFAULT_THEME).catch(() => undefined); };
-  const logout = async () => { await api.logout().catch(() => undefined); setCsrf(""); setMe(null); navigate("/"); };
+  const logout = async () => {
+    try { await api.logout(); }
+    catch (e) {
+      if ((e as ApiError).status !== 401) {
+        window.alert("Сервер не подтвердил выход. Сеанс может оставаться активным. Проверьте связь и повторите выход.");
+        return;
+      }
+    }
+    setCsrf(""); setMe(null); navigate("/");
+  };
   const pick = async (id: string) => { try { await api.selectSource(id); setCurrentId(id); setSourceId(id); } catch { /* ошибка покажется на странице */ } };
 
   if (me === undefined) return <div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>;

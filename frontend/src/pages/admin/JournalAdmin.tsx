@@ -81,7 +81,7 @@ export function JournalAdmin() {
   };
   return (
     <>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Сообщение, событие, пользователь, источник", label: "Поиск по журналу" }}
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Сообщение, событие, пользователь, источник или код запроса", label: "Поиск по журналу" }}
         primary={<>
           <select value={range} onChange={(e) => setRange(e.target.value)} aria-label="Период" className="w-auto">{RANGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}<option value="custom">Свой период…</option></select>
           {range === "custom" && <><input type="datetime-local" className="w-auto" value={since} max={until || undefined} onChange={(e) => setSince(e.target.value)} aria-label="С" />
@@ -139,7 +139,7 @@ export function AuditAdmin() {
   };
   return (
     <>
-      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Кто, что или объект", label: "Поиск по действиям" }}
+      <FilterBar search={{ value: q, onChange: setQ, placeholder: "Кто, действие, объект или код запроса", label: "Поиск по действиям" }}
         primary={<input className="mono w-md" value={action} onChange={(e) => setAction(e.target.value)} maxLength={80} placeholder="Код действия, например report." aria-label="Код действия начинается с" />}
         more={<>{columns.controls}
           <label className="field">Время с<input type="datetime-local" value={since} max={until || undefined} onChange={(e) => setSince(e.target.value)} /></label>
@@ -156,7 +156,7 @@ export function AuditAdmin() {
           <table className="table compact virt">
             <thead><tr>{AUDIT_HEADERS.map(([key, label]) => <SortTh key={key} k={key} label={label} sort={sort} desc={desc} onSort={onSort} className={key === "duration_ms" ? "num" : ""} />)}</tr></thead>
             <tbody>
-              <VirtualRows list={list} colSpan={8} estimate={36} row={(r) => <tr><td className="nowrap">{fmt(r.at)}</td><td>{r.actor}</td><td><span className="nowrap">{actionRu(r.action)}</span><span className="sub mono">{r.action}</span></td><td>{r.target_type}<span className="sub mono nowrap" title={r.target_id}>{r.target_id.slice(0, 12)}</span></td><td className="small audit-details" title={r.details ? JSON.stringify(r.details) : undefined}>{detailsText(r.details)}</td>
+              <VirtualRows list={list} colSpan={8} estimate={36} row={(r) => <tr><td className="nowrap">{fmt(r.at)}</td><td>{r.actor}</td><td><span className="nowrap">{actionRu(r.action)}</span><span className="sub mono">{r.action}</span></td><td>{r.target_type}<span className="sub mono nowrap" title={r.target_id}>{r.target_id.slice(0, 12)}</span></td><td className="small audit-details" title={r.details ? JSON.stringify(r.details) : undefined}>{detailsText(r.details)}{r.request_id && <span className="sub mono" title="Код запроса">{r.request_id}</span>}</td>
                 <td>{r.result === "success" ? <span className="badge ok">успех</span> : <span className="badge warn">{r.result === "denied" ? "отказ" : "ошибка"}</span>}</td><td className="mono small nowrap">{r.ip ?? ""}</td><td className="num">{r.duration_ms ?? ""}</td></tr>} />
               {!list.items.length && !list.loading && <tr><td colSpan={8}><Empty icon="history" title="Записей нет">Измените условия поиска.</Empty></td></tr>}
             </tbody>

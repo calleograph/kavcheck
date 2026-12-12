@@ -15,19 +15,25 @@ async def test_admin_journal_column_selection_matches_reports_and_csv(client, ap
     old = utcnow() - timedelta(days=3)
     async with app.state.session_maker() as db:
         db.add_all([
-            EventLog(at=old, level="warn", category="system", event="sample_event", duration_ms=0, source="Fixture"),
+            EventLog(at=old, level="warn", category="system", event="sample_event", request_id="sample-rid-01", duration_ms=0, source="Fixture"),
             EventLog(at=old, level="error", category="system", event="sample_error", duration_ms=10, source="Fixture"),
-            AuditLog(at=old, actor="fixture-user", action="sample.event", target_type="example", target_id="sample-a",
+            AuditLog(at=old, actor="fixture-user", action="sample.event", target_type="example", target_id="sample-a", request_id="sample-rid-01",
                      result="denied", details={"stage": "verification"}, duration_ms=15, ip="192.0.2.10"),
             AuditLog(actor="fixture-user", action="sample.event", target_type="example", target_id="sample-b",
                      result="denied", details={"stage": "verification"}, duration_ms=15, ip="192.0.2.10"),
         ])
         await db.commit()
+    for view in ("journal", "audit"):
+        page = await client.get(f"/api/v1/admin/{view}", params={"q": "sample-rid-01", "range": "all"})
+        assert [x["request_id"] for x in page.json()["items"]] == ["sample-rid-01"]
+        report = await prev(client, view=view, q="sample-rid-01", range="all")
+        assert [x["request_id"] for x in report.json()["items"]] == ["sample-rid-01"]
     event = {"source_q": "Fixture", "ms_min": 0, "ms_max": 0}
     page = await client.get("/api/v1/admin/journal", params={"range": "all", "level": "warn_only", **event, "limit": 1})
     assert page.status_code == 200 and page.json()["total"] == 1
     bounds = {"since": (old - timedelta(hours=1)).isoformat(), "until": (old + timedelta(hours=1)).isoformat()}
     csv = await client.get("/api/v1/admin/journal/export.csv", params={**bounds, **event})
+    assert "sample-rid-01" in csv.text
     assert "sample_event" in csv.text and "sample_error" not in csv.text
     report = await prev(client, view="journal", range="all", level="warn_only", journal_columns=event)
     assert report.status_code == 200 and [x["event"] for x in report.json()["items"]] == ["sample_event"]

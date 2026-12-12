@@ -66,6 +66,8 @@ async def test_parallel_sessions_distinguish_hosts_and_daily_polls_and_obey_acce
     await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
     csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
     assert csv.status_code == 200 and "lab-three" in csv.text and "old-host" not in csv.text
+    again = await client.post(f"/api/v1/reports/{job_id}/rerun", headers={"X-Source-Id": ids[1]})
+    assert again.status_code == 201 and set(again.json()["source_ids"]) == set(ids)
     async with app.state.session_maker() as db:
         state = (await db.scalars(select(AdAuditRun))).one()
         await db.delete(state)
@@ -77,5 +79,6 @@ async def test_parallel_sessions_distinguish_hosts_and_daily_polls_and_obey_acce
     scoped = await client.get(url, params={"parallel_more": 0}, headers=headers)
     assert scoped.json()["items"][0]["hosts_n"] == 1
     assert (await client.get(f"/api/v1/reports/{job_id}/download/csv")).status_code == 404
+    assert (await client.post(f"/api/v1/reports/{job_id}/rerun")).status_code == 404
     await login(client, "an1", "Sec-Passw0rd-1234")
     assert (await client.get(url, headers=headers)).status_code == 403

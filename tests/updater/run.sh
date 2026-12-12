@@ -6,7 +6,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; ONLY="${1:-}"
 PASS=0; FAILS=0; CUR=""
-export UPD_PASS_ENV="FAKE_STATE FAKE_PULL FAKE_BUILD FAKE_MIGRATE FAKE_HEALTH FAKE_REGISTRY FAKE_MANIFEST FAKE_NPM FAKE_HUB FAKE_UP FAKE_BASE FAKE_GOOGLE_PULL FAKE_TIMEWEB_PULL FAKE_PRIMARY_MANIFEST FAKE_PRIMARY_PULL FAKE_MIRROR_REVISION UPD_STALL_PULL UPD_WAIT_HEALTH"
+export UPD_PASS_ENV="FAKE_STATE FAKE_STOP FAKE_PULL FAKE_BUILD FAKE_MIGRATE FAKE_HEALTH FAKE_REGISTRY FAKE_MANIFEST FAKE_NPM FAKE_HUB FAKE_UP FAKE_BASE FAKE_GOOGLE_PULL FAKE_TIMEWEB_PULL FAKE_PRIMARY_MANIFEST FAKE_PRIMARY_PULL FAKE_MIRROR_REVISION UPD_STALL_PULL UPD_WAIT_HEALTH"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org KC_NO_SYSTEMD=1 UPD_WAIT_HEALTH=6
 t() { # t ОПИСАНИЕ КОМАНДА… — проверка
   local d="$1"; shift
@@ -53,17 +53,60 @@ pull_order() { # путь с digest, последовательность рее
   local ref="$1"; shift
   diff -u <(printf '%s\n' "$@") <(awk -v ref="$ref" '$1 == "docker" && $2 == "pull" {host = $NF; sub("/.*", "", host); if ($NF == host "/" ref) print host}' "$S/calls.log")
 }
-no_sleepers() { ! pgrep -f 'sleep 6001' >/dev/null; }
+no_sleepers() { ! pgrep -fx "updater-test-$S 6001" >/dev/null; }
 unlocked() { flock -n "$D/state/update.lock" true; }
 nomarker() { [ ! -e "$D/state/update.inprogress" ]; }
 healthy_old() { [ "$(tag)" = local1 ] && [ "$(dbrev)" = r1 ]; }
 head_is() { [ "$(git -C "$W" describe --tags --exact-match HEAD 2>/dev/null)" = "$1" ]; }
-fin() { pkill -f "sleep 6001" 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "  (песочница сохранена: $SB)"; else rm -rf "$SB"; fi; }
+fin() { pkill -fx "updater-test-$S 6001" 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "  (песочница сохранена: $SB)"; else rm -rf "$SB"; fi; }
 common_fail() { # после любого сбоя: прежняя версия работает, процессов нет, блокировка снята, метка снята, причина записана
   t "работает прежняя версия и прежние данные" healthy_old
   t "нет зависших процессов" no_sleepers; t "блокировка обновления снята" unlocked; t "метка незавершённого обновления снята" nomarker
   t "отчёт: результат failed/recovered" bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$D/updater/report.json'))['result'])\")\" != ok ]"
 }
+
+if scn "DR. Ротация сохраняет рабочую пару при ошибке"; then mk
+  backup_cmd=(env PATH="$SB/bin:$PATH" FAKE_STATE="$S" "$W/scripts/backup.sh" --env "$W/.env")
+  backup="$D/backups/kctest-db-20260101-010101.dump"; pair="$D/backups/kctest-env-20260101-010101.bak"
+  printf 'DUMP rev=r1\n' > "$backup"; cp "$W/.env" "$pair"
+  FAKE_DUMP=empty "${backup_cmd[@]}" --keep 1 > "$SB/backup.log" 2>&1; rc=$?
+  t "пустой дамп отклонён до ротации" bash -c "[ '$rc' -ne 0 ] && [ -s '$backup' ] && [ -s '$pair' ]"
+  "${backup_cmd[@]}" --keep 00 > "$SB/backup.log" 2>&1; rc=$?
+  t "нулевое хранение не удаляет резервные копии" bash -c "[ '$rc' -ne 0 ] && [ -s '$backup' ] && [ -s '$pair' ]"
+  t "нет временных или лишних файлов" test "$(ls "$D/backups" | wc -l)" -eq 2
+  rm -rf "$SB"; fi
+
+if scn "DR. Ошибки восстановления"; then mk
+  restore_cmd=(env PATH="$SB/bin:$PATH" FAKE_STATE="$S" "$W/scripts/restore.sh" --yes --env "$W/.env")
+  backup="$D/backups/kctest-db-20260101-010101.dump"; cp "$W/.env" "$D/backups/kctest-env-20260101-010101.bak"
+  printf 'DUMP rev=r0\n' > "$backup"
+  FAKE_MIGRATE=fail "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  t "ошибка миграции восстановленной базы видна администратору" test "$rc" -ne 0
+  t "запущена прежняя база без частичных миграций" healthy_old
+  printf 'broken\n' > "$backup"
+  FAKE_UNDO=fail "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  t "при ошибке возврата исходная база сохранена, приложение не запущено" bash -c "[ '$rc' -ne 0 ] && [ -s '$S/previous' ] && ! grep -q '^backend ' '$S/running'"
+  t "журнал указывает имя сохранённой базы" grep -q 'd_before_restore_' "$SB/restore.log"
+  rm -rf "$SB"; fi
+
+if scn "DR. Отказ остановки приложения"; then mk
+  upd FAKE_STOP=fail; rc=$?
+  t "обновление остановлено до pg_dump и миграций" bash -c "[ '$rc' -ne 0 ] && ! grep -Eq 'pg_dump|alembic upgrade' '$S/calls.log'"
+  t "прежняя установка работает" healthy_old
+  rm -rf "$SB"; fi
+
+if scn "DR. Недоступная ревизия базы при откате"; then mk
+  printf 'previous_head=%s\nprevious_tag=local1\n' "$(git -C "$W" rev-parse HEAD)" > "$D/state/last-update.state"
+  rollback_cmd=(env PATH="$SB/bin:$PATH" FAKE_STATE="$S" "$W/scripts/rollback.sh" --yes --env "$W/.env")
+  : > "$S/dbrev"
+  "${rollback_cmd[@]}" > "$SB/rollback.log" 2>&1; rc=$?
+  t "без ревизии нет запуска предыдущей версии" bash -c "[ '$rc' -ne 0 ] && ! grep -q ' up -d$' '$S/calls.log'"
+  echo r2 > "$S/dbrev"
+  "${rollback_cmd[@]}" > "$SB/rollback.log" 2>&1; rc=$?
+  t "неизвестная ревизия отклонена" bash -c "[ '$rc' -eq 3 ] && grep -q 'неизвестной предыдущей версии' '$SB/rollback.log'"
+  echo r1 > "$S/dbrev"
+  t "с известной ревизией откат проходит" "${rollback_cmd[@]}"
+  rm -rf "$SB"; fi
 
 if scn "DR. Сверка ключа перед восстановлением"; then mk
   restore_cmd=(env PATH="$SB/bin:$PATH" FAKE_STATE="$S" "$W/scripts/restore.sh" --yes --env "$W/.env")
@@ -82,8 +125,9 @@ if scn "DR. Сверка ключа перед восстановлением"; 
     cp "$backup" "$D/backups/kctest-db-202601${day}-010101.dump"
     cp -p "$pair" "$D/backups/kctest-env-202601${day}-010101.bak"
   done
-  "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
+  FAKE_CLEANUP=fail "${restore_cmd[@]}" "$backup" > "$SB/restore.log" 2>&1; rc=$?
   t "копия прежней версии с тем же ключом восстановлена" bash -c "[ '$rc' -eq 0 ] && grep -q 'restored r1' '$S/calls.log'"
+  t "ошибка очистки отложенных баз видна и не мешает запуску" bash -c "grep -q 'Не удалось очистить' '$SB/restore.log' && grep -q '^backend ' '$S/running'"
   t "выбранный дамп восстановлен даже при его ротации" test ! -e "$backup"
   t "для последней старой копии сохранился .bak с исходной датой" test -f "$D/backups/kctest-env-20260114-010101.bak"
   t "содержимое парного файла не исполнялось" test ! -e "$SB/executed"
@@ -184,7 +228,7 @@ if scn "13. «Перезагрузка» во время миграции (kill 
   ( cd "$W" && PATH="$SB/bin:$PATH" FAKE_STATE="$S" ENV_FILE="$W/.env" FAKE_MIGRATE=hang exec setsid "$W/scripts/update.sh" --yes >"$SB/out.log" 2>&1 ) & pid=$!
   for _ in $(seq 1 60); do grep -q 'hang: migrate' "$S/calls.log" 2>/dev/null && break; sleep 1; done
   t "обновление дошло до миграции" grep -q '^stage=migrating' "$D/state/update.inprogress"
-  kill -9 -- "-$pid" 2>/dev/null; pkill -9 -f 'sleep 6001'; wait "$pid" 2>/dev/null
+  kill -9 -- "-$pid" 2>/dev/null; pkill -9 -fx "updater-test-$S 6001"; wait "$pid" 2>/dev/null
   t "после «перезагрузки» метка осталась, база повреждена" bash -c "[ -e '$D/state/update.inprogress' ] && [ \"\$(cat '$S/dbrev')\" = r2 ]"
   rec; t "recover.sh завершился успешно" [ "$?" -eq 0 ]; t "результат восстановления: recovered" [ "$(rj result)" = recovered ]
   common_fail; fin; fi
@@ -226,7 +270,7 @@ if scn "17. Остановка помощника во время обновле
   printf 'id=aabbccddeeff0022\naction=update\ntarget=v0.2.0\nmode=\nby=tester\nat=%s\n' "$(date +%s)" > "$D/updater/request.txt"
   for _ in $(seq 1 60); do grep -q 'hang: migrate' "$S/calls.log" 2>/dev/null && break; sleep 1; done
   t "обновление дошло до миграции" grep -q '^stage=migrating' "$D/state/update.inprogress"
-  op="$(cat "$D/state/updater/.op.pid" 2>/dev/null)"; kill -9 -- "-$upid" 2>/dev/null; [ -n "$op" ] && kill -9 -- "-$op" 2>/dev/null; pkill -9 -f 'sleep 6001'; wait "$upid" 2>/dev/null
+  op="$(cat "$D/state/updater/.op.pid" 2>/dev/null)"; kill -9 -- "-$upid" 2>/dev/null; [ -n "$op" ] && kill -9 -- "-$op" 2>/dev/null; pkill -9 -fx "updater-test-$S 6001"; wait "$upid" 2>/dev/null
   t "в status.json остался «updating» (помощник убит)" grep -q '"state":"updating"' "$D/updater/status.json"
   ( cd "$W" && PATH="$SB/bin:$PATH" FAKE_STATE="$S" ENV_FILE="$W/.env" exec setsid "$W/scripts/updater.sh" run --env "$W/.env" >"$SB/updater2.log" 2>&1 ) & upid=$!
   for _ in $(seq 1 60); do [ ! -e "$D/state/update.inprogress" ] && grep -q '"state":"idle"' "$D/updater/status.json" 2>/dev/null && break; sleep 1; done
@@ -247,7 +291,7 @@ if scn "19. Два обновления одновременно: второе �
   ( cd "$W" && PATH="$SB/bin:$PATH" FAKE_STATE="$S" ENV_FILE="$W/.env" FAKE_PULL=hang UPD_STALL_PULL=60 exec setsid "$W/scripts/update.sh" --yes >"$SB/out1.log" 2>&1 ) & p1=$!
   for _ in $(seq 1 30); do [ -e "$D/state/update.inprogress" ] && break; sleep 1; done; sleep 3
   upd; rc=$?; t "второй запуск отклонён блокировкой" [ "$rc" -ne 0 ]; t "первое продолжает работать" kill -0 "$p1"
-  kill -9 -- "-$p1" 2>/dev/null; pkill -9 -f 'sleep 6001'; wait "$p1" 2>/dev/null; fin; fi
+  kill -9 -- "-$p1" 2>/dev/null; pkill -9 -fx "updater-test-$S 6001"; wait "$p1" 2>/dev/null; fin; fi
 
 
 if scn "20. Обновление исполняет скрипты ЦЕЛЕВОГО релиза, а не установленной версии"; then mk

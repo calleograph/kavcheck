@@ -310,15 +310,30 @@ async def test_overview_report_matches_scoped_inventory(client, app):
 
 
 async def test_rerun_of_inventory_report_applies_current_scope(client, app):
+    from app.reports.runner import Runner
+    from tests.test_audit_e2e import _run
+
     s = await setup(client, app)
+    await client.post(f"{API}/assets", json={"data": {"type_id": s["t"]["laptop"], "name": "Ноутбук вне области"}})
     await login(client, "analyst1", "Analyst-Passw0rd-123")
     job = (await client.post("/api/v1/reports", json={"kind": "quick_inv", "title": "Реестр", "params": {"view": "registry"}})).json()
     assert job["params"]["scope_ids"] == []                                                   # пока ограничений нет — весь учёт
+    path = f"/api/v1/reports/{job['id']}"
+    runner = Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal)
+    await _run(app, runner, job["id"])
+    assert "Ноутбук вне области" in (await client.get(path + "/download/csv")).text
     await login(client, "admin", "Admin-Passw0rd-123")
     await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": [], "location_ids": [s["region"]["id"]]}]})
     await login(client, "analyst1", "Analyst-Passw0rd-123")
-    again = await client.post(f"/api/v1/reports/{job['id']}/rerun")
+    assert (await client.get("/api/v1/reports")).json()["items"] == []
+    for suffix in ("", "/rows", "/download/csv"):
+        assert (await client.get(path + suffix)).status_code == 404
+    assert (await client.post(path + "/mail", json={"formats": ["csv"]})).status_code == 404
+    again = await client.post(path + "/rerun")
     assert again.status_code == 201 and again.json()["params"]["scope_ids"] == [s["region"]["id"]]      # повтор не расширяет область прежними параметрами
+    await _run(app, runner, again.json()["id"])
+    data = await client.get(f"/api/v1/reports/{again.json()['id']}/download/csv")
+    assert data.status_code == 200 and "Ноутбук вне области" not in data.text
 
 
 async def test_inventory_report_respects_property_filters_and_unmarked_assets(client, app):
@@ -953,3 +968,144 @@ async def test_inventory_tech_uses_linux_package_release(client, app, monkeypatc
     monkeypatch.setattr(app.state.sources, "client", lambda src: Fixture())
     result = await client.get(f"{API}/assets/{aid}/tech")
     assert result.status_code == 200 and result.json()["host"]["os"] == "Ubuntu 22.04"
+
+
+async def test_count_scope_includes_scan_sync_and_existing_rows(client, app):
+    s = await setup(client, app)
+    room, store = s["room"]["id"], s["store"]["id"]
+    assets = [(await client.post(f"{API}/assets", json={"data": {
+        "type_id": s["t"]["monitor"], "location_id": loc, "serial": f"COUNT-{loc}"}})).json() for loc in (room, store)]
+    own, other = assets
+    count, mixed = [(await client.post(f"{API}/counts", json={"location_id": room})).json() for _ in range(2)]
+    base = f"{API}/counts/{count['id']}"
+    foreign = f"{API}/counts/{mixed['id']}"
+    row = (await client.post(f"{foreign}/scan", json={"code": other["inv_no"], "location_id": room})).json()["item"]
+    await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "location_ids": [room]}]})
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+    for code in (other["inv_no"], other["serial"], f"/inventory/a/{other['uid']}"):
+        assert (await client.post(f"{base}/scan", json={"code": code, "location_id": room})).status_code == 404
+    assert (await client.post(f"{base}/scan", json={"code": own["serial"], "location_id": store})).status_code == 403
+    scans = [{"code": a["inv_no"], "location_id": room} for a in assets]
+    sync = (await client.post(f"{base}/sync", json={"scans": scans})).json()
+    assert [r["result"] for r in sync["results"]] == ["found", "error"]
+    assert (await client.get(f"{base}/items")).json()["total"] == 1
+    assert (await client.get(f"{API}/overview")).json()["counts_open"] == 1
+    assert (await client.get(f"{API}/counts")).json()["total"] == 1
+    assert [item["asset_id"] for item in (await client.get(f"{base}/offline")).json()["items"]] == [own["id"]]
+    for path in ("", "/items", "/offline"):
+        assert (await client.get(foreign + path)).status_code == 404
+    assert (await client.post(f"{foreign}/decide", json={"item_ids": [row["id"]], "decision": "apply"})).status_code == 404
+    for view in ("count", "count_diff"):
+        r = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": view, "count_id": mixed["id"]}})
+        assert r.status_code == 409
+    await login(client, "admin", "Admin-Passw0rd-123")
+    assert (await client.get(f"{API}/assets/{other['id']}")).json()["location_id"] == store
+    assert (await client.get(f"{foreign}/items")).json()["total"] == 2
+
+
+async def test_location_scope_matches_stock_people_history_and_location_totals(client, app):
+    s = await setup(client, app)
+    room, store = s["room"]["id"], s["store"]["id"]
+    assets, docs = [], []
+    for loc in (room, store, None):
+        assets.append((await client.post(f"{API}/assets", json={"data": {
+            "type_id": s["t"]["monitor"], "location_id": loc, "user_id": s["p1"]["id"]}})).json())
+        if loc:
+            docs.append((await client.post(f"{API}/docs", json={"kind": "receipt", "to_location_id": loc})).json())
+    await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": ["refs"], "location_ids": [room]}]})
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+    locs = (await client.get(f"{API}/locations")).json()
+    assert locs["unplaced"] == 0
+    assert all(loc["total"] == 1 and loc["by_cls"] == {"monitor": 1} for loc in locs["items"])
+    assert (await client.delete(f"{API}/locations/{store}")).status_code == 403
+    assert (await client.put(f"{API}/locations/{room}", json={"parent_id": store, "name": "Кабинет"})).status_code == 403
+    assert (await client.get(f"{API}/notify/preview")).status_code == 403
+    assert (await client.get(f"{API}/a/{assets[1]['uid']}")).status_code == 404
+    assert (await client.get(f"{API}/a/{assets[0]['uid']}")).json()["id"] == assets[0]["id"]
+    assert [doc["id"] for doc in (await client.get(f"{API}/stock")).json()["receipts"]] == [docs[0]["id"]]
+    person = (await client.get(f"{API}/people/{s['p1']['id']}")).json()
+    assert [r["asset_id"] for r in person["history"]] == [assets[0]["id"]]
+
+
+async def test_inventory_scoped_creation_import_and_status_changes(client, app):
+    from urllib.parse import quote
+    import json
+
+    s = await setup(client, app)
+    room, store = s["room"], s["store"]
+    other = (await client.post(f"{API}/assets", json={"data": {
+        "type_id": s["t"]["monitor"], "location_id": store["id"], "serial": "SAMPLE-01"}})).json()
+    asset = (await client.post(f"{API}/assets", json={"data": {
+        "type_id": s["t"]["monitor"], "location_id": room["id"], "parent_id": other["id"]}})).json()
+    await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "location_ids": [room["id"]]}]})
+    await login(client, "analyst1", "Analyst-Passw0rd-123")
+    card = f"{API}/assets/{asset['id']}"
+    assert (await client.get(card)).json()["parent_id"] is None
+    data = {"type_id": s["t"]["monitor"], "location_id": room["id"], "serial": "SAMPLE-01"}
+    dup = await client.post(f"{API}/assets", json={"data": data})
+    assert dup.status_code == 409 and dup.json()["detail"]["duplicate"] is True and other["inv_no"] not in dup.text
+    assert (await client.post(f"{API}/assets", json={"data": data, "force": True})).status_code == 201
+    for status in ("lost", "writeoff"):
+        change = {"data": {"status_id": s["st"][status]}}
+        assert (await client.put(card, json=change)).status_code == 422
+        assert (await client.post(f"{API}/assets/bulk", json={"ids": [asset["id"]], **change})).status_code == 403
+    assert (await client.get(card)).json()["st_cls"] == "stock"
+    hdrs = {"X-File-Name": "import.csv", "X-Mapping": quote(json.dumps({"number": "inv_no", "location": "location", "status": "status"}))}
+    rows = f"number;location;status\nDEMO-1;;\nDEMO-2;;\nDEMO-3;{room['path']};Списано\nDEMO-4;{room['path']};\n".encode()
+    for dry_run in (True, False):
+        result = (await client.post(f"{API}/import/run", params={"dry_run": dry_run}, content=rows, headers=hdrs)).json()
+        assert result["skipped"] == 3 and result["created"] == 1
+        assert "списания" in result["errors"][2]["error"]
+    await login(client, "admin", "Admin-Passw0rd-123")
+    assert (await client.get(f"{API}/assets", params={"q": "DEMO"})).json()["total"] == 1
+
+
+async def test_count_stale_offline_scan_preserves_latest_location(client, app):
+    s = await setup(client, app)
+    room = s["room"]["id"]
+    asset = (await client.post(f"{API}/assets", json={"data": {"type_id": s["t"]["monitor"], "location_id": room}})).json()
+    count = (await client.post(f"{API}/counts", json={"location_id": room})).json()
+    base = f"{API}/counts/{count['id']}"
+    mark = {"code": asset["inv_no"], "location_id": room}
+    assert (await client.post(f"{base}/scan", json={**mark, "at": "2025-01-01T10:00:00"})).status_code == 422
+    assert (await client.post(f"{base}/scan", json=mark)).status_code == 200
+    stale = {**mark, "at": "2025-01-01T10:00:00Z", "location_id": s["store"]["id"]}
+    sync = (await client.post(f"{base}/sync", json={"scans": [stale, mark]})).json()
+    assert [r["result"] for r in sync["results"]] == ["error", "again"]
+    assert (await client.get(f"{base}/items")).json()["items"][0]["found_location_id"] == room
+    assert (await client.get(f"{API}/lookup", params={"code": "/inventory/a/" + "-" * 36})).status_code == 404
+
+
+async def test_count_list_loads_locations_and_people_together(client, app):
+    from app.models import InvCount
+
+    s = await setup(client, app)
+    async with app.state.session_maker() as db:
+        db.add_all(InvCount(no=f"TEST-{i}", location_id=s["room"]["id"], resp_id=s["p1"]["id"]) for i in range(40))
+        await db.commit()
+    queries, stop = _count_sql(app)
+    try:
+        page = (await client.get(f"{API}/counts")).json()
+    finally:
+        stop()
+    assert page["total"] == 40 and queries[0] < 20
+    assert all(r["location"] == s["room"]["path"] and r["resp"] == s["p1"]["name"] for r in page["items"])
+
+
+async def test_auto_number_skips_manual_suffixes_and_grows_when_full(app):
+    from app.inventory import core as C
+    from app.services.settings import InventorySettings
+
+    cfg = InventorySettings(inv_prefix="TEST_%", inv_digits=3)
+    async with app.state.session_maker() as db:
+        db.add_all(InvAsset(inv_no=f"TEST_%Z{i:02d}") for i in range(20))
+        db.add_all(InvAsset(inv_no=n) for n in ("TEST_%012", "TEST_%1001", "TEST-A999"))
+        await db.flush()
+        assert await C.next_inv_no(db, cfg) == "TEST_%013"
+        db.add(InvAsset(inv_no="TEST_%998"))
+        await db.flush()
+        assert await C.next_inv_no(db, cfg) == "TEST_%999"
+        assert await C.next_inv_nos(db, cfg, 3) == ["TEST_%1002", "TEST_%1003", "TEST_%1004"]
+        db.add_all(InvAsset(inv_no=n) for n in ("TEST_%999", "TEST_%1000"))
+        await db.flush()
+        assert await C.next_inv_no(db, cfg) == "TEST_%1002"

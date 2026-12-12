@@ -53,10 +53,13 @@ export default function ReportsPage({ ctx }: { ctx: Ctx }) {
 
 type Initial = { items: Draft[]; sources?: string[]; name?: string; params?: Partial<AuditParams> } | null;
 
-function initialFromUrl(sp: URLSearchParams, source: string): Initial {
+function initialFromUrl(sp: URLSearchParams, ctx: Ctx): Initial {
   if (sp.get("sel")) {   // выбранные в каталоге программы: семейство — один пункт из нескольких продуктов
-    const sel = getSelection(source);
-    if (sel.length) return { items: sel.map((e) => emptyDraft({ product: { key: e.key, name: e.name, latest_version: e.latest_version }, family: e.family && e.family.length > 1 ? e.family : [] })),
+    const source = sp.get("source") || (ctx.all ? "all" : ctx.current?.id);
+    const sources = ctx.sources.filter((s) => source === "all" || s.id === source).map((s) => s.id);
+    if (!sources.length) return null;
+    const sel = getSelection(ctx.me.user.id + ":" + source);
+    if (sel.length) return { sources, items: sel.map((e) => emptyDraft({ product: { key: e.key, name: e.name, latest_version: e.latest_version }, family: e.family && e.family.length > 1 ? e.family : [] })),
       name: `Проверка: ${sel.map(selLabel).join(", ")}`.slice(0, 200) };
   }
   const key = sp.get("product");
@@ -72,7 +75,7 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [editing, setEditing] = useState<SavedCheck | null>(null);
   const [builderKey, setBuilderKey] = useState(0);
-  const [initial, setInitial] = useState<Initial>(() => initialFromUrl(sp, ctx.current?.id ?? ""));
+  const [initial, setInitial] = useState<Initial>(() => initialFromUrl(sp, ctx));
   const [delJob, setDelJob] = useState<Job | null>(null);
   const [delCheck, setDelCheck] = useState<SavedCheck | null>(null);
   const [allSources, setAllSources] = useState(ctx.all);           // «Все источники» в верхней панели включает и список отчётов всех источников

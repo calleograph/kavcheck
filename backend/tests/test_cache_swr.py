@@ -80,3 +80,23 @@ async def test_cleanup_keeps_the_lock_of_a_running_computation_and_refresh_waite
     calls.clear()
     await asyncio.gather(*(c.get(("a",), 5, slow, refresh=True) for _ in range(3)))
     assert len(calls) == 1                                          # ждавшие за замком при refresh получили свежий расчёт
+
+
+async def test_failed_or_invalidated_lookups_do_not_accumulate_locks():
+    c = TtlCache(max_items=2)
+
+    async def lookup():
+        raise TimeoutError
+
+    async def ok():
+        return 42
+
+    for i in range(20):
+        try:
+            await c.get(("failed", i), 5, lookup)
+        except TimeoutError:
+            pass
+        await c.get(("ok", i), 5, ok)
+    assert len(c._data) <= 2
+    c.drop(("ok",))
+    assert not c._locks

@@ -13,6 +13,8 @@ async def test_login_and_roles(client):
     # CSRF обязателен для изменяющих запросов
     bad = await client.post("/api/v1/admin/sources", json={}, headers={"X-CSRF-Token": "wrong"})
     assert bad.status_code == 403
+    bad = await client.post("/api/v1/admin/sources", json={}, headers={b"X-CSRF-Token": b"\xe9"})
+    assert bad.status_code == 403
 
 
 async def test_viewer_cannot_admin_or_create_reports(client):

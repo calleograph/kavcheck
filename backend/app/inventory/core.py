@@ -15,7 +15,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import xact_lock
-from ..models import InvAsset, InvCount, InvDoc, InvDocItem, InvHistory, InvLocation, InvPerson, InvProp, InvRef, Zone, utcnow
+from ..models import InvAsset, InvCount, InvCountItem, InvDoc, InvDocItem, InvHistory, InvLocation, InvPerson, InvProp, InvRef, Zone, utcnow
 from ..roles import ROLE_RANK
 from ..services.settings import INV_PERMS, InventorySettings
 from . import model as M
@@ -47,6 +47,10 @@ class Access:
             return None
         return InvAsset.location_id.in_(self.loc_ids())
 
+    async def asset_ok(self, db: AsyncSession, asset: InvAsset) -> bool:
+        scope = self.asset_filter()
+        return scope is None or await db.scalar(select(InvAsset.id).where(InvAsset.id == asset.id, scope)) is not None
+
     def document_filter(self, actor: str):
         """Документы со строками в области учёта, пустые — по местоположению или автору."""
         af = self.asset_filter()
@@ -61,7 +65,15 @@ class Access:
                    and_(~items.exists(), or_(*empty)))
 
     def count_filter(self):
-        return InvCount.location_id.in_(self.loc_ids()) if self.scopes else None
+        """Как у документов, доступ нужен ко всем строкам, включая найденное сверх списка."""
+        if not self.scopes:
+            return None
+        locs = self.loc_ids()
+        foreign = select(InvCountItem.id).where(InvCountItem.count_id == InvCount.id, or_(
+            and_(InvCountItem.asset_id.is_not(None), InvCountItem.asset_id.not_in(select(InvAsset.id).where(self.asset_filter()))),
+            InvCountItem.exp_location_id.not_in(locs), InvCountItem.found_location_id.not_in(locs),
+        ))
+        return and_(InvCount.location_id.in_(locs), ~foreign.exists())
 
     def loc_ok(self, loc: InvLocation | None) -> bool:
         return not self.scopes or (loc is not None and any(loc.ids_path.startswith(p) for p in self.scopes))
@@ -125,12 +137,19 @@ async def type_for_cls(db: AsyncSession, cls: str) -> InvRef | None:
 
 
 # ------------------------------------------------------------------------------------------------ номера
-async def next_number(db: AsyncSession, col, prefix: str, digits: int) -> str:
+async def next_number(db: AsyncSession, col, prefix: str, digits: int, *, count: int = 1) -> str:
     """Следующий номер «префикс + N цифр» (под блокировкой транзакции: два одновременных создания не получат один номер)."""
     await xact_lock(db, f"inv_no:{prefix}")
-    rows = (await db.execute(select(col).where(col.like(prefix.replace("%", r"\%").replace("_", r"\_") + "_" * digits, escape="\\")).order_by(col.desc()).limit(20))).scalars().all()
-    n = next((int(v[len(prefix):]) for v in rows if v[len(prefix):].isdigit()), 0)
-    return f"{prefix}{n + 1:0{digits}d}"
+    suffix = func.substr(col, len(prefix) + 1)
+    n = 0
+    # Чужие форматы не меняют нумерацию. Следующий разряд проверяем только при переполнении серии.
+    for width in range(digits, col.type.length - len(prefix) + 1):
+        highest = await db.scalar(select(func.max(suffix)).where(
+            col.startswith(prefix, autoescape=True), suffix.regexp_match(rf"^[0-9]{{{width}}}$")))
+        n = max(n, int(highest or 0))
+        if n + count < 10**width:
+            return f"{prefix}{n + 1:0{digits}d}"
+    raise HTTPException(409, "Номера с этим префиксом закончились. Измените префикс в настройках инвентаризации.")
 
 
 async def next_inv_no(db: AsyncSession, cfg: InventorySettings) -> str:
@@ -138,8 +157,10 @@ async def next_inv_no(db: AsyncSession, cfg: InventorySettings) -> str:
 
 
 async def next_inv_nos(db: AsyncSession, cfg: InventorySettings, k: int) -> list[str]:
-    """k номеров подряд одной выборкой: блокировка номеров держится до конца транзакции, поэтому следующие номера никто не займёт."""
-    n = int((await next_inv_no(db, cfg))[len(cfg.inv_prefix):])
+    """k номеров подряд под блокировкой до конца транзакции."""
+    if not k:
+        return []
+    n = int((await next_number(db, InvAsset.inv_no, cfg.inv_prefix, cfg.inv_digits, count=k))[len(cfg.inv_prefix):])
     return [f"{cfg.inv_prefix}{n + i:0{cfg.inv_digits}d}" for i in range(k)]
 
 
@@ -269,18 +290,21 @@ class Names:
         return self.zones[i].name if i in self.zones else ""
 
 
-async def _fill(db: AsyncSession, have: dict, model, ids: set) -> None:
+async def _fill(db: AsyncSession, have: dict, model, ids: set, scope=None) -> None:
     if miss := ids - {None} - have.keys():
-        have.update({x.id: x for x in (await db.execute(select(model).where(model.id.in_(miss)))).scalars()})
+        stmt = select(model).where(model.id.in_(miss))
+        if scope is not None:
+            stmt = stmt.where(scope)
+        have.update({x.id: x for x in await db.scalars(stmt)})
 
 
-async def names_for(db: AsyncSession, assets: list[InvAsset], *, props: bool = True, into: Names | None = None) -> Names:
+async def names_for(db: AsyncSession, assets: list[InvAsset], *, props: bool = True, into: Names | None = None, acc: Access | None = None) -> Names:
     """Имена для карточек. `into` — общий кэш на пакет (массовое изменение, документ, импорт): догружается только недостающее."""
     n = into if into is not None else Names()
     await _fill(db, n.refs, InvRef, {getattr(a, f) for a in assets for f in M.REF_FIELDS})
     await _fill(db, n.people, InvPerson, {getattr(a, f) for a in assets for f in M.PEOPLE_FIELDS})
     await _fill(db, n.locs, InvLocation, {a.location_id for a in assets})
-    await _fill(db, n.parents, InvAsset, {a.parent_id for a in assets})
+    await _fill(db, n.parents, InvAsset, {a.parent_id for a in assets}, acc.asset_filter() if acc else None)
     await _fill(db, n.zones, Zone, {a.zone_id for a in assets})
     if props and not n.props_ok:
         n.props, n.props_ok = list((await db.execute(select(InvProp).order_by(InvProp.sort, InvProp.id))).scalars()), True
@@ -324,7 +348,7 @@ def asset_row(a: InvAsset, n: Names) -> dict:
             "zone_id": str(a.zone_id) if a.zone_id else None, "zone": n.zone(a.zone_id), "tags": a.tags or [],
             "purchase_date": _d(a.purchase_date), "received_date": _d(a.received_date), "commissioned_date": _d(a.commissioned_date), "warranty_until": _d(a.warranty_until),
             "cost": a.cost, "cost_text": money_str(a.cost), "supplier_id": a.supplier_id, "supplier": n.ref(a.supplier_id), "purchase_doc": a.purchase_doc,
-            "parent_id": a.parent_id, "parent": label(n.parents[a.parent_id], n) if a.parent_id in n.parents else "", "rel": a.rel, "rel_ru": M.REL_RU.get(a.rel, ""),
+            "parent_id": a.parent_id if a.parent_id in n.parents else None, "parent": label(n.parents[a.parent_id], n) if a.parent_id in n.parents else "", "rel": a.rel, "rel_ru": M.REL_RU.get(a.rel, ""),
             "props": a.props or {}, "props_text": {k: prop_text(pdefs.get(k), v) for k, v in (a.props or {}).items()}, "note": a.note,
             "ksc_source_id": str(a.ksc_source_id) if a.ksc_source_id else None, "ksc_host_id": a.ksc_host_id, "ksc_link": a.ksc_link, "ksc_name": a.ksc_name,
             "ext_ids": a.ext_ids or {}, "no_count": bool(a.no_count), "purpose": a.purpose, "service": a.service, "rack_unit": a.rack_unit, "rack_units": a.rack_units, "in_transit": a.transit_doc_id is not None, "transit_doc_id": a.transit_doc_id,
@@ -450,6 +474,8 @@ async def _apply(db: AsyncSession, a: InvAsset, data: dict, acc: Access, creatin
     if "status_id" in data and a.status_id:
         keep("st_cls")
         a.st_cls = (refs[a.status_id].data or {}).get("cls") or "use"
+        if a.st_cls in M.WRITEOFF_STATES and a.st_cls != orig["st_cls"] and not acc.can("writeoff"):
+            errors["status_id"] = "Для установки этого статуса требуется право списания"
     for f in M.PEOPLE_FIELDS:
         if f not in data:
             continue
@@ -458,8 +484,8 @@ async def _apply(db: AsyncSession, a: InvAsset, data: dict, acc: Access, creatin
             errors[f] = f"{M.FIELD_RU[f]}: сотрудник не найден"
             continue
         put(f, v, old_names.person(getattr(a, f)), ppl[v].name if v else "")
-    if "location_id" in data:
-        v = data["location_id"] or None
+    if "location_id" in data or (creating and acc.scopes):
+        v = data.get("location_id") or None
         await _fill(db, old_names.locs, InvLocation, {v})
         loc = old_names.locs.get(v)
         if v and loc is None:
@@ -512,7 +538,10 @@ async def _apply(db: AsyncSession, a: InvAsset, data: dict, acc: Access, creatin
             if pid == a.id:
                 errors["parent_id"] = "Карточка не может входить сама в себя"
             else:
-                p = await db.get(InvAsset, pid)
+                parent = select(InvAsset).where(InvAsset.id == pid)
+                if (scope := acc.asset_filter()) is not None:
+                    parent = parent.where(scope)
+                p = await db.scalar(parent)
                 seen, cur = set(), p
                 while cur is not None and cur.parent_id and cur.parent_id not in seen:   # цикл «A в B, B в A» запрещён
                     seen.add(cur.id)
@@ -611,10 +640,8 @@ async def record(db: AsyncSession, a: InvAsset, kind: str, changes: list[dict], 
 async def asset_by_code(db: AsyncSession, code: str) -> InvAsset | None:
     """Поиск по отсканированному коду: ссылка на карточку (…/inventory/a/<uid>), uid, инвентарный номер, серийный номер (только если однозначен)."""
     code = code.strip()
-    m = re.search(r"/inventory/a/([0-9a-f-]{36})", code, re.I) or re.fullmatch(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", code, re.I)
+    m = re.search(r"(?:^|/inventory/a/)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|[/?#])", code, re.I)
     if m:
-        import uuid  # noqa: PLC0415
-
         a = (await db.execute(select(InvAsset).where(InvAsset.uid == uuid.UUID(m.group(1))))).scalar_one_or_none()
         if a is not None:
             return a

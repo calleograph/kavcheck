@@ -314,11 +314,13 @@ async def run(db: AsyncSession, headers: list[str], rows: list[list[str]], mappi
                     if len(same) == 1 and not inv:
                         existing = same[0]
                     elif len(same) >= 1 and inv:
+                        if not await acc.asset_ok(db, same[0]):
+                            raise ValueError(f"Серийный номер {row['serial']} уже есть в реестре")
                         raise ValueError(f"Серийный номер {row['serial']} уже есть в карточке {same[0].inv_no}")
                 if existing is not None and mode == "create":
                     st["skipped"] += 1
                     continue
-                if existing is not None and (af := acc.asset_filter()) is not None and not (await db.execute(select(InvAsset.id).where(InvAsset.id == existing.id, af))).first():
+                if existing is not None and not await acc.asset_ok(db, existing):
                     raise ValueError("Карточка вне вашей области учёта")
                 data = await to_data(row, res, props)
                 if existing is None:
@@ -329,8 +331,8 @@ async def run(db: AsyncSession, headers: list[str], rows: list[list[str]], mappi
                         s0 = await C.default_status(db, "use" if data.get("user_id") else "stock")
                         data["status_id"] = s0.id if s0 else None
                     a = InvAsset(uid=uuid.uuid4(), inv_no="-", created_by=by, updated_by=by, version=1)
-                    db.add(a)
                     ch = await C.apply_changes(db, a, data, acc, creating=True, names=names)
+                    db.add(a)
                     await db.flush()
                     await C.record(db, a, "import", ch, by, title="Создание карточки при импорте", names=names)
                     st["created"] += 1

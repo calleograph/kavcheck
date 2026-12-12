@@ -8,7 +8,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 KEEP=14; LABEL=""
 while [ $# -gt 0 ]; do case "$1" in --env) ENV_FILE="$2"; shift 2 ;; --keep) KEEP="$2"; shift 2 ;; --label) LABEL="-$2"; shift 2 ;; *) die "Неизвестный аргумент: $1" ;; esac; done
-[[ "$KEEP" =~ ^[0-9]+$ ]] || die "--keep должен быть неотрицательным целым числом"
+[[ "$KEEP" =~ ^[0-9]*[1-9][0-9]*$ ]] || die "--keep должен быть положительным целым числом"
 load_env; validate_project_name; require_vars DATA_ROOT POSTGRES_USER POSTGRES_DB
 BACKUP_DIR="${BACKUP_DIR:-$DATA_ROOT/backups}"; mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 # Метка общая для дампа и .env, в том числе у одновременных запросов с разными label.
@@ -26,6 +26,7 @@ OUT="$BACKUP_DIR/${COMPOSE_PROJECT_NAME}-db-${TS}${LABEL}.dump"
   trap 'rm -f -- "$OUT.tmp" "$ENV_COPY.tmp"' EXIT
   cp -- "$ENV_FILE" "$ENV_COPY.tmp"
   dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data='zc_*' > "$OUT.tmp"
+  [ -s "$OUT.tmp" ] && [ -s "$ENV_COPY.tmp" ] || die "Пустая резервная копия. Прежние копии сохранены."
   chmod 600 "$OUT.tmp" "$ENV_COPY.tmp"
   mv -- "$ENV_COPY.tmp" "$ENV_COPY"
   mv -- "$OUT.tmp" "$OUT"

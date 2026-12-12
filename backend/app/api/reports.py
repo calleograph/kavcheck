@@ -11,8 +11,9 @@ from html import escape
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_expression
 
 from ..auth.deps import ALL_SOURCES, ROLE_RANK, SessionUser, get_db, require_analyst, require_user
 from ..db import xact_lock
@@ -30,6 +31,7 @@ from .schemas import QUICK_PARAMS, AuditParams, ReportIn, ReportParams, SavedChe
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 KIND_TITLE = {"software_hosts": "Компьютеры с программами", "hosts": "Компьютеры и активность", "version_audit": "Проверка версий", **quick.KIND_TITLE}
+ANALYST_KINDS = ("quick_bi", "quick_hier", "quick_ad", "quick_pentest", "quick_hunt", "quick_detections")
 
 
 def job_sources(j: ReportJob) -> list[str]:
@@ -42,16 +44,12 @@ def job_out(j: ReportJob) -> dict:
             "started_at": j.started_at, "finished_at": j.finished_at, "data_fetched_at": j.data_fetched_at, "rows": j.rows, "summary": j.summary, "error": j.error}
 
 
-def _scoped_inventory_report(j: ReportJob) -> bool:
-    p = j.params or {}
-    return j.kind == "quick_inv" and (p.get("view") in ("overview", "hardware", "software", "os_components", "windows_vulns") or p.get("view") in REPORTS_WITH_DOCUMENT_SCOPE
-                                     or p.get("installed_component") or p.get("possible_cve") or p.get("owner_missing") or p.get("ksc_source_id"))
-
-
 def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory: Access | None = None) -> bool:
     """hier — настройки группы «hier» (для отчётов иерархии и AD: доступ по ролям раздела; не переданы — такие отчёты не показываются)."""
     if su.is_zone:                                         # ответственный за зону — только свои отчёты по своим зонам
         return j.created_by_id == su.user_id and j.kind == "quick_zone" and set((j.params or {}).get("zone_ids") or []) <= su.zone_ids
+    if not su.is_analyst and j.kind in ANALYST_KINDS:
+        return False
     if j.kind == "quick_adaudit":                         # аудит домена: специалист по ИБ и администратор
         return su.is_security and ((j.params or {}).get("view") not in ("logons", "parallel")
                                    or all(su.can_use_source(uuid.UUID(i)) for i in job_sources(j)))
@@ -61,7 +59,7 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         if not (su.is_admin or j.created_by_id == su.user_id):
             return False
         p = j.params or {}
-        if not su.is_admin and _scoped_inventory_report(j):
+        if not su.is_admin:
             if inventory is None or not inventory.can("view"):
                 return False
             if p.get("_owner_candidates") and not inventory.can("people"):
@@ -96,16 +94,14 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         if any(c["key"] == "owner" for c in (j.summary or {}).get("columns_all", [])):
             return False
     if j.kind == "quick_bi":                              # сведения о сотрудниках BI: аналитик и администратор с доступом ко всем источникам
-        return su.is_analyst and (su.is_admin or su.all_sources)
+        return su.is_admin or su.all_sources
     if j.kind in ("quick_hier", "quick_ad"):              # структура организации, учётные записи и группы AD: роли раздела из настроек — и при просмотре, не только при создании
         from .ad import ad_allowed  # noqa: PLC0415
         from .hier import allowed as hier_allowed  # noqa: PLC0415
 
-        return hier is not None and su.is_analyst and (hier_allowed if j.kind == "quick_hier" else ad_allowed)(su, hier)
+        return hier is not None and (hier_allowed if j.kind == "quick_hier" else ad_allowed)(su, hier)
     if j.kind in ("quick_pentest", "quick_hunt"):          # результаты сканирования не принадлежат источнику KSC: права — аналитик и администратор
-        return su.is_analyst
-    if j.kind == "quick_detections" and not su.is_analyst:
-        return False
+        return True
     ids = job_sources(j)
     return bool(ids) and all(su.can_use_source(uuid.UUID(i)) for i in ids)
 
@@ -118,10 +114,13 @@ async def _inventory_access(request: Request, db: AsyncSession, su: SessionUser)
     return await access_for(db, su, await request.app.state.settings_svc.get(db, "inventory"))
 
 
-async def _job(db: AsyncSession, job_id: uuid.UUID, su: SessionUser, request: Request | None = None) -> ReportJob:
+async def _job(db: AsyncSession, job_id: uuid.UUID, su: SessionUser, request: Request, *, rerun: bool = False) -> ReportJob:
     j = await db.get(ReportJob, job_id)
-    employee = bool(j and j.kind == "quick_employee_protection" and request is not None and await employee_allowed(request, db, su))
-    inventory = await _inventory_access(request, db, su) if j and request is not None and not su.is_admin and _scoped_inventory_report(j) else None
+    if rerun and j and j.kind == "quick_inv" and j.created_by_id == su.user_id:
+        # Автор повторяет только условия. inv_params проверит права заново, старый файл не выдаётся.
+        return j
+    employee = bool(j and j.kind == "quick_employee_protection" and await employee_allowed(request, db, su))
+    inventory = await _inventory_access(request, db, su) if j and not su.is_admin and j.kind == "quick_inv" else None
     if j is None or not can_see(su, j, await _hier_cfg(request, db) if j.kind in ("quick_hier", "quick_ad") else None, employee, inventory):
         raise HTTPException(status_code=404, detail="Отчёт не найден")
     return j
@@ -187,16 +186,47 @@ def default_title(kind: str, params: dict) -> str:
     return KIND_TITLE.get(kind, kind)
 
 
+async def visible_jobs(request: Request, db: AsyncSession, su: SessionUser, *, offset: int, limit: int,
+                       source_only: bool = False, dashboard_source: uuid.UUID | None = None):
+    """История применяет смещение после прав. Сводке нужен ещё и точный итог по основному источнику."""
+    stmt = select(ReportJob).order_by(ReportJob.created_at.desc(), ReportJob.id.desc())
+    if su.is_zone:
+        stmt = stmt.where(ReportJob.kind == "quick_zone", ReportJob.created_by_id == su.user_id)
+    elif not su.is_analyst:
+        stmt = stmt.where(ReportJob.kind.not_in(ANALYST_KINDS))
+    if dashboard_source:
+        stmt = stmt.where(ReportJob.source_id == dashboard_source).options(
+            with_expression(ReportJob.summary, case((ReportJob.kind == "quick_protection", ReportJob.summary))))
+    cur = _page_source(request, su) if source_only and not su.is_zone else None
+    hier = await _hier_cfg(request, db)
+    employee = inventory = None
+    out, total = [], 0
+    rows = await db.stream_scalars(stmt.execution_options(yield_per=100))
+    try:
+        async for j in rows:
+            if cur and (ids := job_sources(j)) and str(cur) not in ids:
+                continue
+            if j.kind == "quick_employee_protection" and employee is None:
+                employee = await employee_allowed(request, db, su)
+            if j.kind == "quick_inv" and inventory is None and not su.is_admin:
+                inventory = await _inventory_access(request, db, su)
+            if not can_see(su, j, hier, employee, inventory):
+                continue
+            total += 1
+            if total > offset and len(out) < limit:
+                out.append(j)
+                if not dashboard_source and len(out) == limit:
+                    break
+    finally:
+        await rows.close()
+    return out, total
+
+
 @router.get("")
 async def list_jobs(request: Request, source_only: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user),
                     db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(select(ReportJob).order_by(ReportJob.created_at.desc()).offset(offset).limit(limit * 3))).scalars().all()
-    cur = str(su.current_source_id) if su.current_source_id else None
-    hier = await _hier_cfg(request, db)
-    employee = any(j.kind == "quick_employee_protection" for j in rows) and await employee_allowed(request, db, su)
-    inventory = await _inventory_access(request, db, su) if not su.is_admin and any(_scoped_inventory_report(j) for j in rows) else None
-    out = [j for j in rows if can_see(su, j, hier, employee, inventory) and (su.is_zone or not source_only or not cur or cur in job_sources(j) or j.kind in quick.NO_KSC)]
-    return {"items": [job_out(j) for j in out[:limit]]}
+    rows, _ = await visible_jobs(request, db, su, offset=offset, limit=limit, source_only=source_only)
+    return {"items": [job_out(j) for j in rows]}
 
 
 def _page_source(request: Request, su: SessionUser) -> uuid.UUID | None:
@@ -462,8 +492,9 @@ async def cancel(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(
 @router.post("/{job_id}/rerun", status_code=201)
 async def rerun(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
     """Повторить отчёт с теми же условиями и источниками."""
-    old = await _job(db, job_id, su, request)
-    sources = [] if old.kind in quick.NO_KSC else await _sources(db, su, [uuid.UUID(i) for i in job_sources(old)], None)     # Pentest, BI, иерархия…: без источника KSC
+    old = await _job(db, job_id, su, request, rerun=True)
+    ids = [uuid.UUID(i) for i in job_sources(old)]
+    sources = [] if not ids and old.kind in quick.NO_KSC else await _sources(db, su, ids, None)
     params = dict(old.params or {})
     if old.kind == "quick_inv":                                                    # область учёта — по текущим правам автора повтора, а не сохранённая
         from .quick import inv_params  # noqa: PLC0415

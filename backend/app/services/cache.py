@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable
 
 
@@ -14,7 +15,8 @@ class TtlCache:
         self._bg: set[asyncio.Task] = set()
         self._data: dict[tuple, tuple[float, Any]] = {}
         self._ttl: dict[tuple, float] = {}
-        self._locks: dict[tuple, asyncio.Lock] = {}
+        # Запросы удерживают замок до ухода последнего ожидающего, в том числе при ошибке.
+        self._locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
         self._max = max_items
 
     async def get(self, key: tuple, ttl: float, make: Callable[[], Awaitable[Any]], *, refresh: bool = False, swr: float = 0) -> tuple[Any, float]:
@@ -36,8 +38,8 @@ class TtlCache:
             now = time.time()
             for k in [k for k, (t, _v) in self._data.items() if now - t > self._ttl.get(k, ttl + swr)]:      # истёкшие записи не лежат в памяти до вытеснения
                 self._drop(k)
-            if len(self._data) >= self._max:
-                for k in sorted(self._data, key=lambda k: self._data[k][0])[: self._max // 4]:
+            if key not in self._data and len(self._data) >= self._max:
+                for k in sorted(self._data, key=lambda k: self._data[k][0])[: max(1, self._max // 4)]:
                     self._drop(k)
             self._data[key] = (now, value)
             self._ttl[key] = ttl + swr
@@ -46,9 +48,6 @@ class TtlCache:
     def _drop(self, k: tuple) -> None:
         self._data.pop(k, None)
         self._ttl.pop(k, None)
-        lk = self._locks.get(k)
-        if lk is not None and not lk.locked() and not getattr(lk, "_waiters", None):     # замок идущего расчёта остаётся: иначе второй запрос с тем же ключом начал бы свой расчёт
-            self._locks.pop(k, None)
 
     def _revalidate(self, key: tuple, ttl: float, swr: float, make: Callable[[], Awaitable[Any]]) -> None:
         if key in self._refreshing:
@@ -69,5 +68,4 @@ class TtlCache:
 
     def drop(self, prefix: tuple) -> None:
         for k in [k for k in self._data if k[: len(prefix)] == prefix]:
-            self._data.pop(k, None)
-            self._ttl.pop(k, None)
+            self._drop(k)

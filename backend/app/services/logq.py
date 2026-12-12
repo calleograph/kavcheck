@@ -48,7 +48,7 @@ def journal_stmt(q: str = "", level: str = "", category: str = "", range_: str =
                  *, columns: JournalColumns | None = None) -> Select:
     """Журнал событий: текст, уровень («warn» — предупреждения и ошибки), компонент, период (готовый или произвольный since/until)."""
     stmt = select(EventLog)
-    if (cond := any_of(q, EventLog.message, EventLog.user, EventLog.event, EventLog.source)) is not None:
+    if (cond := any_of(q, EventLog.message, EventLog.user, EventLog.event, EventLog.source, EventLog.request_id)) is not None:
         stmt = stmt.where(cond)
     if level == "warn":
         stmt = stmt.where(EventLog.level.in_(("warn", "error")))
@@ -73,7 +73,7 @@ def audit_stmt(q: str = "", action: str = "", since: datetime | None = None, unt
                *, columns: AuditColumns | None = None) -> Select:
     """Журнал действий: текст (кто, действие, объект), начало кода действия, период."""
     stmt = select(AuditLog)
-    if (cond := any_of(q, AuditLog.actor, AuditLog.action, AuditLog.target_id)) is not None:
+    if (cond := any_of(q, AuditLog.actor, AuditLog.action, AuditLog.target_id, AuditLog.request_id)) is not None:
         stmt = stmt.where(cond)
     if (cond := column_like(AuditLog.action, action, "prefix")) is not None:
         stmt = stmt.where(cond)

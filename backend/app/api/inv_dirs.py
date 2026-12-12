@@ -26,7 +26,7 @@ from ..inventory import core as C
 from ..inventory import model as M
 from ..inventory.query import PeopleColumns, RegistryOrder, people_counts, people_order, people_where
 from ..inventory import logon_import, owners
-from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource, utcnow
+from ..models import BiPerson, DevicesState, DeviceUser, HierSnapshot, InvAsset, InvCount, InvCountItem, InvDoc, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, KscSource, utcnow
 from ..search import column_like
 from .ad import _run as read_ad, ad_user
 from .inv import Ix, audit, bad, get_asset, inv_ctx, prop_out
@@ -76,9 +76,13 @@ def loc_out(x: InvLocation, direct: int = 0, total: int = 0, cost: int = 0) -> d
 async def locations(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Всё дерево местоположений с числом действующих единиц: прямо в узле и во всём поддереве (для карты площадок). Пользователь с ограничением видит свои поддеревья и их предков."""
     rows = (await db.execute(select(InvLocation).order_by(InvLocation.sort, InvLocation.name))).scalars().all()
-    direct = dict((await db.execute(select(InvAsset.location_id, func.count()).where(InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(InvAsset.location_id))).all())
+    counts = select(InvAsset.location_id, InvAsset.cls, func.count()).where(InvAsset.st_cls.in_(M.ST_ACTIVE))
+    if (scope := ix.acc.asset_filter()) is not None:
+        counts = counts.where(scope)
+    direct = defaultdict(int)
     by_cls: dict[int, dict] = defaultdict(dict)
-    for lid, cls, n in (await db.execute(select(InvAsset.location_id, InvAsset.cls, func.count()).where(InvAsset.st_cls.in_(M.ST_ACTIVE)).group_by(InvAsset.location_id, InvAsset.cls))).all():
+    for lid, cls, n in (await db.execute(counts.group_by(InvAsset.location_id, InvAsset.cls))).all():
+        direct[lid] += n
         by_cls[lid][cls] = n
     total: dict[int, int] = defaultdict(int)
     cls_total: dict[int, dict] = defaultdict(lambda: defaultdict(int))
@@ -160,8 +164,10 @@ async def edit_location(lid: int, body: LocBody, ix: Ix = Depends(inv_ctx), db: 
         raise HTTPException(status_code=404, detail="Местоположение не найдено")
     if ix.acc.scopes and not ix.acc.loc_ok(x):
         raise HTTPException(status_code=403, detail="Узел вне вашей области учёта")
+    p = await db.get(InvLocation, body.parent_id) if body.parent_id else None
+    if x.parent_id != body.parent_id and not ix.acc.loc_ok(p):
+        raise HTTPException(status_code=403, detail="Нельзя перенести узел за пределы вашей области учёта")
     if body.parent_id:
-        p = await db.get(InvLocation, body.parent_id)
         if p is None:
             raise HTTPException(status_code=404, detail="Новый родительский узел не найден")
         if p.ids_path.startswith(x.ids_path):
@@ -191,15 +197,21 @@ async def del_location(lid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = D
     x = await db.get(InvLocation, lid)
     if x is None:
         raise HTTPException(status_code=404, detail="Местоположение не найдено")
+    if not ix.acc.loc_ok(x):
+        raise HTTPException(status_code=403, detail="Узел вне вашей области учёта")
     if (await db.execute(select(InvLocation.id).where(InvLocation.parent_id == lid).limit(1))).first():
         raise HTTPException(status_code=409, detail="Сначала удалите или перенесите вложенные местоположения")
-    used = (await db.execute(select(func.count()).select_from(InvAsset).where(InvAsset.location_id == lid))).scalar_one()
-    used_docs = (await db.execute(select(func.count()).select_from(InvDoc).where(or_(InvDoc.from_location_id == lid, InvDoc.to_location_id == lid)))).scalar_one()
-    if used or used_docs:
+    used = await db.scalar(select(or_(
+        select(InvAsset.id).where(InvAsset.location_id == lid).exists(),
+        select(InvDoc.id).where(or_(InvDoc.from_location_id == lid, InvDoc.to_location_id == lid)).exists(),
+        select(InvCount.id).where(InvCount.location_id == lid).exists(),
+        select(InvCountItem.id).where(or_(InvCountItem.exp_location_id == lid, InvCountItem.found_location_id == lid)).exists(),
+    )))
+    if used:
         x.active = False
         audit(db, ix, "location.deactivate", x.path[:120], {"id": lid})
         await db.commit()
-        return {"deleted": False, "deactivated": True, "note": f"Местоположение используется ({used} карточек, {used_docs} документов) — оно скрыто из выбора, история сохранена"}
+        return {"deleted": False, "deactivated": True, "note": "Местоположение используется в учёте. Оно скрыто из выбора, история сохранена."}
     audit(db, ix, "location.delete", x.path[:120], {"id": lid})
     await db.delete(x)
     await db.commit()
@@ -263,10 +275,15 @@ async def edit_ref(rid: int, body: RefBody, ix: Ix = Depends(inv_ctx), db: Async
     r = await db.get(InvRef, rid)
     if r is None or r.kind != body.kind:
         raise HTTPException(status_code=404, detail="Значение не найдено")
-    r.name, r.code, r.parent_id, r.data, r.active, r.sort = body.name.strip(), body.code.strip(), body.parent_id, _ref_data(body.kind, body.data), body.active, body.sort
-    if body.kind in ("type", "status"):                            # класс и состояние денормализованы в карточках: пересчитываются
-        col, val = (InvAsset.type_id, {"cls": r.data["cls"]}) if body.kind == "type" else (InvAsset.status_id, {"st_cls": r.data["cls"]})
+    data = _ref_data(body.kind, body.data)
+    if body.kind in ("type", "status") and (r.data or {}).get("cls") != data["cls"]:
+        if body.kind == "status" and data["cls"] in M.WRITEOFF_STATES:
+            ix.acc.need("writeoff")
+        if ix.acc.scopes:
+            raise HTTPException(403, "Изменение класса справочника требует доступа ко всем местоположениям")
+        col, val = (InvAsset.type_id, {"cls": data["cls"]}) if body.kind == "type" else (InvAsset.status_id, {"st_cls": data["cls"]})
         await db.execute(update(InvAsset).where(col == rid).values(**val))
+    r.name, r.code, r.parent_id, r.data, r.active, r.sort = body.name.strip(), body.code.strip(), body.parent_id, data, body.active, body.sort
     audit(db, ix, "ref.edit", f"{body.kind}:{r.name}"[:120], {"id": rid})
     await db.commit()
     return {"ok": True}
@@ -597,7 +614,7 @@ async def person_card(pid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = De
     if (af := ix.acc.asset_filter()) is not None:
         stmt = stmt.where(af)
     rows = (await db.execute(stmt.order_by(InvAsset.inv_no).limit(2000))).scalars().all()
-    n = await C.names_for(db, list(rows))
+    n = await C.names_for(db, list(rows), acc=ix.acc)
     items = []
     for a in rows:
         r = C.asset_row(a, n)
@@ -605,6 +622,8 @@ async def person_card(pid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = De
         items.append(r)
     hq = (select(InvHistory, InvAsset.inv_no, InvAsset.name).join(InvAsset, InvAsset.id == InvHistory.asset_id).where(InvHistory.people.like(f"%,{pid},%"))
           .order_by(InvHistory.at.desc()).limit(300))
+    if af is not None:
+        hq = hq.where(af)
     hist = []
     for h, no, nm in (await db.execute(hq)).all():
         for c in h.changes or []:

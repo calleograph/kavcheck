@@ -67,7 +67,7 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
   const srcName = ctx.sources.find((s) => s.id === sp.get("source"))?.name;
   const itemKey = (p: CatalogItem) => `${p.source_id ?? sid}|${p.key}`;
   const itemHref = (key: string, sourceId?: string) => `/software/p/${encodeURIComponent(key)}${sourceId ? `?source=${sourceId}` : ""}`;
-  const sel = useSelection(sid);
+  const sel = useSelection(sid ? ctx.me.user.id + ":" + sid : "");
   const [toast, show] = useToast();
   const [q, setQ] = useKept("catalog.q", sp.get("q") ?? "");
   const publisher = sp.get("publisher") ?? "";
@@ -136,7 +136,7 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
           <label className="check"><input type="checkbox" className="switch" checked={components} onChange={(e) => setComponents(e.target.checked)} />Служебные компоненты</label>
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Учитывать давно не подключавшиеся компьютеры</label>
           {columns.controls}
-          {publisher && canEdit && list.items.length > 0 && <div className="wide"><button type="button" className="link-btn" onClick={() => list.items.forEach((p) => { if (!sel.has(p.key)) sel.toggle(pick(p)); })}>Выбрать все продукты производителя</button></div>}
+          {publisher && canEdit && list.items.length > 0 && <div className="wide"><button type="button" className="link-btn" onClick={() => list.items.forEach((p) => { if (!sel.has(p.key)) sel.toggle(pick(p)); })}>Выбрать загруженные продукты ({list.items.length})</button></div>}
         </>}
         moreActive={columns.chips.length + Number(components) + Number(all)}
         chips={[...(q ? [{ id: "q", label: `Поиск: ${q}`, onRemove: () => setQ("") }] : []), ...(platform ? [{ id: "pl", label: `Платформа: ${platform === "linux" ? "Linux" : "Windows"}`, onRemove: () => setPlatform("") }] : []),
@@ -206,7 +206,7 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
         sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(hostsKey, { all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, hostsSource).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: hostsSource })) })) as unknown as Promise<Chunk<DrawerHost>>}
         report={canEdit ? { onClick: (order) => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setReportIds(hostsSource ? [hostsSource] : scopedIds); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: "any" as const, exclude: [], branches: [] }], include_inactive: all, active_days: null, group_contains: null, install_host_sort: order.sort, install_host_desc: order.desc }); } } : null}
         onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); x.delete("hosts_source"); return x; })} />}
-      {sel.count > 0 && <SelectionDock sel={sel} canEdit={canEdit} onCheck={() => navigate("/reports?sel=1")} onReport={report} />}
+      {sel.count > 0 && <SelectionDock sel={sel} canEdit={canEdit} onCheck={() => navigate(`/reports?sel=1&source=${encodeURIComponent(sid)}`)} onReport={report} />}
       {catalogReport && <QuickReportPanel kind="quick_catalog" title="Каталог программ" options={{ scope: false }} canReport={canEdit}
         params={{ ...filters, view: "products", catalog_sort: sort, catalog_desc: desc }} sourceIds={scopedIds} activityDays={ctx.me.activity_days} onClose={() => setCatalogReport(false)} />}
       {auditReport && <QuickReportPanel kind="version_audit" title={(auditTitle || (sel.items.length ? `Установки: ${sel.items.map(selLabel).join(", ")}` : "Установки по текущим фильтрам")).slice(0, 120)} lede="Компьютеры, где установлены программы (любая версия)"

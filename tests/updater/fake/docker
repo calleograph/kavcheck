@@ -3,7 +3,7 @@
 S="${FAKE_STATE:-$(cat "$(dirname "$0")/state-dir" 2>/dev/null)}"; [ -n "$S" ] || { echo "FAKE_STATE не задан" >&2; exit 99; }; mkdir -p "$S"; touch "$S/images" "$S/running"
 echo "docker $*" >> "$S/calls.log"
 dbrev() { cat "$S/dbrev" 2>/dev/null || echo r1; }
-hang() { echo "hang: $*" >> "$S/calls.log"; exec sleep 6001; }
+hang() { echo "hang: $*" >> "$S/calls.log"; exec -a "updater-test-$S" sleep 6001; }
 running_svc() { grep -q "^$1\( \|$\)" "$S/running"; }
 case "${1:-}" in
   compose)
@@ -41,7 +41,7 @@ case "${1:-}" in
           grep -v '^\(backend\|worker\|web\) ' "$S/running" > "$S/running.n"; for s in backend worker web; do echo "$s $repo $tag" >> "$S/running.n"; done
           running_svc postgres || echo "postgres" >> "$S/running.n"; mv "$S/running.n" "$S/running"
         fi ;;
-      stop) for s in "$@"; do case "$s" in -*) ;; *) grep -v "^$s " "$S/running" > "$S/running.n"; mv "$S/running.n" "$S/running" ;; esac; done ;;
+      stop) [ "${FAKE_STOP:-ok}" = fail ] && exit 1; for s in "$@"; do case "$s" in -*) ;; *) grep -v "^$s " "$S/running" > "$S/running.n"; mv "$S/running.n" "$S/running" ;; esac; done ;;
       run)
         case "${FAKE_MIGRATE:-ok}" in
           ok) echo "r2" > "$S/dbrev"; echo "Running upgrade r1 -> r2" ;;
@@ -53,9 +53,14 @@ case "${1:-}" in
         shift_args=("$@"); joined="$*"
         case "$joined" in
           *pg_isready*) exit 0 ;;
+          *'prefix='*) [ "${FAKE_CLEANUP:-ok}" = fail ] && exit 1; exit 0 ;;
           *alembic_version*) dbrev ;;
-          *pg_dump*) echo "DUMP rev=$(dbrev)" ;;
-          *pg_restore*) r="$(sed -n 's/^DUMP rev=//p')"; echo "$r" > "$S/dbrev"; echo "restored $r" >> "$S/calls.log" ;;
+          *pg_dump*) [ "${FAKE_DUMP:-ok}" = empty ] && exit 0; echo "DUMP rev=$(dbrev)" ;;
+          *'ALTER DATABASE '*_before_restore_*' RENAME TO '*)
+            [ "${FAKE_UNDO:-ok}" = fail ] && exit 1
+            mv "$S/previous" "$S/dbrev" ;;
+          *'ALTER DATABASE '*_before_restore_*) mv "$S/dbrev" "$S/previous" ;;
+          *pg_restore*) r="$(sed -n 's/^DUMP rev=//p')"; [ -n "$r" ] || exit 1; echo "$r" > "$S/dbrev"; echo "restored $r" >> "$S/calls.log" ;;
           *) exit 0 ;;
         esac ;;
       *) exit 0 ;;

@@ -53,6 +53,9 @@ async def test_user_rule_validation_and_listing(client, app):
 
 
 async def test_domain_user_logs_in_by_personal_rule(client, app, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, update
+
     me = ident("petrov", "petrov@example.local", "petrov@example.local")
 
     class FakeDir:
@@ -72,6 +75,17 @@ async def test_domain_user_logs_in_by_personal_rule(client, app, monkeypatch):
         await db.commit()
     r = await client.post("/api/v1/auth/login", json=body, headers=H)
     assert r.status_code == 200 and r.json()["user"]["role"] == "security"
+    async with app.state.session_maker() as db:
+        await db.execute(update(AccessRule).values(role="viewer"))
+        await db.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as other:
+        assert (await login(other, body["login"], body["password"]))["user"]["role"] == "viewer"
+        assert (await client.get("/api/v1/auth/me")).status_code == 401
+        async with app.state.session_maker() as db:
+            await db.execute(delete(AccessRule))
+            await db.commit()
+        assert (await client.post("/api/v1/auth/login", json=body, headers=H)).json()["detail"]["code"] == "no_role"
+        assert (await other.get("/api/v1/auth/me")).status_code == 401
 
 
 async def test_security_role_runs_scans_analyst_only_views(client, app):

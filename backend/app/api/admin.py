@@ -14,6 +14,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_admin
+from ..auth.sessions import revoke_sessions
 from ..db import xact_lock
 from ..ksc import schema as ksc_schema
 from ..ksc.grouping import BUILTIN_RULES, validate_rule
@@ -64,7 +65,7 @@ async def create_user(body: UserIn, su: SessionUser = Depends(require_admin), db
 
 
 @router.patch("/users/{user_id}")
-async def patch_user(user_id: uuid.UUID, body: UserPatch, request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+async def patch_user(user_id: uuid.UUID, body: UserPatch, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     u = await db.get(User, user_id)
     if u is None:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
@@ -80,10 +81,11 @@ async def patch_user(user_id: uuid.UUID, body: UserPatch, request: Request, su: 
         except la.LocalAdminError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         await la.set_password(db, u, pw, must_change=changes.pop("must_change_password", True))
+    role_changed = changes.get("role", u.role) != u.role
     for k, v in changes.items():
         setattr(u, k, v)
-    if changes.get("is_active") is False or pw is not None:
-        await request.app.state.sessions.destroy_user(db, u.id)
+    if role_changed or changes.get("is_active") is False or pw is not None:
+        await revoke_sessions(db, u.id)
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="user.update", target_type="user", target_id=str(u.id), details={"changed": sorted(changes) + (["password"] if pw else [])})
     await db.commit()
     return user_out(u)
@@ -330,7 +332,7 @@ async def audit(filters: Annotated[AuditPage, Query()], su: SessionUser = Depend
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(*audit_order(filters)).offset(offset).limit(limit))).scalars().all()
     return {"total": total, "items": [{"id": r.id, "at": r.at, "actor": r.actor, "action": r.action, "target_type": r.target_type, "target_id": r.target_id, "source_id": str(r.source_id) if r.source_id else None,
-                       "details": r.details, "result": r.result, "ip": r.ip, "duration_ms": r.duration_ms} for r in rows]}
+                       "details": r.details, "result": r.result, "request_id": r.request_id, "ip": r.ip, "duration_ms": r.duration_ms} for r in rows]}
 
 
 class JournalSelection(JournalColumns):
@@ -372,10 +374,10 @@ async def journal_export(filters: Annotated[JournalSelection, Query()], su: Sess
     rows = (await db.execute(filters.statement().order_by(*journal_order(filters)).limit(100_000))).scalars().all()
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Время (UTC)", "Уровень", "Категория", "Событие", "Пользователь", "Источник", "Сообщение", "Длительность, мс", "IP"])
+    w.writerow(["Время (UTC)", "Уровень", "Категория", "Событие", "Пользователь", "Источник", "Сообщение", "Длительность, мс", "IP", "Код запроса"])
     for r in rows:
         w.writerow([r.at.strftime("%Y-%m-%d %H:%M:%S"), r.level, r.category, r.event, safe_text(r.user or ""), safe_text(r.source or ""), safe_text(r.message or ""),
-                    r.duration_ms if r.duration_ms is not None else "", r.ip or ""])
+                    r.duration_ms if r.duration_ms is not None else "", r.ip or "", safe_text(r.request_id or "")])
     return StreamingResponse(iter(["﻿" + buf.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=kavcheck-journal.csv"})
 
 

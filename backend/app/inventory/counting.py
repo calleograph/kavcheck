@@ -56,15 +56,23 @@ async def start(db: AsyncSession, cnt: InvCount, acc: C.Access) -> int:
     return len(assets)
 
 
-async def scan(db: AsyncSession, cnt: InvCount, code: str, location_id: int | None, by: str, *, user_id: int | None = None, at: datetime | None = None) -> dict:
+async def scan(db: AsyncSession, cnt: InvCount, code: str, location_id: int | None, by: str, acc: C.Access, *, user_id: int | None = None, at: datetime | None = None) -> dict:
     """Отметка найденного. result: found | moved | extra | unknown | again (уже отмечено) — и строка для показа."""
     if cnt.status != "active":
         raise HTTPException(status_code=409, detail="Сканирование возможно только в начатой инвентаризации")
     code = (code or "").strip()[:200]
     if not code:
         raise HTTPException(status_code=422, detail="Пустой код")
+    if location_id is not None:
+        loc = await db.get(InvLocation, location_id)
+        if loc is None or not acc.loc_ok(loc):
+            raise HTTPException(403, "Помещение недоступно. Выберите помещение в своей области учёта.")
+    if user_id is not None and await db.get(InvPerson, user_id) is None:
+        raise HTTPException(422, "Сотрудник не найден")
     a = await C.asset_by_code(db, code)
-    when = at or utcnow()
+    if a is not None and not await acc.asset_ok(db, a):
+        raise HTTPException(404, "Карточка не найдена или вне вашей области учёта")
+    when = min(at, utcnow()) if at else utcnow()
     if a is None:
         it = (await db.execute(select(InvCountItem).where(InvCountItem.count_id == cnt.id, InvCountItem.asset_id.is_(None), or_(InvCountItem.code == code, func.lower(InvCountItem.code) == code.casefold())))).scalar_one_or_none()
         if it is None:
@@ -76,6 +84,8 @@ async def scan(db: AsyncSession, cnt: InvCount, code: str, location_id: int | No
     it = (await db.execute(select(InvCountItem).where(InvCountItem.count_id == cnt.id, InvCountItem.asset_id == a.id))).scalar_one_or_none()
     if it is not None and it.found_at is not None and it.found_location_id == location_id and (user_id is None or it.found_user_id == user_id):
         return {"result": "again", "item": item_out(it)}
+    if it is not None and it.found_at and at and when <= it.found_at:
+        raise HTTPException(409, "Уже есть более свежая или одновременная отметка с другими данными. Проверьте карточку.")
     if it is None:                                                                    # не было в ожидаемом списке (другое помещение, не та область, не числилось действующим)
         n = await C.names_for(db, [a], props=False)
         it = InvCountItem(count_id=cnt.id, asset_id=a.id, expected=False, exp_location_id=a.location_id, exp_user_id=a.user_id, snap=snap_of(a, n))
@@ -159,7 +169,12 @@ async def decide(db: AsyncSession, cnt: InvCount, item_ids: list[int], decision:
         if decision == "lost" and it.state != "missing":
             raise HTTPException(status_code=422, detail="«Утрачено» — только для не найденного")
         if decision in ("apply", "lost"):
-            a = await db.get(InvAsset, it.asset_id, with_for_update=True)
+            stmt = select(InvAsset).where(InvAsset.id == it.asset_id).with_for_update()
+            if (scope := acc.asset_filter()) is not None:
+                stmt = stmt.where(scope)
+            a = await db.scalar(stmt)
+            if a is None:
+                raise HTTPException(404, "Карточка не найдена или вне вашей области учёта")
             data: dict = {}
             if decision == "apply":
                 if it.found_location_id and it.found_location_id != a.location_id:

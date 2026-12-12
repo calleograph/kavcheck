@@ -2,11 +2,11 @@
 расхождения и решения. Логика — inventory/counting.py; право — «проведение инвентаризации» (count)."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,18 +22,25 @@ router = APIRouter(prefix="/inv", tags=["inventory"])
 
 
 async def _count(db: AsyncSession, ix: Ix, cid: int, *, lock: bool = False) -> InvCount:
-    c = await db.get(InvCount, cid, with_for_update=lock)
-    if c is None or (ix.acc.scopes and not ix.acc.loc_ok(await db.get(InvLocation, c.location_id) if c.location_id else None)):
+    stmt = select(InvCount).where(InvCount.id == cid)
+    if (scope := ix.acc.count_filter()) is not None:
+        stmt = stmt.where(scope)
+    c = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if c is None:
         raise HTTPException(status_code=404, detail="Инвентаризация не найдена или вне вашей области учёта")
     return c
+
+
+def count_row(c: InvCount, location: str | None, responsible: str | None) -> dict:
+    return {"id": c.id, "no": c.no, "title": c.title, "status": c.status, "status_ru": M.COUNT_STATUS_RU.get(c.status, c.status), "location_id": c.location_id,
+           "location": location or "все местоположения", "cls": c.cls, "resp_id": c.resp_id, "resp": responsible or "", "note": c.note,
+           "created_at": C._iso(c.created_at), "created_by": c.created_by, "started_at": C._iso(c.started_at), "closed_at": C._iso(c.closed_at), "closed_by": c.closed_by, "stats": c.stats or {}}
 
 
 async def count_out(db: AsyncSession, c: InvCount, with_stats: bool = False) -> dict:
     loc = await db.get(InvLocation, c.location_id) if c.location_id else None
     resp = await db.get(InvPerson, c.resp_id) if c.resp_id else None
-    out = {"id": c.id, "no": c.no, "title": c.title, "status": c.status, "status_ru": M.COUNT_STATUS_RU.get(c.status, c.status), "location_id": c.location_id,
-           "location": loc.path if loc else "все местоположения", "cls": c.cls, "resp_id": c.resp_id, "resp": resp.name if resp else "", "note": c.note,
-           "created_at": C._iso(c.created_at), "created_by": c.created_by, "started_at": C._iso(c.started_at), "closed_at": C._iso(c.closed_at), "closed_by": c.closed_by, "stats": c.stats or {}}
+    out = count_row(c, loc.path if loc else None, resp.name if resp else None)
     if with_stats and c.status in ("active", "closed"):
         out["stats"] = await K.stats(db, c)
     return out
@@ -48,9 +55,12 @@ class CountPage(CountColumns, RegistryOrder):
 async def counts(filters: Annotated[CountPage, Query()], ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     w = count_where(ix.acc, filters)
     total = await db.scalar(select(func.count()).select_from(InvCount).where(*w))
-    rows = (await db.execute(select(InvCount).where(*w).order_by(*count_order(filters.sort, filters.desc))
-                             .offset(filters.offset).limit(filters.limit))).scalars().all()
-    return {"items": [await count_out(db, c) for c in rows], "total": total}
+    rows = await db.execute(select(InvCount, InvLocation.path, InvPerson.name)
+                            .outerjoin(InvLocation, InvLocation.id == InvCount.location_id)
+                            .outerjoin(InvPerson, InvPerson.id == InvCount.resp_id)
+                            .where(*w).order_by(*count_order(filters.sort, filters.desc))
+                            .offset(filters.offset).limit(filters.limit))
+    return {"items": [count_row(*row) for row in rows], "total": total}
 
 
 class CountBody(BaseModel):
@@ -128,14 +138,14 @@ class ScanBody(BaseModel):
     code: str = Field(min_length=1, max_length=500)
     location_id: int | None = None
     user_id: int | None = None
-    at: datetime | None = None
+    at: AwareDatetime | None = None
 
 
 @router.post("/counts/{cid}/scan")
 async def scan(cid: int, body: ScanBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     ix.acc.need("count")
     c = await _count(db, ix, cid, lock=True)
-    r = await K.scan(db, c, body.code, body.location_id, ix.su.display_name, user_id=body.user_id, at=body.at if body.at and body.at <= utcnow() else None)
+    r = await K.scan(db, c, body.code, body.location_id, ix.su.display_name, ix.acc, user_id=body.user_id, at=body.at)
     await db.commit()
     return r
 
@@ -152,7 +162,7 @@ async def sync(cid: int, body: SyncBody, ix: Ix = Depends(inv_ctx), db: AsyncSes
     out = []
     for s in body.scans:
         try:
-            r = await K.scan(db, c, s.code, s.location_id, ix.su.display_name, user_id=s.user_id, at=s.at if s.at and s.at <= utcnow() else None)
+            r = await K.scan(db, c, s.code, s.location_id, ix.su.display_name, ix.acc, user_id=s.user_id, at=s.at)
             out.append({"code": s.code, "result": r["result"]})
         except HTTPException as exc:
             out.append({"code": s.code, "result": "error", "error": str(exc.detail)})
@@ -216,7 +226,10 @@ async def decide(cid: int, body: DecideBody, ix: Ix = Depends(inv_ctx), db: Asyn
     c = await _count(db, ix, cid, lock=True)
     if c.status not in ("active", "closed"):
         raise HTTPException(status_code=409, detail="Инвентаризация не начата или отменена")
-    n = await K.decide(db, c, body.item_ids, body.decision, ix.acc, ix.su.display_name, body.note)
+    try:
+        n = await K.decide(db, c, body.item_ids, body.decision, ix.acc, ix.su.display_name, body.note)
+    except C.Invalid as exc:
+        raise HTTPException(422, f"Изменения не применены: {exc}") from None
     audit(db, ix, "count.decide", c.no, {"decision": body.decision, "items": len(body.item_ids), "changed": n})
     await db.commit()
     return {"changed": n}

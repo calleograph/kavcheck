@@ -126,7 +126,7 @@ async def _check_refs(db: AsyncSession, ix: Ix, body: DocBody) -> None:
             loc = await db.get(InvLocation, v)
             if loc is None:
                 raise HTTPException(status_code=422, detail="Местоположение не найдено")
-            if f == "to_location_id" and not ix.acc.loc_ok(loc):
+            if not ix.acc.loc_ok(loc):
                 raise HTTPException(status_code=403, detail="Местоположение вне вашей области учёта")
 
 
@@ -155,7 +155,7 @@ async def get_doc(did: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depend
     d = await get_doc_row(db, ix, did)
     items = list((await db.execute(select(InvDocItem).where(InvDocItem.doc_id == did).order_by(InvDocItem.id))).scalars())
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_([i.asset_id for i in items])))).scalars()} if items else {}
-    n = await C.names_for(db, list(assets.values()), props=False)
+    n = await C.names_for(db, list(assets.values()), props=False, acc=ix.acc)
     people, locs = await _names(db, [d])
     files = (await db.execute(select(InvFile.id, InvFile.name, InvFile.size, InvFile.at, InvFile.by).where(InvFile.owner == "doc", InvFile.owner_id == did))).all()
     return {**doc_out(d, people, locs, len(items)),
@@ -242,13 +242,16 @@ async def labels(request: Request, ids: str = Query("", max_length=40000), locat
         if (af := ix.acc.asset_filter()) is not None:
             stmt = stmt.where(af)
         rows = (await db.execute(stmt.order_by(InvAsset.inv_no))).scalars().all()
-        n = await C.names_for(db, list(rows), props=False)
+        n = await C.names_for(db, list(rows), props=False, acc=ix.acc)
         for a in rows:
             r = C.asset_row(a, n)
             r["name"] = r["name"] or r["label"].rsplit(" (", 1)[0]
             out.append(L.asset_label(r, ix.cfg, base, org_name))
     if lids:
-        for x in (await db.execute(select(InvLocation).where(InvLocation.id.in_(lids)).order_by(InvLocation.path))).scalars():
+        stmt = select(InvLocation).where(InvLocation.id.in_(lids))
+        if ix.acc.scopes:
+            stmt = stmt.where(InvLocation.id.in_(ix.acc.loc_ids()))
+        for x in (await db.execute(stmt.order_by(InvLocation.path))).scalars():
             out.append(L.location_label({"id": x.id, "path": x.path}, ix.cfg, org_name))
     audit(db, ix, "labels", f"{len(out)} этикеток", {"assets": len(aids), "locations": len(lids), "fmt": fmt})
     await db.commit()

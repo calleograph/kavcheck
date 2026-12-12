@@ -201,7 +201,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             elif view == "components":
                 extra = [or_(InvAsset.cls == "component", InvAsset.parent_id.is_not(None))]
             rows = await _assets(db, q, ctx, acc, cfg, extra, order)
-            n = await C.names_for(db, rows)
+            n = await C.names_for(db, rows, acc=acc)
             data = [_row(a, n) for a in rows]
             if view == "computers":
                 cols = [col("inv_no", "Инв. номер"), col("hostname", "Имя компьютера"), col("name", "Наименование"), col("cls", "Класс"), col("model", "Производитель и модель"), col("serial", "Серийный номер"),
@@ -268,7 +268,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             role = p.get("role") or ("user" if view == "by_person" else "resp")
             fld = f"{role}_id" if role in M.ROLES_RU else fld
             rows = await _assets(db, p, ctx, acc, cfg, [getattr(InvAsset, fld).is_not(None)])
-            n = await C.names_for(db, rows)
+            n = await C.names_for(db, rows, acc=acc)
             data = []
             for a in rows:
                 r = _row(a, n)
@@ -303,7 +303,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                                       .order_by(*G.geography_order(*registry_order, ctx.now)).limit(ctx.max_rows))).all()
             if card and not pairs:
                 raise KscError("no_data", "Карточка не найдена или вне вашей области учёта")
-            names = await C.names_for(db, [a for a, _, _ in pairs], props=False)
+            names = await C.names_for(db, [a for a, _, _ in pairs], props=False, acc=acc)
             locations = {i: value for i, value in (await db.execute(select(InvLocation.id, InvLocation.path).where(
                 InvLocation.id.in_({g.result["site_id"] for _, g, _ in pairs if g and g.result.get("site_id")})))).all()}
             sources = {i: value for i, value in (await db.execute(select(KscSource.id, KscSource.name).where(
@@ -400,7 +400,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
 
         elif view in ("by_location", "cost"):
             rows = await _assets(db, {**p, "st": p.get("st") or "active"}, ctx, acc, cfg, order=[InvAsset.location_id, InvAsset.inv_no])
-            n = await C.names_for(db, rows)
+            n = await C.names_for(db, rows, acc=acc)
             data = [_row(a, n) for a in rows]
             data.sort(key=lambda r: (r["location"] or "яяя", r["inv_no"]))
             if view == "by_location":
@@ -492,7 +492,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if not rows:
                 raise KscError("no_data", "Карточка не найдена или вне вашей области учёта")
             a = rows[0]
-            n = await C.names_for(db, [a])
+            n = await C.names_for(db, [a], acc=acc)
             r = C.asset_row(a, n)
             sub = r["label"]
             kv = [("Инвентарный номер", a.inv_no), ("Бухгалтерский номер", a.acc_no), ("Тип собственности", r["ownership_ru"]), ("Наименование", r["name"]), ("Тип", r["type"]), ("Производитель", r["manufacturer"]), ("Модель", r["model"]),
@@ -507,7 +507,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if (scope := acc.asset_filter()) is not None:
                 kids_q = kids_q.where(scope)
             kids = (await db.execute(kids_q.order_by(InvAsset.inv_no))).scalars().all()
-            kn = await C.names_for(db, list(kids))
+            kn = await C.names_for(db, list(kids), acc=acc)
             tables.append({"id": "parts", "title": "Состав и связанные единицы", "columns": BASE_COLS[:6], "rows": [_row(k, kn) for k in kids]})
             docs = (await db.execute(select(InvDoc).where(*document_where(acc, actor, asset=a.id)).order_by(InvDoc.doc_date.desc()))).scalars().all()
             tables.append({"id": "docs", "title": "Документы", "columns": [col("no", "Номер"), col("kind", "Вид"), col("date", "Дата", "date"), col("status", "Этап"), col("basis", "Основание")],
@@ -551,7 +551,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if p["_tech_source_ids"] is not None:
                 allowed.append(InvAsset.ksc_source_id.in_([UUID(sid) for sid in p["_tech_source_ids"]]))
             rows = await _assets(db, {**p, "cls": p.get("cls") or ",".join(M.COMPUTERS)}, ctx, acc, cfg, allowed)
-            n = await C.names_for(db, rows)
+            n = await C.names_for(db, rows, acc=acc)
             by_src = defaultdict(list)
             for a in rows:
                 by_src[a.ksc_source_id].append(a)
@@ -694,12 +694,12 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             if cnt is None:
                 raise KscError("no_data", "Инвентаризация не найдена или вне вашей области учёта")
             sub = f"{cnt.no} · {cnt.title}"
-            items = list((await db.execute(select(InvCountItem).where(InvCountItem.count_id == cnt.id).order_by(InvCountItem.id))).scalars())
+            item_query = select(InvCountItem).where(InvCountItem.count_id == cnt.id)
+            if (scope := acc.asset_filter()) is not None:
+                item_query = item_query.where(or_(InvCountItem.asset_id.is_(None), InvCountItem.asset_id.in_(select(InvAsset.id).where(scope))))
+            items = list(await db.scalars(item_query.order_by(InvCountItem.id)))
             locs, people = await K.names(db, items)
             data = [K.item_out(it, locs, people) for it in items]
-            if scopes:
-                allowed = {i for (i,) in (await db.execute(select(InvAsset.id).where(acc.asset_filter())))}
-                data = [r for r in data if r["asset_id"] is None or r["asset_id"] in allowed]
             for r in data:
                 r["found_at"] = r["found_at"] or None
             cols = [col("state_ru", "Результат"), col("inv_no", "Инв. номер"), col("name", "Наименование"), col("serial", "Серийный номер"), col("exp_location", "По учёту"),
@@ -724,7 +724,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             notes += more
         else:                                                           # duplicates
             rows = await _assets(db, p, ctx, acc, cfg)
-            n = await C.names_for(db, rows)
+            n = await C.names_for(db, rows, acc=acc)
             groups = defaultdict(list)
             for a in rows:
                 if a.serial:

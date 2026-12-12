@@ -285,7 +285,7 @@ export interface SystemStatus { version: string; commit: string; built_at: strin
   storage: { database: number | null; reports: number | null; backups: number | null; images: number | null; images_list: { name: string; bytes: number }[]; docker_free: number | null; data_free: number | null; host_checked_at: number | null };
   recent_errors: { at: string; category: string; event: string; source: string | null; message: string | null }[]; recent_checks: { at: string; level: string; event: string; source: string | null; message: string | null }[];
   update_history: { at: number; action: string; result: string; from_version: string; to_version: string; by: string; stage?: string }[]; security: { https: boolean; secure_cookie: boolean; cookie_mode: string; totp_policy: string }; jobs: SystemJobs }
-export interface AuditRow { id: number; at: string; actor: string; action: string; target_type: string; target_id: string; source_id: string | null; details: unknown; result: string; ip: string | null; duration_ms: number | null }
+export interface AuditRow { request_id: string | null; id: number; at: string; actor: string; action: string; target_type: string; target_id: string; source_id: string | null; details: unknown; result: string; ip: string | null; duration_ms: number | null }
 export interface JournalRow { id: number; at: string; level: string; category: string; event: string; user: string | null; source: string | null; message: string | null; data: unknown; duration_ms: number | null; ip: string | null; request_id: string | null }
 export interface UpdatesOverview { installed: { version: string; commit: string; built_at: string }; updater: { available: boolean; heartbeat_age_s: number | null; state: string; action: string; step_no: number; step_total: number; step_name: string; started_at: number; finished_at: number; exit_code: number | null; result: string; request_pending: boolean; by: string; target: string; last_output_at: number; stalled_s: number | null; interrupted: boolean; api_outdated: boolean; updater_api: number; api_expected: number; now: number; mode: string; op_id: string; phase: string; down_reason: string; boot_changed: boolean; helper_pid: number | null; operation_alive: boolean | null; starts_10m?: number | null; script_sha?: string };
   doctor: { checked_at: number; age_s: number; ok: boolean; items: { key: string; ok: boolean; message: string }[] } | null;
@@ -469,6 +469,8 @@ export async function req<T>(method: string, path: string, body?: unknown, opts:
     let msg = `Ошибка ${r.status}`, code = "";
     try { const d = await r.json(); const det = d.detail; if (typeof det === "string") msg = det; else if (Array.isArray(det)) msg = det.map((x: { msg: string; loc: unknown[] }) => `${x.loc?.slice(-1)[0]}: ${x.msg}`).join("; "); else if (det && typeof det === "object") { msg = det.message ?? JSON.stringify(det); code = det.code ?? ""; } } catch { /* текст недоступен */ }
     const ra = Number(r.headers.get("Retry-After") || 0) || undefined;
+    const rid = r.headers.get("X-Request-ID");
+    if (r.status >= 500 && rid && /^[A-Za-z0-9._-]{8,64}$/.test(rid)) msg += " · Код запроса: " + rid;
     throw new ApiError(r.status, msg, code, ra);
   }
   if (r.status === 204 || opts.raw) return undefined as T;

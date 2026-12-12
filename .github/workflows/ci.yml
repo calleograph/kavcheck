@@ -48,6 +48,8 @@ jobs:
           NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/pentest-jobs.cjs
           NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/adaudit-tables.cjs
           NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/inventory-map.cjs
+          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/inventory-offline.cjs
+          NODE_PATH="$ui_deps/node_modules" node tests/ui_smoke/events-pages.cjs
   scripts:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

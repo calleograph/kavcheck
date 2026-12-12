@@ -158,7 +158,7 @@ async def page(db: AsyncSession, ix: Ix, f: Filters, sort: str, desc: bool, offs
                                  .where(*w).order_by(*order)
                                  .offset(offset).limit(limit))).all()
     rows = [a for a, _ in page_rows]
-    n = await C.names_for(db, rows)
+    n = await C.names_for(db, rows, acc=ix.acc)
     hints = await owner_hints(db, ix, rows)
     return {"items": [{**C.asset_row(a, n), "account_city": city or "", "owner_candidate": hints.get(a.id)}
                       for a, city in page_rows], "total": total, "offset": offset, "limit": limit}
@@ -218,8 +218,10 @@ async def create(body: AssetBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = 
         raise HTTPException(status_code=409, detail=f"Инвентарный номер {data['inv_no']} уже занят")
     serial = str(data.get("serial") or "").strip()
     if serial and not body.force:
-        dup = (await db.execute(select(InvAsset).where(func.lower(InvAsset.serial) == serial.casefold()).limit(1))).scalar_one_or_none()
+        dup = await db.scalar(select(InvAsset).where(func.lower(InvAsset.serial) == serial.casefold()).limit(1))
         if dup is not None:
+            if not await ix.acc.asset_ok(db, dup):
+                raise HTTPException(status_code=409, detail={"message": "Серийный номер уже есть в реестре. Если это другое устройство, подтвердите создание.", "duplicate": True})
             raise HTTPException(status_code=409, detail={"message": f"Серийный номер уже есть в карточке {dup.inv_no}. Если это другое устройство, подтвердите создание.", "duplicate": dup.id})
     if data.get("model_id"):                                       # модель подсказывает тип и значения свойств по умолчанию
         mdl = await db.get(InvRef, int(data["model_id"]))
@@ -237,8 +239,6 @@ async def create(body: AssetBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = 
         ch = await C.apply_changes(db, a, data, ix.acc, creating=True)
     except C.Invalid as exc:
         raise bad(exc) from None
-    if not a.location_id and ix.acc.scopes:
-        raise HTTPException(status_code=422, detail="Укажите местоположение в пределах вашей области учёта")
     await db.flush()
     await C.record(db, a, "create", ch, ix.su.display_name, comment=body.comment, basis=body.basis, title="Создание карточки")
     audit(db, ix, "asset.create", a.inv_no, {"id": a.id})
@@ -252,12 +252,12 @@ async def create(body: AssetBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = 
 async def card(aid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Карточка: учётные сведения, состав и связи, документы, лицензии, вложения. Технические сведения — отдельно (/tech), история — /history."""
     a = await get_asset(db, ix, aid)
-    n = await C.names_for(db, [a])
+    n = await C.names_for(db, [a], acc=ix.acc)
     kids_q = select(InvAsset).where(InvAsset.parent_id == a.id)
     if (scope := ix.acc.asset_filter()) is not None:
         kids_q = kids_q.where(scope)
     kids = (await db.execute(kids_q.order_by(InvAsset.inv_no).limit(300))).scalars().all()
-    kn = await C.names_for(db, list(kids), props=False)
+    kn = await C.names_for(db, list(kids), props=False, acc=ix.acc)
     docs_w = document_where(ix.acc, ix.su.display_name, asset=a.id)
     docs = (await db.execute(select(InvDoc).where(*docs_w).order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).limit(200))).scalars().all()
     from ..models import InvLicAssign  # noqa: PLC0415
@@ -421,7 +421,7 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
         raise bad(C.Invalid({"props": "Дополнительные свойства: ожидается объект с не более чем 100 полями"}))
     if sid := data.get("status_id"):
         st = await db.get(InvRef, sid)
-        if st is not None and (st.data or {}).get("cls") == "writeoff":
+        if st is not None and (st.data or {}).get("cls") in M.WRITEOFF_STATES:
             ix.acc.need("writeoff")
     filters = body.filters if body.filters is not None else Filters(ids=body.ids)
     if owner_mode:
@@ -545,15 +545,18 @@ async def as_of(aid: int, on: date, ix: Ix = Depends(inv_ctx), db: AsyncSession 
 async def lookup(code: str = Query(min_length=1, max_length=500), ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Отсканированный код (QR со ссылкой на карточку, инвентарный или серийный номер) → карточка."""
     a = await C.asset_by_code(db, code)
-    if a is None or ((af := ix.acc.asset_filter()) is not None and not (await db.execute(select(InvAsset.id).where(InvAsset.id == a.id, af))).first()):
+    if a is None or not await ix.acc.asset_ok(db, a):
         raise HTTPException(status_code=404, detail=f"Карточка по коду «{code[:60]}» не найдена")
-    n = await C.names_for(db, [a], props=False)
+    n = await C.names_for(db, [a], props=False, acc=ix.acc)
     return C.asset_row(a, n)
 
 
 @router.get("/a/{uid}")
 async def by_uid(uid: uuid.UUID, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    a = (await db.execute(select(InvAsset.id).where(InvAsset.uid == uid))).scalar_one_or_none()
+    stmt = select(InvAsset.id).where(InvAsset.uid == uid)
+    if (scope := ix.acc.asset_filter()) is not None:
+        stmt = stmt.where(scope)
+    a = await db.scalar(stmt)
     if a is None:
         raise HTTPException(status_code=404, detail="Карточка не найдена")
     return {"id": a}
@@ -575,9 +578,9 @@ async def by_host(source: uuid.UUID, host: int, ix: Ix = Depends(inv_ctx), db: A
     a = (await db.execute(select(InvAsset).where(InvAsset.ksc_source_id == source, InvAsset.ksc_host_id == host))).scalar_one_or_none()
     can_link = ix.acc.can("edit") or ix.acc.can("create")
     if a is not None:
-        if (af := ix.acc.asset_filter()) is not None and not (await db.execute(select(InvAsset.id).where(InvAsset.id == a.id, af))).first():
+        if not await ix.acc.asset_ok(db, a):
             return {"asset": None, "hidden": True, "candidates": [], "can_link": False, "can_create": False}
-        n = await C.names_for(db, [a])
+        n = await C.names_for(db, [a], acc=ix.acc)
         hints = await owner_hints(db, ix, [a])
         return {"asset": {**C.asset_row(a, n), "owner_candidate": hints.get(a.id)}, "candidates": [], "can_link": can_link,
                 "can_create": False, "can_people": ix.acc.can("people")}
@@ -589,7 +592,7 @@ async def by_host(source: uuid.UUID, host: int, ix: Ix = Depends(inv_ctx), db: A
         if (af := ix.acc.asset_filter()) is not None:
             stmt = stmt.where(af)
         rows = (await db.execute(stmt.limit(10))).scalars().all()
-        n = await C.names_for(db, list(rows), props=False)
+        n = await C.names_for(db, list(rows), props=False, acc=ix.acc)
         cands = [C.asset_row(x, n) for x in rows]
     return {"asset": None, "candidates": cands, "can_link": can_link, "can_create": ix.acc.can("create"), "host_name": h.name if h else ""}
 
@@ -995,7 +998,8 @@ async def stock(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     comp = select(func.count()).select_from(InvAsset).where(*base, InvAsset.cls == "component", InvAsset.st_cls.in_(M.ST_ACTIVE))
     comp_in = (await db.execute(comp.where(InvAsset.parent_id.is_not(None)))).scalar_one()
     comp_free = (await db.execute(comp.where(InvAsset.parent_id.is_(None)))).scalar_one()
-    rec = (await db.execute(select(InvDoc).where(InvDoc.kind == "receipt").order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).limit(15))).scalars().all()
+    receipts = document_where(ix.acc, ix.su.display_name, kind="receipt")
+    rec = (await db.execute(select(InvDoc).where(*receipts).order_by(InvDoc.doc_date.desc(), InvDoc.id.desc()).limit(15))).scalars().all()
     return {"by_st": {k: by_st.get(k, 0) for k in M.ST_RU}, "models": sorted(agg.values(), key=lambda x: -(x["stock"] + x["reserve"])),
             "components": {"installed": comp_in, "free": comp_free},
             "receipts": [{**doc_brief(d), "lines": len((d.data or {}).get("lines") or []), "qty": sum(int(x.get("qty") or 1) for x in (d.data or {}).get("lines") or []),
@@ -1017,4 +1021,6 @@ async def notify_test(request: Request, ix: Ix = Depends(inv_ctx)):
 async def notify_preview(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     from ..inventory import service as SV  # noqa: PLC0415
 
+    if not ix.su.is_admin:
+        raise HTTPException(status_code=403, detail="Только администратор")
     return {"sections": await SV.digest(db, ix.cfg)}

@@ -37,7 +37,7 @@ export default function EventsPage({ ctx }: { ctx: Ctx }) {
     onChange={(next) => setSp((p) => { if (next === "journal") p.delete("tab"); else p.set("tab", next); return p; })} />;
   if (!ctx.current) return <NoSource ctx={ctx} />;
   if (tab === "detections") return <section><PageHead title="События безопасности" />{tabs}<DetectionAnalytics ctx={ctx} /></section>;
-  return <EventJournal ctx={ctx} tabs={tabs} />;
+  return <EventJournal key={ctx.current.id} ctx={ctx} tabs={tabs} />;
 }
 
 function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
@@ -52,7 +52,12 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
     if (!ctx.current) return;
     const refresh = force.current || undefined; force.current = false;
     setBusy(true);
-    api.events.summary(days, refresh).then((r) => { setS(r); setErr(""); }).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false));
+    let active = true;
+    if (!refresh) setS(null);
+    api.events.summary(days, refresh).then((r) => {
+      if (active) { setS(r); setErr(""); }
+    }).catch((e) => { if (active) setErr((e as ApiError).message); }).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
   }, [ctx.current, days, tick]);
   const set = (kv: Record<string, string>) => setSp((p) => { for (const [k, v] of Object.entries(kv)) { if (v) p.set(k, v); else p.delete(k); } return p; });
   // фильтр из показателя или списка угроз — к журналу, где виден результат
@@ -86,7 +91,7 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
       <div className="card mt">
         <div className="card-head"><h2>Динамика {per}</h2><div className="spacer" />
           <span className="tr-legend">{BAR.map(([g, l]) => <span key={g}><i className={`sw tr-${g}`} aria-hidden />{l}</span>)}</span>{s && <Fetched at={s.fetched_at} />}</div>
-        {!s ? <span className="skel skel-chart" /> : (
+        {!s ? <span className="skel skel-chart" /> : !s.trend.length ? <p className="muted small pad">Нет точек за период.</p> : (
           <>
             <div className="ev-trend" role="img" aria-label={`Динамика событий ${per}: обнаружений ${s.totals.detections}, не вылечено ${s.totals.notcured}, атак ${s.totals.attacks}${peak ? `; наибольшее число — ${bucketLabel(peak.at, s.unit)}` : ""}`}>
               {s.trend.map((b) => {
@@ -127,13 +132,13 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
       </div>
 
       <div className="section-head" id="ev-journal"><h2>Журнал обнаружений {per}</h2></div>
-      <EventList ctx={ctx} days={days} group={group} threat={threat} onGroup={(g) => set({ type: g })} onThreat={(t) => set({ threat: t })} />
+      <EventList revision={tick} ctx={ctx} days={days} group={group} threat={threat} onGroup={(g) => set({ type: g })} onThreat={(t) => set({ threat: t })} />
     </section>
   );
 }
 
 /** Журнал событий обнаружения — непрерывный список с поиском и фильтром по результату; используется в разделе и в карточке компьютера. */
-export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat }: { ctx: Ctx; days: number; hostId?: number; group: EvFilter; threat: string; onGroup: (g: EvFilter) => void; onThreat: (t: string) => void }) {
+export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat, revision }: { revision?: number; ctx: Ctx; days: number; hostId?: number; group: EvFilter; threat: string; onGroup: (g: EvFilter) => void; onThreat: (t: string) => void }) {
   const [{ sort, desc }, setSort] = useKept(`events.sort:${hostId ?? ""}`, { sort: "at", desc: true });
   const [q, setQ] = useKept(`events.q:${hostId ?? ""}`, ""); const [applied, setApplied] = useState(q);
   const [values, setValues] = useKept<Record<string, string>>(`events.filters:${hostId ?? ""}`, {});
@@ -143,7 +148,7 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat 
     return () => window.clearTimeout(timer);
   }, [q, values]);
   const filters = { ...columns, event_from: localDateBound(columns.event_from), event_to: localDateBound(columns.event_to, true), event_sort: sort, event_desc: desc };
-  const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied, filters],
+  const list = useInfinite<SecEvent>(`events:${ctx.current?.id}:${hostId ?? "all"}`, [days, hostId, group, threat, applied, filters, revision],
     (offset, limit) => api.events.list({ ...filters, days, host_id: hostId, type: GROUP_TYPES[group], q: applied, threat, offset, limit }, ctx.current?.id) as unknown as Promise<Chunk<SecEvent>>);
   const unsupported = (list.extra as { unsupported?: string[] } | null)?.unsupported;
   const sel = useRowSel<number>(); const [report, setReport] = useState<"all" | "sel" | null>(null); const ex = useExpanded<number>();

@@ -10,11 +10,20 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
-from ..models import Session, User, utcnow
+from ..models import AuthChallenge, Session, User, utcnow
 
 
 def _key(session_id: str) -> str:
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+
+
+async def revoke_sessions(db: AsyncSession, user_id: uuid.UUID, *, keep: str | None = None) -> int:
+    """Отозвать сеансы и незавершённые подтверждения в транзакции изменения прав."""
+    stmt = delete(Session).where(Session.user_id == user_id)
+    if keep:
+        stmt = stmt.where(Session.key != _key(keep))
+    await db.execute(delete(AuthChallenge).where(AuthChallenge.user_id == user_id))
+    return (await db.execute(stmt)).rowcount
 
 
 class SessionStore:
@@ -58,10 +67,7 @@ class SessionStore:
             await db.commit()
 
     async def destroy_user(self, db: AsyncSession, user_id: uuid.UUID, *, keep: str | None = None) -> int:
-        stmt = delete(Session).where(Session.user_id == user_id)
-        if keep:
-            stmt = stmt.where(Session.key != _key(keep))
-        n = (await db.execute(stmt)).rowcount
+        n = await revoke_sessions(db, user_id, keep=keep)
         await db.commit()
         return n
 

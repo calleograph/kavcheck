@@ -169,7 +169,7 @@ async def require_user(request: Request, su: SessionUser | None = Depends(curren
         if not _origin_ok(request):
             raise HTTPException(status_code=403, detail="Недопустимый Origin")
         token = request.headers.get("x-csrf-token", "")
-        if not token or not hmac.compare_digest(token, su.csrf):
+        if not token or not token.isascii() or not hmac.compare_digest(token, su.csrf):
             raise HTTPException(status_code=403, detail="Неверный CSRF-токен")
     return su
 

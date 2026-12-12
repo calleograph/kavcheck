@@ -251,16 +251,21 @@ restore_verified_db() {
   local bk="$1" db="$POSTGRES_DB" keep
   [ -s /dev/fd/7 ] || { warn "Резервная копия $bk не найдена — восстановление базы невозможно"; return 1; }
   keep="${db}_${2:-failed}_$(date +%Y%m%d%H%M%S)"
-  dc stop backend worker pentest >/dev/null 2>&1
+  dc stop backend worker pentest >/dev/null || { warn "Не удалось остановить приложение до восстановления"; return 1; }
   local q='psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -tAc'
   dc exec -T postgres sh -c "$q \"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()\"" >/dev/null 2>&1
   dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$db\" RENAME TO \"$keep\"'" >/dev/null || { warn "Не удалось отложить текущую базу — восстановление не начато"; return 1; }
-  if dc exec -T postgres sh -c "$q 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'" >/dev/null && dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$db" --no-owner --exit-on-error <&7; then
+  if dc exec -T postgres sh -c "$q 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'" >/dev/null &&
+      dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$db" --no-owner --exit-on-error <&7 &&
+      { [ "${3:-}" != migrate ] || dc run --rm --no-deps backend alembic upgrade head >/dev/null; }; then
     action_log "база восстановлена из копии $(basename "$bk"); прежняя база сохранена как $keep"
     return 0
   fi
-  dc exec -T postgres sh -c "$q 'DROP DATABASE IF EXISTS \"$db\"'" >/dev/null 2>&1
-  dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$keep\" RENAME TO \"$db\"'" >/dev/null 2>&1
+  if ! dc exec -T postgres sh -c "$q 'DROP DATABASE IF EXISTS \"$db\"'" >/dev/null ||
+      ! dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$keep\" RENAME TO \"$db\"'" >/dev/null; then
+    action_log "Не удалось вернуть прежнюю базу. Проверьте в PostgreSQL базы $keep и $db перед запуском приложения."
+    return 2
+  fi
   action_log "восстановить базу из копии не удалось — база оставлена как была"
   return 1
 }
