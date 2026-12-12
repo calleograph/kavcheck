@@ -13,12 +13,16 @@ const by_code = [
   ["reset","После сброса пароль не изменён","high",4],
   ["empty","Нет сведений о последнем входе","medium",3],
   ["category","Категория требует проверки","low",6],
-].map(([code,title,severity,open,exception=0]) => ({code,title,severity,open,exception,in_progress:0,status:"violation"}));
+].map(([code,title,severity,open,exception=0]) => ({code,title,severity,open,exception,total:open+exception,in_progress:0,status:"violation"}));
 by_code[1].levels = {critical:2, high:10, medium:27};
 by_code[2].levels = {high:12, medium:6};
 by_code[3].levels = {high:2, medium:10};
 by_code[4].levels = {high:2, medium:2};
-const state = { latest, previous:{...latest,id:"previous"}, schedule:{enabled:false}, policy:{pwd_days:{user:90,admin:60}},
+const checks = [
+  {code:"des_only",title:"Для Kerberos разрешены только ключи DES",extended:true,advice:"Проверьте поддержку AES у зависимых служб."},
+  {code:"pne",title:"Пароль без срока действия",extended:false,advice:"Проверьте основание исключения."},
+];
+const state = { latest, checks, previous:{...latest,id:"previous"}, schedule:{enabled:false}, policy:{pwd_days:{user:90,admin:60}},
   by_code, open:83, exceptions:4, krbtgt:{password_set_at:"2026-05-01T00:00:00Z",age_days:222},
   workload:{severity:{critical:3, high:26, medium:48, low:6}, open:52, in_progress:25, fixed:6, exception:4, fresh:13, carried:69, reopened:3} };
 (async () => {
@@ -34,6 +38,8 @@ const state = { latest, previous:{...latest,id:"previous"}, schedule:{enabled:fa
         let json = {items:[],total:0};
         if (path.endsWith("/auth/me")) json = {user:{id:"example",display_name:"Тест",role:"admin",is_admin:true,is_security:true},csrf_token:"example",site_name:"KAV Checker",activity_days:30,default_theme:"night"};
         if (path.endsWith("/adaudit/state")) json = state;
+        if (path.endsWith("/adaudit/findings") && new URL(route.request().url()).searchParams.get("code")==="pne")
+          json = {items:[{...by_code[1],key:"example-key",login:"example",guid:"example-user",basis:"DONT_EXPIRE_PASSWORD",first_seen:now,runs_n:1}],total:1};
         if (path.endsWith("/adaudit/ous")) json = {items:[{ou:"Lab",accounts:5,enabled:5,open:2,high:0,with_findings:2}]};
         if (path.endsWith("/quick/preview")) json = {total:1,items:[],columns:[],doc:{tables:[],metrics:[],conditions:[],notes:[]}};
         await route.fulfill({json});
@@ -50,6 +56,14 @@ const state = { latest, previous:{...latest,id:"previous"}, schedule:{enabled:fa
       await page.goto(overview);
       await page.getByText("Разбор замечаний").waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.getByText(/Правила аудита ·/).click();
+      await page.getByText("Новый запуск",{exact:true}).waitFor();
+      const rule = await open(/Все замечания · Пароль без срока действия/);
+      assert.equal(rule.get("code"),"pne");
+      assert(!rule.get("decision"));
+      await page.getByText("Что проверить",{exact:true}).click();
+      await page.getByText(/Проверьте основание исключения/).waitFor();
+      await page.goBack();
       assert.equal((await open(/Критические и высокие.*29/)).get("severity"),"high_or_critical");
       await page.goBack();
       assert.equal((await open(/^Высокие/)).get("severity"),"high");

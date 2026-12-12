@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -16,7 +17,18 @@ KIND_RU = {"group": "группа", "ou": "подразделение (OU)", "na
 STRONG = {"group", "ou", "attribute"}
 BUCKETS = (("le30", "до 30 дней"), ("le90", "30–90 дней"), ("le180", "90–180 дней"), ("gt180", "более 180 дней"), ("unknown", "дата неизвестна"))
 BUCKET_RU = dict(BUCKETS)
+EXTENDED = {
+    "guest_enabled": "Включена встроенная гостевая учётная запись",
+    "des_only": "Для Kerberos разрешены только ключи DES",
+    "priv_delegation": "Нет запрета на делегирование привилегированной учётной записи",
+    "constrained": "Настроено ограниченное делегирование Kerberos",
+    "priv_spn": "На привилегированной учётной записи зарегистрирован SPN",
+    "primary_group": "Нестандартная первичная группа",
+    "sid_history": "Сохранены прежние идентификаторы безопасности (SIDHistory)",
+    "admin_marker": "Есть adminCount без подтверждённой привилегированной группы",
+}
 CHECK_RU = {
+    **EXTENDED,
     "pne": "Пароль без срока действия (Password Never Expires)",
     "pwd_age": "Пароль не менялся дольше срока категории",
     "pwd_not_set": "Пароль не сменён после выдачи («сменить при следующем входе»)",
@@ -26,7 +38,7 @@ CHECK_RU = {
     "expired_enabled": "Срок действия учётной записи истёк",
     "no_expiry": "Временная или подрядная учётная запись без срока действия",
     "pwd_not_required": "Пароль не обязателен (PASSWD_NOTREQD)",
-    "reversible": "Пароль хранится с обратимым шифрованием",
+    "reversible": "Разрешено обратимое шифрование пароля",
     "no_preauth": "Отключена предварительная проверка Kerberos",
     "unconstrained_delegation": "Неограниченное делегирование Kerberos",
     "not_protected": "Административная учётная запись вне группы Protected Users",
@@ -38,6 +50,39 @@ CHECK_RU = {
     "reset": "Последняя операция с паролем — сброс (Reset Password)",
     "pwd_changed_no_event": "Пароль изменён, событие смены не найдено",
 }
+# Общие рекомендации для списка, карточки и выгрузки. В старых снимках основание остаётся исходным.
+ADVICE = {
+    "guest_enabled": "Проверьте зависимости от гостевого доступа. Если он не согласован, отключите гостевой вход по процедуре организации.",
+    "des_only": "Проверьте поддержку AES у зависимых служб и согласуйте переход с владельцем приложения.",
+    "priv_delegation": "Проверьте, нужна ли передача полномочий. Для персональных администраторов согласуйте запрет делегирования с учётом зависимостей.",
+    "constrained": "Сверьте перечень целевых служб и необходимость перехода протокола с владельцем приложения.",
+    "priv_spn": "Уточните, какая служба использует учётную запись. Рассмотрите отдельную управляемую запись с минимальными правами.",
+    "primary_group": "Проверьте членство, предоставленные права и зависимости от первичной группы, в том числе у внешних систем.",
+    "sid_history": "Сверьте историю с планом миграции и правами на ресурсы прежнего домена. Перед очисткой проверьте зависимости.",
+    "admin_marker": "Проверьте историю членства, наследование разрешений и фактические права. Одного adminCount недостаточно для изменения доступа.",
+    "pne": "Проверьте основание исключения, ответственного и срок пересмотра. Для служб оцените управляемую учётную запись.",
+    "pwd_age": "Сверьте срок с политикой категории. Для сервисной записи согласуйте смену пароля со всеми зависимыми службами.",
+    "pwd_not_set": "Уточните факт выдачи и первого входа, проверьте необходимость сохранения доступа.",
+    "pwd_expired": "Свяжитесь с владельцем и проверьте, нужен ли ещё доступ.",
+    "inactive": "Проверьте дату последнего входа на всех контроллерах и согласуйте пересмотр доступа с руководителем.",
+    "never_logon": "Сверьте создание с заявкой на доступ и уточните полноту сведений со всех контроллеров.",
+    "expired_enabled": "Сверьте срок действия с заявкой. Уточните, требуется ли отключение по внутреннему регламенту.",
+    "no_expiry": "Подтвердите дату завершения работ с ответственным и согласуйте срок доступа.",
+    "pwd_not_required": "Проверьте необходимость исключения из требований к паролю и применяемую политику.",
+    "reversible": "Проверьте зависимые приложения и согласуйте отказ от обратимого шифрования с последующей сменой пароля.",
+    "no_preauth": "Уточните совместимость клиента и восстановите требование предварительной проверки по согласованному регламенту.",
+    "unconstrained_delegation": "Проверьте зависимости и согласуйте ограничение делегирования конкретными службами.",
+    "not_protected": "Оцените совместимость используемых способов входа с Protected Users. Сервисные записи требуют отдельной проверки.",
+    "logon_restrict": "Сверьте действующие групповые политики и разрешённые рабочие места.",
+    "service_no_desc": "Зафиксируйте назначение записи и систему, в которой она используется.",
+    "service_no_owner": "Уточните владельца службы и назначьте ответственного за учётную запись.",
+    "service_privileged": "Проверьте необходимость каждого административного права для службы.",
+    "undefined": "Проверьте назначение записи и уточните категорию в карточке или правилах классификации.",
+    "reset": "Подтвердите основание сброса и проверьте последующую смену пароля самим пользователем.",
+    "pwd_changed_no_event": "Проверьте охват журналов контроллеров и сроки их хранения.",
+    "krbtgt_overdue": "Сверьте дату с журналом регламентных работ. Планируйте ротацию с учётом репликации и срока действия билетов.",
+}
+
 TOLERANCE = timedelta(minutes=10)          # событие и pwdLastSet пишут разные компоненты; репликация и часы контроллеров дают расхождение
 
 
@@ -178,6 +223,38 @@ def _f(code: str, sev: str, basis: str, status: str = "violation") -> dict:
     return {"code": code, "severity": sev, "status": status, "title": CHECK_RU[code], "basis": basis}
 
 
+def _directory_checks(acc: dict, category: str, uac: int) -> list[dict]:
+    # Отсутствие LDAP-атрибута само по себе не подтверждает нарушение.
+    if not acc.get("uac_known", "uac" in acc) or uac & (0x2 | 0x800 | 0x1000 | 0x2000):
+        return []
+    out = []
+    sid = acc.get("sid") or ""
+    rid = int(sid.rsplit("-", 1)[1]) if re.fullmatch(r"S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}", sid) else None
+    privileged = bool(acc.get("privileged"))
+    if rid == 501:
+        out.append(_f("guest_enabled", "high", "Встроенная запись Guest определена по RID 501, флаг отключения не установлен."))
+    if uac & 0x200000:
+        out.append(_f("des_only", "high", "Установлен флаг USE_DES_KEY_ONLY. Фактический тип шифрования билетов по этому признаку неизвестен."))
+    if privileged and acc.get("protected") is False and not uac & 0x100000:
+        out.append(_f("priv_delegation", "high", "Подтверждено привилегированное членство. Нет флага NOT_DELEGATED и членства в Protected Users.", "review"))
+    if acc.get("delegation_targets") and not uac & 0x80000:
+        transition = bool(uac & 0x1000000)
+        out.append(_f("constrained", "high" if transition or privileged else "medium",
+                      "Заполнен msDS-AllowedToDelegateTo. " + ("Разрешён переход протокола." if transition else "Флаг перехода протокола не задан."), "review"))
+    if privileged and acc.get("spn") and category != "service":  # Для service уже есть service_privileged.
+        out.append(_f("priv_spn", "high", "Есть servicePrincipalName и подтверждённое членство в привилегированной группе.", "review"))
+    primary = acc.get("primary_group_id")
+    if primary and primary != 513 and rid != 501:
+        out.append(_f("primary_group", "high" if privileged else "medium",
+                      f"primaryGroupID = {primary}. Стандартная первичная группа пользователей домена имеет RID 513.", "review"))
+    if acc.get("sid_history"):
+        out.append(_f("sid_history", "high" if privileged else "medium", "Заполнен атрибут sIDHistory. Прежние идентификаторы могут сохраняться после миграции.", "review"))
+    if (acc.get("admin_count") == 1 and not privileged and rid not in (None, 500, 502)
+            and acc.get("privileged_complete")):
+        out.append(_f("admin_marker", "medium", "adminCount = 1. Членство в проверенных привилегированных группах не обнаружено. Метка может сохраниться после изменения прав.", "review"))
+    return out
+
+
 def evaluate(acc: dict, category: str, pol: Policy, now: datetime, op: dict | None = None) -> list[dict]:
     """Замечания по одной учётной записи. Отключённые проверяются только на признаки, опасные и при отключении (пароль не обязателен)."""
     out: list[dict] = []
@@ -189,10 +266,11 @@ def evaluate(acc: dict, category: str, pol: Policy, now: datetime, op: dict | No
         out.append(_f("pwd_not_required", "high", "в userAccountControl установлен флаг PASSWD_NOTREQD: политика паролей к учётной записи может не применяться"))
     if not enabled:
         return out
+    out.extend(_directory_checks(acc, category, uac))
     if uac & 0x80:
         out.append(_f("reversible", "high", "в userAccountControl установлен флаг ENCRYPTED_TEXT_PWD_ALLOWED"))
     if uac & 0x400000:
-        out.append(_f("no_preauth", "high", "флаг DONT_REQ_PREAUTH: хеш пароля можно получить без аутентификации (AS-REP)"))
+        out.append(_f("no_preauth", "high", "Установлен флаг DONT_REQ_PREAUTH в userAccountControl."))
     if uac & 0x80000:
         out.append(_f("unconstrained_delegation", "high",
                       "флаг TRUSTED_FOR_DELEGATION в userAccountControl разрешает неограниченное делегирование Kerberos"))
@@ -207,8 +285,8 @@ def evaluate(acc: dict, category: str, pol: Policy, now: datetime, op: dict | No
         else:
             out.append(_f("pne", "critical" if category == "admin" else "high", f"флаг DONT_EXPIRE_PASSWORD у категории «{CATEGORY_RU[category]}»; {since}"))
     if pls is None:
-        if created_age is not None and created_age > pol.grace_days:
-            out.append(_f("pwd_not_set", "medium", f"учётная запись создана {created_age} дн. назад, пароль, выданный при создании или сбросе, пользователем не сменён"))
+        if acc.get("must_change") and created_age is not None and created_age > pol.grace_days:
+            out.append(_f("pwd_not_set", "medium", f"учётная запись создана {created_age} дн. назад, установлено требование смены пароля при входе (pwdLastSet = 0)"))
     elif age is not None and age > limit and not (acc.get("pne") and category == "service"):
         out.append(_f("pwd_age", "high" if category in ("admin", "service") else "medium", f"{since}; срок для категории «{CATEGORY_RU[category]}» — {limit} дн."))
     if acc.get("pwd_expired") and not acc.get("pne"):

@@ -93,5 +93,5 @@ async def finding(db, run: AdAuditRun, *, q="", ou="", code="", severity="", sta
     return {"key": CODE, "guid": "", "login": "krbtgt", "name": "Kerberos", "ou": "", "enabled": None,
             "acc_state": "", "category": "", "category_ru": "Домен", "code": CODE, "title": TITLE,
             "severity": "critical", "severity_ru": K.SEV_RU["critical"], "sev_rank": K.SEV_RANK["critical"],
-            "status": "violation", "status_ru": K.STATUS_RU["violation"], "basis": basis,
+            "status": "violation", "status_ru": K.STATUS_RU["violation"], "basis": basis, "advice": K.ADVICE[CODE],
             "first_seen": at.isoformat(), "runs_n": 1, "decision": None}

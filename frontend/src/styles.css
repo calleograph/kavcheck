@@ -1087,7 +1087,7 @@ details.disclosure.scope > summary { flex-wrap: wrap; }
 .fam-chips { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; padding: 2px 0 4px; }
 .tag button:disabled { opacity: .35; cursor: not-allowed; }
 /* цели прокрутки «к результату» — с учётом закреплённой верхней панели */
-#prot-hosts, #ev-journal, #audit-rows, #audit-result { scroll-margin-top: calc(var(--top-h) + 10px); }
+#prot-hosts, #ev-journal, #audit-rows, #audit-result, #job-history, #job-rows { scroll-margin-top: calc(var(--top-h) + 10px); }
 .row-detail { margin-top: 6px; }
 
 /* Быстрые отчёты: боковая панель предпросмотра и выгрузки */
@@ -2376,3 +2376,13 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
   .ada-summary > :first-child { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; }
   .ada-summary > :first-child small { margin-left: auto; text-align: right; }
 }
+
+.ada-advice { margin-top: 4px; color: var(--ink-2); overflow-wrap: anywhere; }
+.ada-advice summary, .ada-guide > summary { cursor: pointer; color: var(--accent); }
+.ada-guide > summary { font-weight: 600; color: var(--ink); }
+.ada-guide .badge { margin-inline-start: 8px; }
+.ada-rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); font-size: var(--fs-sm); }
+.ada-rule .ada-advice { margin: 0; }
+.ada-rule summary { color: var(--ink); }
+.ada-rule .link-btn { font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
+.ada-advice summary:hover, .ada-guide > summary:hover { text-decoration: underline; }

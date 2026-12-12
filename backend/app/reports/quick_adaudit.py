@@ -39,7 +39,7 @@ ACC_COLS = [col("login", "Логин"), col("name", "Отображаемое и
             col("pwd_last_set", "Пароль изменён (UTC)", "date"), col("pwd_age", "Дней с смены пароля", "num"), col("pne", "Бессрочный пароль"), col("last_logon", "Последний вход (UTC)", "date"),
             col("idle_days", "Дней без входа", "num"), col("logon_src", "Источник даты входа"), col("pwd_op", "Последняя операция с паролем"), col("findings", "Замечания")]
 FIND_COLS = [col("severity_ru", "Важность", "sev"), col("login", "Логин"), col("name", "Имя"), col("ou", "Подразделение (OU)"), col("acc_state", "Состояние учётной записи"), col("category_ru", "Категория"), col("title", "Замечание"), col("status_ru", "Статус проверки"),
-             col("basis", "Основание"), col("first_seen", "Впервые обнаружено", "date"), col("runs_n", "Проверок подряд", "num"), col("decision", "Решение"), col("owner", "Ответственный"),
+             col("basis", "Основание"), col("advice", "Что проверить"), col("first_seen", "Впервые обнаружено", "date"), col("runs_n", "Проверок подряд", "num"), col("decision", "Решение"), col("owner", "Ответственный"),
              col("due", "Срок"), col("comment", "Комментарий администратора")]
 OP_RU = {"change": "смена пользователем", "reset": "сброс", "no_event": "событие не найдено", "before_logs": "раньше сохранённых журналов", "no_logs": "нет журналов", "no_pwd": "пароль не задан"}
 SRC_RU = {"dc": "lastLogon всех контроллеров", "llt": "lastLogonTimestamp (±14 дн.)", "none": "нет данных"}
@@ -64,7 +64,7 @@ def _find_row(row, at) -> dict:
     exp = Q.expired(d)
     st = Q.account_state(en, locked, expires, at)
     return {"severity_ru": K.SEV_RU.get(f.severity, f.severity), "login": f.login, "name": f.name, "ou": ou or "", "acc_state": st, "category_ru": K.CATEGORY_RU.get(f.category, f.category), "title": f.title,
-            "status_ru": K.STATUS_RU.get(f.status, f.status), "basis": f.basis, "first_seen": _d(f.first_seen), "runs_n": f.runs_n,
+            "status_ru": K.STATUS_RU.get(f.status, f.status), "basis": f.basis, "advice": K.ADVICE.get(f.code, ""), "first_seen": _d(f.first_seen), "runs_n": f.runs_n,
             "decision": (DEC_RU.get(d.state, d.state) + (" (срок исключения истёк)" if exp else "")) if d else "решения нет", "owner": d.owner if d else "", "due": d.due.isoformat() if d and d.due else "",
             "comment": d.comment if d else "", "code": f.code, "sev_rank": f.sev_rank}
 

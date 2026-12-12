@@ -2457,3 +2457,12 @@ class InvKscUpdates(Base):
     host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     read_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     articles: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+
+class InvKscSoftware(Base):
+    """Регистрации системного ПО Windows в KSC. По каждому названию храним все обнаруженные версии."""
+    __tablename__ = "inv_ksc_software"
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("ksc_sources.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    read_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    products: Mapped[dict] = mapped_column(JSONType, nullable=False)

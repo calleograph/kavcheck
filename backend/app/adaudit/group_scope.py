@@ -64,7 +64,7 @@ def catalog(entries, accounts):
     groups = {}
     for account in accounts:
         direct = account.get("group_dns", [])
-        primary = account.pop("primary_group_id", None)
+        primary = account.get("primary_group_id")
         if primary:
             sid = f"{F.domain_sid(account['sid'])}-{primary}"
             if sid in by_sid:

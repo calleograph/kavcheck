@@ -24,7 +24,7 @@ Mask = Annotated[str, Field(max_length=200), AfterValidator(clean)]
 class ComponentFilters(BaseModel):
     evidence_source: Literal["auto", "local", "ksc"] = "auto"
     q: Mask = ""
-    kind: Kind | Literal["assessment", ""] = ""
+    kind: Kind | Literal["assessment", "software", ""] = ""
     state: State | Literal[""] = ""
     name: Mask = ""
     version: Mask = ""
@@ -98,7 +98,8 @@ async def store(db, asset_id, payload):
 
 
 async def select_rows(db, asset_id, filters, offset, limit):
-    snap = None if filters.evidence_source == "ksc" else await db.get(Snapshot, asset_id, with_for_update={"read": True})
+    ksc = filters.evidence_source == "ksc" or (filters.evidence_source == "auto" and filters.kind == "software")
+    snap = None if ksc else await db.get(Snapshot, asset_id, with_for_update={"read": True})
     if snap is None and filters.evidence_source == "local":
         return {"source": "", "computer": "", "observed_at": None, "sections": dict.fromkeys(KINDS, "unknown"),
                 "items": [], "total": 0}

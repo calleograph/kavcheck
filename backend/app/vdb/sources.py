@@ -91,6 +91,7 @@ class RunCtx:
     warnings: list[str] = field(default_factory=list)       # загрузка выполнена, но часть сведений получить не удалось (например, недоступные фиды OVAL)
     _tmp: Path | None = None
     _swapped: bool = False
+    publish_db: AsyncSession | None = None  # EOL меняет каталог и метаданные источника в одной транзакции
 
     def dl_progress(self, what: str):
         async def cb(done: int, total: int) -> None:
@@ -588,24 +589,45 @@ async def _eol_api(ctx: RunCtx) -> None:
 
     url = (ctx.settings.get("url") or eol_sync.API).rstrip("/") + "/products/full"
     cur = ctx.cursor or {}
-    dest = ctx.tmp() / "eol.json"
-    await ctx.progress("запрос базы жизненного цикла")
-    cond = ctx.has_data and not ctx.force
-    got = await ctx.http.download(url, dest, etag=cur.get("etag", "") if cond else "", progress=ctx.dl_progress("endoflife.date"), headers={"Accept-Encoding": "identity", "Accept": "application/json"})
-    if got.not_modified:
-        await ctx.progress("база на сайте не изменилась")
-        return
+    dest = ctx.file
+    etag = ""
+    if dest is None:
+        dest = ctx.tmp() / "eol.json"
+        await ctx.progress("запрос базы жизненного цикла")
+        cond = ctx.has_data and not ctx.force and await eol_sync.intact(ctx.sm, cur.get("products"))
+        validator = cur.get("etag", "") if cond else ""
+        got = await ctx.http.download(url, dest, etag=validator, max_bytes=eol_sync.MAX_DOCUMENT,
+                                      progress=ctx.dl_progress("endoflife.date"), headers={"Accept-Encoding": "identity", "Accept": "application/json"})
+        if got.not_modified:
+            if not validator:
+                raise FetchError("Сервер EOL вернул 304 без условного запроса. Нужен полный документ")
+            await ctx.progress("база на сайте не изменилась")
+            return
+        etag = got.etag
+    await ctx.progress("проверка полноты документа и обновление базы жизненного цикла")
     try:
         doc = eol_sync.load_document(dest)
-        res = await eol_sync.apply_products(ctx.sm, doc["result"], progress=ctx.progress)
+        previous = eol_sync.parse_time(cur.get("generated_at"))
+        current = eol_sync.parse_time(doc.get("generated_at"))
+        if ctx.file and ("total" not in doc or not current):
+            raise FetchError("Нужен полный JSON endoflife.date с полями total и generated_at")
+        if previous and (not current or current < previous):
+            raise FetchError("Выгрузка EOL старше текущей базы или не содержит даты формирования")
+        if current and current > ctx.now + timedelta(days=1):
+            raise FetchError("Дата формирования выгрузки EOL в будущем")
+        assert ctx.publish_db is not None
+        res = await eol_sync.write_products(ctx.publish_db, doc["result"], progress=ctx.progress)
     except eol_sync.EolFormatError as exc:
         raise FetchError(str(exc)) from None
     ctx.fetched, ctx.changed = res["total"], res["changed"] + res["removed"]
-    ctx.new_cursor = {"etag": got.etag, "generated_at": doc.get("generated_at"), "schema_version": doc.get("schema_version"), "products": res["total"], "added": res["added"], "removed": res["removed"]}
+    ctx.new_cursor = {"etag": etag, "generated_at": doc.get("generated_at"), "schema_version": doc.get("schema_version"), "products": res["total"], "added": res["added"], "removed": res["removed"]}
 
 
 async def run_eol(ctx: RunCtx) -> None:
-    await run_channels(ctx, [("api", INFO["eol"]["channels"][0], _eol_api)])
+    if ctx.file is not None:
+        await run_channels(ctx, [("file", "Файл JSON endoflife.date", _eol_api)])
+    else:
+        await run_channels(ctx, [("api", INFO["eol"]["channels"][0], _eol_api)])
 
 
 async def _oval_feeds(ctx: RunCtx) -> None:

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -13,6 +15,7 @@ from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_admin, require_analyst, require_user
+from ..eol.sync import MAX_DOCUMENT
 from ..models import CatalogProduct, KscSource, ProductClass, VdbAffected, VdbFinding, VdbFindingProduct as FP, VdbMapping, VdbRecord, VdbRun, VdbSource, VdbVuln, utcnow
 from ..services.audit import write_audit
 from ..vdb import match as M
@@ -29,7 +32,7 @@ from ..vdb.sync import MIN_ANALYSIS_H, analyze, upload_path
 
 router = APIRouter(prefix="/vdb", tags=["vdb"])
 ECOSYSTEMS = S.OSV_ECOSYSTEMS
-MAX_UPLOAD = 400 * 1024 * 1024
+MAX_UPLOAD = {"bdu": 400 << 20, "eol": MAX_DOCUMENT}
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -52,7 +55,7 @@ def source_out(r: VdbSource, runs: list[VdbRun] | None = None) -> dict:
     return {"key": r.key, "title": info["title"], "url": info["url"], "terms": info["terms"], "mode": info["mode"], "enabled": r.enabled, "interval_hours": r.interval_hours,
             "settings": st, "secret_set": bool(r.secret_enc), "status": r.status, "progress": r.progress, "last_started_at": _iso(r.last_started_at), "last_ok_at": _iso(r.last_ok_at),
             "last_duration_ms": r.last_duration_ms, "last_error": r.last_error, "records": r.records, "requested": r.requested_at is not None, "requested_at": _iso(r.requested_at), "can_restore": r.prev_generation is not None,
-            "upload": r.key == "bdu", "feed_state": _feed_state(r) if r.key == "oval" else None, "channel": r.channel, "channels": info["channels"], "attempts": r.diag or [],
+            "upload": r.key in MAX_UPLOAD, "feed_state": _feed_state(r) if r.key == "oval" else None, "channel": r.channel, "channels": info["channels"], "attempts": r.diag or [],
             "runs": [{"started_at": _iso(x.started_at), "finished_at": _iso(x.finished_at), "trigger": x.trigger, "status": x.status, "fetched": x.fetched, "changed": x.changed,
                       "duration_ms": x.duration_ms, "error": x.error, "channel": x.channel, "attempts": x.attempts or []} for x in (runs or [])]}
 
@@ -73,7 +76,6 @@ async def sources(request: Request, su: SessionUser = Depends(require_user), db:
 async def _storage(db: AsyncSession, request: Request) -> dict:
     """Занятое место: таблицы базы уязвимостей (PostgreSQL), временные файлы загрузок, свободно на томе данных."""
     import shutil  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
 
     data = Path(request.app.state.settings.data_dir)
     db_bytes = None
@@ -340,30 +342,35 @@ async def restore_source(key: str, su: SessionUser = Depends(require_admin), db:
     return source_out(r)
 
 
-@router.post("/sources/bdu/upload", status_code=202)
-async def upload_bdu(request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """Загрузка выгрузки БДУ вручную (XML или ZIP) — когда сервер не может скачать её сам. Тело запроса — содержимое файла."""
-    r = await db.get(VdbSource, "bdu")
-    if r is None:
-        raise HTTPException(status_code=404, detail="Источник не найден")
-    if r.status == "running":
-        raise HTTPException(status_code=409, detail="Загрузка уже выполняется")
-    path = upload_path(request.app.state.settings, "bdu")
+@router.post("/sources/{key}/upload", status_code=202)
+async def upload_source(key: str, request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """Закрытые контуры. API принимает файл целиком, worker проверяет содержимое до публикации."""
+    if key not in MAX_UPLOAD:
+        raise HTTPException(status_code=404, detail="Загрузка файла для этого источника не поддерживается")
+    path = upload_path(request.app.state.settings, key)
     size = 0
-    with path.open("wb") as f:
-        async for chunk in request.stream():
-            size += len(chunk)
-            if size > MAX_UPLOAD:
-                f.close()
-                path.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="Файл больше допустимого размера")
-            f.write(chunk)
-    if size < 100:
-        path.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail="Файл пуст")
-    r.requested_at = utcnow()
-    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="vdb.source.upload", target_type="vdb_source", target_id="bdu", details={"bytes": size})
-    await db.commit()
+    out = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False)
+    tmp = Path(out.name)
+    try:
+        with out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD[key]:
+                    raise HTTPException(status_code=413, detail=f"Файл больше {MAX_UPLOAD[key] >> 20} МБ")
+                out.write(chunk)
+        if size < 100:
+            raise HTTPException(status_code=422, detail="Файл пуст или слишком мал")
+        r = await db.get(VdbSource, key, with_for_update=True)
+        if r is None:
+            raise HTTPException(status_code=404, detail="Источник не найден")
+        if r.status == "running" or r.requested_at is not None:
+            raise HTTPException(status_code=409, detail="Загрузка уже выполняется или ожидает в очереди")
+        tmp.replace(path)
+        r.requested_at = utcnow()
+        write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="vdb.source.upload", target_type="vdb_source", target_id=key, details={"bytes": size})
+        await db.commit()
+    finally:
+        tmp.unlink(missing_ok=True)
     return {"requested": True, "bytes": size}
 
 

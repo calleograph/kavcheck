@@ -2,16 +2,17 @@ import { StaticTable } from "../components/TableSort";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type AuditParams, type Job, type ReportParams, type SavedCheck, type VersionOp } from "../api";
-import { NoSource, type Ctx } from "../App";
+import type { Ctx } from "../App";
 import { DetectionDonut } from "../components/Charts";
 import { DeviceLink } from "../components/EolBits";
 import { Fetched } from "../components/Common";
 import { geoCreditProvider, GeoIpAttribution } from "../components/DbIpAttribution";
 import { ListFoot, VirtualRows, useInfinite, type Chunk } from "../components/Infinite";
 import { ConfirmDialog } from "../components/Dialogs";
+import { FilterBar } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { useToast } from "../components/Toast";
-import { Empty, PageHead, SkelRows, SortTh, Spectrum, MaskHint, BackLink } from "../components/ui";
+import { Empty, PageHead, SkelRows, SortTh, Spectrum, BackLink } from "../components/ui";
 import { fmt, num } from "../util";
 import { QuickReportPanel } from "../components/QuickReport";
 import { ZonePicker } from "../components/ZoneBits";
@@ -47,8 +48,8 @@ export function describe(p: Record<string, unknown>): string {
 
 export default function ReportsPage({ ctx }: { ctx: Ctx }) {
   const { jobId } = useParams();
-  if (!ctx.current && !jobId) return <NoSource ctx={ctx} />;
-  return jobId ? <JobView ctx={ctx} jobId={jobId} /> : <ReportsHome ctx={ctx} />;
+  if (!ctx.sourcesReady && !jobId) return <SkelRows rows={4} cols={5} />;
+  return jobId ? <JobView key={jobId} ctx={ctx} jobId={jobId} /> : <ReportsHome ctx={ctx} />;
 }
 
 type Initial = { items: Draft[]; sources?: string[]; name?: string; params?: Partial<AuditParams> } | null;
@@ -68,11 +69,45 @@ function initialFromUrl(sp: URLSearchParams, ctx: Ctx): Initial {
   return { items: [emptyDraft({ product: { key, name: sp.get("name") ?? key, latest_version: sp.get("latest") ?? undefined }, op, value: sp.get("value") ?? "", open: op !== "lt" })], name: sp.get("name") ? `${sp.get("name")}: проверка версий` : undefined };
 }
 
+const pending = (job: Job) => job.status === "queued" || job.status === "running";
+const runningJobs = (jobs: Job[]) => jobs.some(pending);
+const savedChecks = () => api.checks.list().then(r => r.items);
+
+/** Опрос только после ответа. Смена источника или переход в другой отчёт отменяет показ запоздалого результата. */
+function useReportRequest<T>(request: (() => Promise<T>) | null, poll?: (value: T) => boolean, interval = 3000) {
+  const [revision, retry] = useState(0);
+  const [state, set] = useState<{ request: typeof request; data: T | null; error: string }>();
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    let timer: number | undefined;
+    const run = async () => {
+      try {
+        const data = await request();
+        if (!active) return;
+        set({ request, data, error: "" });
+        if (poll?.(data)) timer = window.setTimeout(run, interval);
+      } catch (e) {
+        if (!active) return;
+        const err = e as ApiError;
+        set(old => ({ request, error: err.message, data: old?.request === request && (!err.status || err.status >= 500) ? old.data : null }));
+      }
+    };
+    void run();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [request, poll, interval, revision]);
+  const reload = () => retry(n => n + 1);
+  const current = state?.request === request ? state : null;
+  const error = current?.error && <div className="alert error" role="alert">
+    <Icon name="alert" /><div className="alert-body">{current.error}{current.data && " Показаны ранее полученные данные."}</div>
+    <button className="btn mini" onClick={reload}>Повторить загрузку</button>
+  </div>;
+  return { data: current?.data ?? null, error, reload };
+}
+
 function ReportsHome({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
-  const [checks, setChecks] = useState<SavedCheck[] | null>(null);
-  const [jobs, setJobs] = useState<Job[] | null>(null);
   const [editing, setEditing] = useState<SavedCheck | null>(null);
   const [builderKey, setBuilderKey] = useState(0);
   const [initial, setInitial] = useState<Initial>(() => initialFromUrl(sp, ctx));
@@ -84,11 +119,10 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
   const [preview, setPreview] = useState<PreviewState>(null);
   const [toast, show] = useToast();
   const canEdit = ctx.me.user.role !== "viewer";
-  const loadJobs = useCallback(() => { api.reports.list(!allSources).then((r) => setJobs(r.items)).catch(() => setJobs([])); }, [allSources]);
-  const loadChecks = useCallback(() => { api.checks.list().then((r) => setChecks(r.items)).catch(() => setChecks([])); }, []);
-  useEffect(() => { loadJobs(); }, [loadJobs]);
-  useEffect(() => { loadChecks(); }, [loadChecks]);
-  useEffect(() => { if (!jobs?.some((j) => j.status === "queued" || j.status === "running")) return; const t = window.setInterval(loadJobs, 3000); return () => window.clearInterval(t); }, [jobs, loadJobs]);
+  const sourceOnly = !!ctx.current && !allSources;
+  const history = useCallback(() => api.reports.list(sourceOnly).then(r => r.items), [sourceOnly]);
+  const { data: jobs, error: jobsError, reload: loadJobs } = useReportRequest(history, runningJobs);
+  const { data: checks, error: checksError, reload: loadChecks } = useReportRequest(ctx.current ? savedChecks : null);
   const checkId = sp.get("check");
   useEffect(() => { // открыть сохранённую проверку для изменения (?check=…)
     if (!checkId || !checks) return;
@@ -103,9 +137,12 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
   const quick = async (params: ReportParams, title: string) => { try { const j = await api.reports.create("hosts", title, params); navigate(`/reports/${j.id}`, { state: { toast: `Отчёт «${title}» поставлен в очередь` } }); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <section>
-      <PageHead title="Отчёты" lede="Проверка устаревших версий программ, сохранённые проверки и все сформированные отчёты. Отчёт по данным любого раздела формируется прямо в нём — кнопкой «Сформировать отчёт» с условиями страницы.">
+      <PageHead title="Отчёты" lede={ctx.current ? "Проверка версий программ, сохранённые проверки и история отчётов." : "История доступна без подключения к KSC. Создавайте новые отчёты в нужном разделе кнопкой «Сформировать отчёт»."}>
+        {ctx.current && <button className="btn" onClick={() => document.getElementById("job-history")?.scrollIntoView()}><Icon name="clock" size={16} />К истории отчётов</button>}
+        {!ctx.current && ctx.me.user.is_admin && <Link className="btn" to="/admin?tab=sources">Подключить KSC</Link>}
         {(editing || initial) && <button className="btn ghost" onClick={newCheck}><Icon name="plus" />Новая проверка</button>}
       </PageHead>
+      {ctx.current && <>
       {legacy && (
         <div className="alert info"><Icon name="info" /><div className="alert-body">{legacy.registry_view ? "Сформировать отчёт по текущим фильтрам реестра KSC?" : <>Выбрано записей реестра KSC: <b>{legacy.product_ids?.length ?? Object.values(legacy.product_sources ?? {}).reduce((n, ids) => n + ids.length, 0)}</b>. Сформировать отчёт «Компьютеры с программами» по ним?</>}</div>
           <button className="btn mini primary" disabled={!canEdit} onClick={async () => { try { const j = await api.reports.create("software_hosts", sp.get("title") ?? "", legacy, (sp.get("sources") ?? "").split(",").filter(Boolean)); navigate(`/reports/${j.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); } catch (e) { show((e as ApiError).message, "error"); } }}>Сформировать</button>
@@ -115,7 +152,8 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
         <div className="stack">
           <div className="card flush">
             <div className="card-head"><h2>Сохранённые проверки</h2>{checks && <span className="count">{num(checks.length)}</span>}</div>
-            {!checks ? <SkelRows rows={3} cols={2} /> : !checks.length ? (
+            {checksError}
+            {!checks ? (!checksError && <SkelRows rows={3} cols={2} />) : !checks.length ? (
               <p className="muted small pad">Настройте проверку слева и нажмите «Сохранить проверку» — она появится здесь и будет запускаться одним щелчком.</p>
             ) : (
               <ul className="check-list">
@@ -150,9 +188,12 @@ function ReportsHome({ ctx }: { ctx: Ctx }) {
 
       {preview && <AuditResult id="audit-result" result={preview.result} multi={preview.multi} onXlsx={preview.xlsx} />}
 
-      <div className="section-head"><h2>Сформированные отчёты</h2>{jobs && <span className="count">{num(jobs.length)}</span>}<div className="spacer" />
+      </>}
+      <div className="section-head" id="job-history"><h2>Сформированные отчёты</h2>{jobs && <span className="count">{num(jobs.length)}</span>}<div className="spacer" />
+        {!jobsError && <button className="btn mini ghost" onClick={loadJobs}><Icon name="refresh" size={14} />Обновить историю</button>}
         {ctx.sources.length > 1 && <label className="check inline-check"><input type="checkbox" className="switch" checked={allSources} onChange={(e) => setAllSources(e.target.checked)} />Все источники</label>}</div>
-      <JobsTable jobs={jobs} canEdit={canEdit} onChanged={loadJobs} onDelete={setDelJob} show={show} />
+      {jobsError}
+      {(!jobsError || jobs) && <JobsTable jobs={jobs} canEdit={canEdit} onChanged={loadJobs} onDelete={setDelJob} show={show} />}
       {delJob && <ConfirmDialog title="Удалить отчёт?" confirmLabel="Удалить отчёт" body={<p>Файлы отчёта «{delJob.title}» будут удалены без возможности восстановления.</p>} onClose={() => setDelJob(null)} onConfirm={async () => { await api.reports.remove(delJob.id); loadJobs(); }} />}
       {delCheck && <ConfirmDialog title="Удалить проверку?" confirmLabel="Удалить" body={<p>Проверка «{delCheck.name}» будет удалена. Сформированные по ней отчёты останутся.</p>} onClose={() => setDelCheck(null)}
         onConfirm={async () => { await api.checks.remove(delCheck.id); if (editing?.id === delCheck.id) newCheck(); loadChecks(); }} />}
@@ -176,10 +217,10 @@ function JobsTable({ jobs, canEdit, onChanged, onDelete, show }: { jobs: Job[] |
               <td className="num">{num(j.rows)}</td><td className="small">{j.created_by}</td><td className="nowrap small">{fmt(j.created_at)}</td>
               <td className="actions">
                 {j.status === "done" && <><a className="btn mini" href={api.reports.downloadUrl(j.id, "xlsx")}><Icon name="download" size={15} />XLSX</a>{(j.kind.startsWith("quick_") || j.kind === "version_audit") && <a className="btn mini ghost" href={api.reports.downloadUrl(j.id, "html")}>HTML</a>}<a className="btn mini ghost" href={api.reports.downloadUrl(j.id, "csv")}>CSV</a>{j.kind.startsWith("quick_") && <a className="btn mini ghost" href={api.reports.downloadUrl(j.id, "pdf")}>PDF</a>}</>}
-                {canEdit && (j.status === "queued" || j.status === "running") && <button className="btn mini ghost" onClick={async () => { await api.reports.cancel(j.id); onChanged(); show("Формирование отменяется"); }}><Icon name="stop" size={14} />Отменить</button>}
-                {canEdit && j.status !== "running" && j.status !== "queued" && <><button className="btn mini ghost icon" title="Повторить с теми же условиями" aria-label={`Повторить отчёт ${j.title}`} onClick={async () => { await api.reports.rerun(j.id); onChanged(); show("Отчёт поставлен в очередь"); }}><Icon name="refresh" size={15} /></button>
+                {canEdit && (j.status === "queued" || j.status === "running") && <button className="btn mini ghost" onClick={async () => { try { await api.reports.cancel(j.id); onChanged(); show("Формирование отменяется"); } catch (e) { show((e as Error).message, "error"); } }}><Icon name="stop" size={14} />Отменить</button>}
+                {canEdit && j.status !== "running" && j.status !== "queued" && <><button className="btn mini ghost icon" title="Повторить с теми же условиями" aria-label={`Повторить отчёт ${j.title}`} onClick={async () => { try { await api.reports.rerun(j.id); onChanged(); show("Отчёт поставлен в очередь"); } catch (e) { show((e as Error).message, "error"); } }}><Icon name="refresh" size={15} /></button>
                   <button className="btn mini ghost danger icon" aria-label={`Удалить отчёт ${j.title}`} onClick={() => onDelete(j)}><Icon name="trash" size={15} /></button></>}</td></tr>); })}
-            {!jobs.length && <tr><td colSpan={6}><Empty icon="file" title="Отчётов ещё нет">Настройте проверку выше и нажмите «Сформировать XLSX» или запустите сохранённую проверку.</Empty></td></tr>}
+            {!jobs.length && <tr><td colSpan={6}><Empty icon="file" title="Отчётов ещё нет">В нужном разделе нажмите «Сформировать отчёт» и выберите формат файла.</Empty></td></tr>}
           </tbody>
         </StaticTable>)}
     </div>
@@ -192,11 +233,12 @@ const SOFT_COLS: [string, string, string?][] = [["name", "Компьютер"], 
 const HOST_COLS: [string, string, string?][] = [["name", "Компьютер"], ["ip", "IP-адрес", "mono"], ["os", "ОС"], ["group", "Группа"], ["last_connected", "Подключение к KSC"], ["days_since_connection", "Суток без связи"], ["activity", "Связь"]];
 
 function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
-  const [j, setJ] = useState<Job | null>(null);
+  const request = useCallback(() => api.reports.get(jobId), [jobId]);
+  const { data: j, error, reload: load } = useReportRequest(request, pending, 2000);
+  const [field, setField] = useState("");
   const [q, setQ] = useState(""); const [applied, setApplied] = useState("");
   const [source, setSource] = useState(""); const [program, setProgram] = useState("");
   const [sort, setSort] = useState(""); const [desc, setDesc] = useState(false);
-  const [err, setErr] = useState("");
   const [toast, show] = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -205,15 +247,12 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
     const t = (location.state as { toast?: string } | null)?.toast;
     if (t) { show(t); navigate(location.pathname, { replace: true, state: null }); }
   }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  const load = useCallback(() => api.reports.get(jobId).then(setJ).catch((e) => setErr((e as ApiError).message)), [jobId]);
-  useEffect(() => { setJ(null); void load(); }, [load]);
-  useEffect(() => { if (!j || (j.status !== "queued" && j.status !== "running")) return; const t = window.setInterval(load, 2000); return () => window.clearInterval(t); }, [j, load]);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
   const done = j?.status === "done";
-  const rows = useInfinite<Record<string, unknown>>(`job:${jobId}`, [jobId, done, applied, source, program, sort, desc],
-    (offset, limit) => (done ? api.reports.rows(jobId, { offset, limit, q: applied, source, program, sort, desc }) as unknown as Promise<Chunk<Record<string, unknown>>> : Promise.resolve({ items: [], total: 0 })), 200);
+  const rows = useInfinite<Record<string, unknown>>(`job:${jobId}`, [jobId, done, applied, field, source, program, sort, desc],
+    (offset, limit) => (done ? api.reports.rows(jobId, { offset, limit, q: applied, field, source, program, sort, desc }) as unknown as Promise<Chunk<Record<string, unknown>>> : Promise.resolve({ items: [], total: 0 })), 200);
   const back = <BackLink to="/reports" label="Отчёты" />;
-  if (err) return <section><PageHead title="Отчёт" back={back} /><div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>{toast}</section>;
+  if (!j && error) return <section><PageHead title="Отчёт" back={back} />{error}{toast}</section>;
   if (!j) return <section><PageHead title={<span className="skel skel-title" />} back={back} /><div className="table-scroll"><SkelRows /></div>{toast}</section>;
   const [l, c] = JOB_STATUS[j.status] ?? [j.status, ""];
   const audit = j.kind === "version_audit";
@@ -236,12 +275,13 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
         <span className={`badge ${c}`}>{l}</span>
         {j.data_fetched_at && <Fetched at={j.data_fetched_at} />}
         {j.status === "done" && <><a className="btn primary" href={api.reports.downloadUrl(j.id, "xlsx")}><Icon name="download" />Скачать XLSX</a><a className="btn" href={api.reports.downloadUrl(j.id, "csv")}>CSV</a>{(audit || quickJob) && <a className="btn" href={api.reports.downloadUrl(j.id, "html")}>HTML</a>}{quickJob && <a className="btn" href={api.reports.downloadUrl(j.id, "pdf")}>PDF</a>}</>}
-        {canEdit && j.status !== "running" && j.status !== "queued" && <button className="btn ghost" onClick={async () => { const n = await api.reports.rerun(j.id); navigate(`/reports/${n.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); }}><Icon name="refresh" />Повторить</button>}
+        {canEdit && j.status !== "running" && j.status !== "queued" && <button className="btn ghost" onClick={async () => { try { const n = await api.reports.rerun(j.id); navigate(`/reports/${n.id}`, { state: { toast: "Отчёт поставлен в очередь" } }); } catch (e) { show((e as Error).message, "error"); } }}><Icon name="refresh" />Повторить</button>}
       </PageHead>
-      {(j.status === "running" || j.status === "queued") && (
+      {error}
+      {!error && (j.status === "running" || j.status === "queued") && (
         <div className="alert info" role="status"><span className="spin accent" />
           <div className="alert-body">{j.status === "queued" ? "Отчёт в очереди: задания выполняются по порядку." : `Формируется: ${j.progress ?? "чтение данных"}.`}</div>
-          {canEdit && <button className="btn mini" onClick={async () => { await api.reports.cancel(j.id); void load(); }}><Icon name="stop" size={14} />Отменить</button>}</div>)}
+          {canEdit && <button className="btn mini" onClick={async () => { try { await api.reports.cancel(j.id); load(); } catch (e) { show((e as Error).message, "error"); } }}><Icon name="stop" size={14} />Отменить</button>}</div>)}
       {j.error && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{j.error}</div></div>}
       {notes?.map((n) => <div key={n} className="alert warn"><Icon name="info" /><div className="alert-body">{n}</div></div>)}
       {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
@@ -283,17 +323,25 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
         </div>
       )}
       {j.status === "done" && (<>
-        <div className="section-head" id="job-rows"><h2>{program ? `Компьютеры: ${program}` : "Данные"}</h2>{!rows.initial && <span className="count">{num(rows.total)}</span>}<div className="spacer" />
+        <div className="section-head" id="job-rows"><h2>{program ? `Компьютеры: ${program}` : quickJob ? s?.tables?.[0]?.title || "Данные" : "Данные"}</h2></div>
+        <FilterBar search={{ value: q, onChange: setQ, placeholder: "Поиск по данным отчёта", label: "Фильтр строк" }}
+          primary={<>
+            <label className="field">Искать в столбце<select value={field} onChange={e => setField(e.target.value)}>
+              <option value="">Все столбцы</option>{cols.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+            </select></label>
           {multi && j.kind !== "quick_detections" && <select className="w-auto" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Источник"><option value="">Все источники</option>{s?.sources?.map((x) => <option key={x.source} value={x.source}>{x.source}</option>)}</select>}
           {audit && (s?.programs?.length ?? 0) > 1 && <select className="w-auto" value={program} onChange={(e) => setProgram(e.target.value)} aria-label="Программа"><option value="">Все программы</option>{s?.programs?.map((p) => <option key={p.program} value={p.program}>{p.program}</option>)}</select>}
-          <div className="input-icon w-search"><Icon name="filter" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={j.kind === "quick_detections" ? "Устройство, источник" : j.kind === "quick_employee_protection" ? "Сотрудник, компьютер, подразделение" : "Компьютер, IP, ОС, версия"} aria-label="Фильтр строк" /><MaskHint /></div></div>
+          </>}
+          count={{ n: rows.initial || !!rows.error ? null : rows.total, noun: ["строка", "строки", "строк"] }}
+          extra={filtered && <button className="btn mini ghost" onClick={() => { setQ(""); setApplied(""); setField(""); setProgram(""); setSource(""); }}>Сбросить</button>} />
+        {filtered && <p className="small muted">Фильтры действуют в просмотре. Файлы содержат исходный отчёт целиком.</p>}
         <div className={`table-scroll ${rows.refreshing && !rows.initial ? "is-busy" : ""}`}>
           {rows.initial ? <SkelRows cols={7} /> : (
             <table className="table compact virt">
               <thead><tr>{cols.map(([k, t]) => <SortTh key={k} k={k} label={t} sort={sort} desc={desc} onSort={onSort} />)}</tr></thead>
               <tbody><VirtualRows list={rows} colSpan={cols.length} estimate={36} row={(r) => <tr>{cols.map(([k, , cls]) => <td key={k} className={`${cls ?? ""} ${k === "last_connected" || k === "ip" ? "nowrap" : ""}`}>
                 {j.kind === "quick_detections" && k === "device" && typeof r.host_id === "number" && typeof r.source_id === "string" ? <DeviceLink sourceId={r.source_id} hostId={r.host_id} name={String(r.device)} /> : k === "name" && r.host_id && (!multi || r.source_id) ? <Link to={`/hosts/${String(r.host_id)}${r.source_id || j.source_id ? `?source_id=${String(r.source_id ?? j.source_id)}` : ""}`}>{String(r[k] ?? "")}</Link> : k === "last_connected" || dateKeys.has(k) ? fmt(r[k] as string) : k === "program" ? <>{String(r[k] ?? "")}{r.app_name !== r.program && <span className="sub">{String(r.app_name ?? "")}</span>}</> : String(r[k] ?? "")}</td>)}</tr>} />
-                {!rows.items.length && !rows.loading && <tr><td colSpan={cols.length}><Empty icon={filtered ? "search" : "checkCircle"} title={filtered ? "Ничего не найдено" : audit ? "Устаревших версий не найдено" : "В отчёте нет строк"}>
+                {!rows.items.length && !rows.loading && !rows.error && <tr><td colSpan={cols.length}><Empty icon={filtered ? "search" : "checkCircle"} title={filtered ? "Ничего не найдено" : audit ? "Устаревших версий не найдено" : "В отчёте нет строк"}>
                   {filtered ? "Измените фильтр." : audit ? "На учтённых компьютерах версий, подходящих под условие, нет." : "По заданным условиям данных не нашлось."}</Empty></td></tr>}
               </tbody>
             </table>)}

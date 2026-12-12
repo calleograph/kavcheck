@@ -215,7 +215,17 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
     catch (e) { show((e as ApiError).message, "error"); } finally { setSaving(false); }
   };
   const run = async () => { try { await api.vdb.sync(s.key); show("Загрузка поставлена в очередь"); onChanged(); } catch (e) { show((e as ApiError).message, "error"); } };
-  const upload = async (f: File | undefined) => { if (!f) return; try { const r = await api.vdb.upload(f); show(`Файл получен (${Math.round(r.bytes / 1024)} КБ), разбор поставлен в очередь`); onChanged(); } catch (e) { show((e as ApiError).message, "error"); } };
+  const [uploading, setUploading] = useState(false);
+  const upload = async (f: File | undefined) => {
+    if (!f || uploading || (s.key !== "bdu" && s.key !== "eol")) return;
+    if (s.key === "eol" && f.size > 16 * 1024 * 1024) { show("Файл больше 16 МБ", "error"); return; }
+    setUploading(true);
+    try {
+      const r = await api.vdb.upload(f, s.key);
+      show(`Файл получен (${Math.round(r.bytes / 1024)} КБ), разбор поставлен в очередь`); onChanged();
+    } catch (e) { show((e as ApiError).message, "error"); }
+    finally { setUploading(false); }
+  };
   const set = (k: string, v: unknown) => setSt({ ...st, [k]: v });
   const eco = (st.ecosystems as string[] | undefined) ?? [];
   return (
@@ -231,7 +241,7 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         <div><span className="l">Режим</span><b>{s.mode === "full" ? "полная выгрузка, замена после проверки" : "первая загрузка — замена после проверки, затем только изменения"}</b></div>
       </div>
       {s.status === "running" && <div className="alert info" role="status"><span className="spin accent" /><div className="alert-body"><b>Этап:</b> {s.progress ?? "Выполняется загрузка…"}{s.last_started_at && <span className="muted small"> · идёт {Math.max(0, Math.round((Date.now() - new Date(s.last_started_at).getTime()) / 1000))} с</span>}</div></div>}
-      {s.enabled && s.requested && s.status !== "running" && <div className={`alert ${s.requested_at && Date.now() - new Date(s.requested_at).getTime() > 600000 ? "warn" : "info"}`} role="status"><Icon name="clock" /><div className="alert-body">Загрузка в очереди{s.requested_at ? ` с ${dt(s.requested_at)}` : ""}: фоновая служба начнёт её в течение минуты.
+      {s.requested && s.status !== "running" && <div className={`alert ${s.requested_at && Date.now() - new Date(s.requested_at).getTime() > 600000 ? "warn" : "info"}`} role="status"><Icon name="clock" /><div className="alert-body">Загрузка в очереди{s.requested_at ? ` с ${dt(s.requested_at)}` : ""}: фоновая служба начнёт её в течение минуты.
           {s.requested_at && Date.now() - new Date(s.requested_at).getTime() > 600000 ? " Ожидание дольше обычного — проверьте журнал ниже: возможно, служба перезапускается или недоступна." : ""}</div></div>}
       {s.attempts.length > 0 && <details className="disclosure" open={!!s.last_error}><summary>Попытки последней загрузки ({s.attempts.length})</summary>
         <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Канал</th><th>Результат</th><th className="num">Записей</th><th className="num">с</th><th>Причина</th></tr></thead>
@@ -257,6 +267,7 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         {s.key === "oval" && <>
           <OvalFeeds feeds={((st.feeds as { name: string; url: string }[] | undefined) ?? [])} state={s.feed_state ?? {}} onChange={(f) => set("feeds", f)} onFirst={() => { if (!enabled) setEnabled(true); }} />
         </>}
+        {s.key === "eol" && s.upload && <p className="muted small">Для сервера без доступа в интернет перенесите <a href="https://endoflife.date/api/v1/products/full" target="_blank" rel="noopener noreferrer">полный JSON endoflife.date</a> с другого компьютера. Размер до 16 МБ. Проверка файла проходит в фоне, расписание сохраняется.</p>}
         {s.key === "bdu" && <>
           <label>Адрес XML-выгрузки<input className="mono" value={String(st.url ?? "")} onChange={(e) => set("url", e.target.value)} /><span className="help">Если сервер не имеет доступа к сайту БДУ, скачайте выгрузку вручную и загрузите файл ниже.</span></label>
           <label className="check"><input type="checkbox" className="switch" checked={st.verify_tls !== false} onChange={(e) => set("verify_tls", e.target.checked)} /><span className="check-body">Проверять сертификат сайта</span></label>
@@ -265,9 +276,9 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         </>}
         <div className="form-actions">
           <button type="button" className="btn primary" onClick={save} aria-busy={saving} disabled={!dirty}><span>Сохранить</span></button>
-          <button type="button" className="btn" onClick={run} disabled={s.status === "running" || s.requested}><Icon name="refresh" />Обновить сейчас</button>
-          {s.upload && <><input ref={file} type="file" accept=".xml,.zip" hidden onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-            <button type="button" className="btn" onClick={() => file.current?.click()} disabled={s.status === "running"}><Icon name="upload" />Загрузить файл выгрузки</button></>}
+          <button type="button" className="btn" onClick={run} disabled={s.status === "running" || s.requested || uploading}><Icon name="refresh" />Обновить сейчас</button>
+          {s.upload && <><input ref={file} type="file" accept={s.key === "eol" ? ".json,application/json" : ".xml,.zip"} hidden onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+            <button type="button" className="btn" onClick={() => file.current?.click()} disabled={s.status === "running" || s.requested || uploading} aria-busy={uploading}><Icon name="upload" />{s.key === "eol" ? "Загрузить JSON" : "Загрузить файл выгрузки"}</button></>}
           {s.can_restore && <button type="button" className="btn ghost" onClick={() => setConfirm(true)}>Вернуть предыдущую копию</button>}
           {dirty && <span className="badge warn">есть несохранённые изменения</span>}
         </div>

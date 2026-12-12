@@ -24,7 +24,7 @@ MAX_GROUPS = 100_000
 CHAIN = "1.2.840.113556.1.4.1941"
 ATTRS = ["sAMAccountName", "displayName", "cn", "userPrincipalName", "mail", "description", "title", "department", "company", "manager", "info", "userAccountControl",
          "msDS-User-Account-Control-Computed", "pwdLastSet", "accountExpires", "lastLogonTimestamp", "whenCreated", "whenChanged", "lockoutTime", "memberOf", "primaryGroupID",
-         "objectGUID", "objectSid", "servicePrincipalName", "userWorkstations", "adminCount"]
+         "objectGUID", "objectSid", "servicePrincipalName", "userWorkstations", "adminCount", "sIDHistory", "msDS-AllowedToDelegateTo"]
 PRIV_RIDS = {512: "Domain Admins", 518: "Schema Admins", 519: "Enterprise Admins"}
 PRIV_BUILTIN = {"S-1-5-32-544": "Administrators", "S-1-5-32-548": "Account Operators", "S-1-5-32-549": "Server Operators", "S-1-5-32-550": "Print Operators", "S-1-5-32-551": "Backup Operators"}
 PROTECTED_RID = 525
@@ -87,13 +87,15 @@ def account(e: dict, login_attr: str, priv: dict[str, set[str]], protected: set[
     v = F.values(e)
     dn = str(e.get("dn") or "")
     low = dn.lower()
-    uac = F.int_of(v, "userAccountControl") or 0
+    raw_uac = F.int_of(v, "userAccountControl")
+    uac = raw_uac or 0
     comp = F.int_of(v, "msDS-User-Account-Control-Computed")
     pwd_raw = F.first(v, "pwdLastSet")
     locked = bool(comp & F.UAC_LOCKOUT) if comp is not None else bool(F.filetime(F.first(v, "lockoutTime")))
     privileged = sorted(g for g, members in priv.items() if low in members)
-    if F.int_of(v, "primaryGroupID") == 512 and "Domain Admins" not in privileged:
-        privileged.append("Domain Admins")
+    primary = F.int_of(v, "primaryGroupID")
+    if primary in PRIV_RIDS and PRIV_RIDS[primary] not in privileged:
+        privileged.append(PRIV_RIDS[primary])
     member_of = G.member_of(v)
     return {"guid": F.first(v, "objectGUID")[:40], "sid": F.first(v, "objectSid")[:190], "dn": dn, "ou": F.ou_path(dn)[:1000],
             "login": (F.first(v, login_attr) or F.first(v, "sAMAccountName"))[:256], "name": (F.first(v, "displayName") or F.first(v, "cn"))[:300], "upn": F.first(v, "userPrincipalName")[:300],
@@ -103,7 +105,9 @@ def account(e: dict, login_attr: str, priv: dict[str, set[str]], protected: set[
             "must_change": pwd_raw == "0", "pwd_last_set": _dt(F.filetime(pwd_raw)), "expires": _dt(F.filetime(F.first(v, "accountExpires"))),
             "llt": _dt(F.filetime(F.first(v, "lastLogonTimestamp"))), "created": _dt(F.gen_time(F.first(v, "whenCreated"))), "changed": _dt(F.gen_time(F.first(v, "whenChanged"))),
             "groups": [F.cn_of(d) for d in member_of][:200], "group_dns": [d.casefold() for d in member_of], "privileged": privileged,
-            "primary_group_id": F.int_of(v, "primaryGroupID"),
+            "primary_group_id": primary, "uac_known": raw_uac is not None,
+            "sid_history": any(any(raw) for key, (_, raw) in v.items() if key == "sidhistory" or key.startswith("sidhistory;range=")),
+            "delegation_targets": any(any(raw) for key, (_, raw) in v.items() if key == "msds-allowedtodelegateto" or key.startswith("msds-allowedtodelegateto;range=")),
             "group_range_partial": any(name.startswith("memberof;range=") for name in v),
             "protected": None if protected is None else low in protected, "special": sorted(k for k, m in special.items() if low in m),
             "spn": bool(F.many(v, "servicePrincipalName")), "workstations": F.first(v, "userWorkstations")[:300], "admin_count": F.int_of(v, "adminCount") or 0,
@@ -176,6 +180,18 @@ def read_domain(cfg: LdapConfig, *, extra_filter: str = "", admin_groups: list[s
     out.group_membership = "partial" if partial or incomplete or out.truncated or not domain_base else "complete"
     if out.group_membership == "partial":
         out.notes.append("Каталог групп прочитан не полностью. Фильтр исключает только подтверждённое членство.")
+    # LDAP_MATCHING_RULE_IN_CHAIN не учитывает первичную группу и её родителей.
+    for a in out.accounts:
+        keys = set(a["group_keys"])
+        a["privileged_complete"] = out.privileged_groups_complete and out.group_membership == "complete"
+        for sid, name in wanted:
+            if f"sid:{sid}" in keys and name not in a["privileged"]:
+                a["privileged"].append(name)
+        if dom_sid and f"sid:{dom_sid}-{PROTECTED_RID}" in keys:
+            a["protected"] = True
+        elif a["protected"] is False and out.group_membership == "partial" and a["primary_group_id"] != 513:
+            # При неполном каталоге членство через нестандартную первичную группу неизвестно.
+            a["protected"] = None
     progress("контроллеры домена")
     try:
         dcs, _t = C.run_search(cfg, cfg.base_dn, "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))", ["dNSHostName", "cn"], max_n=200)

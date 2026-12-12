@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InvAsset, InvAssetCity, InvCount, InvDoc, InvDocItem, InvLicAssign, InvKscUpdates, InvLicense, InvLocation, InvOsComponent, InvPerson, InvProp, InvRef, utcnow
+from ..models import InvAsset, InvAssetCity, InvCount, InvDoc, InvDocItem, InvLicAssign, InvKscSoftware, InvKscUpdates, InvLicense, InvLocation, InvOsComponent, InvPerson, InvProp, InvRef, utcnow
 from ..search import any_of, column_like
 from ..sql_filters import range_where, utc_date_range
 from ..services.settings import InventorySettings
@@ -138,6 +138,12 @@ async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySe
     if (component := column_like(InvOsComponent.name, f.installed_component)) is not None:
         matches = [select(InvOsComponent.asset_id).where(InvOsComponent.asset_id == InvAsset.id,
                    InvOsComponent.kind != "assessment", InvOsComponent.state == "present", component).exists()]
+        # Проверяем каждое имя отдельно. Маска не должна совпадать поперёк двух продуктов или по номеру версии.
+        keys = (func.jsonb_object_keys(InvKscSoftware.products).table_valued("key").render_derived()
+                if db.bind.dialect.name == "postgresql" else func.json_each(InvKscSoftware.products).table_valued("key"))
+        names = select(keys.c.key).where(column_like(keys.c.key, f.installed_component)).correlate(InvKscSoftware)
+        matches.append(and_(InvAsset.ksc_link.in_(("auto", "confirmed")), select(InvKscSoftware.host_id).where(
+            InvKscSoftware.source_id == InvAsset.ksc_source_id, InvKscSoftware.host_id == InvAsset.ksc_host_id, names.exists()).exists()))
         article = f.installed_component.strip().upper()
         if re.fullmatch(r"KB[0-9]{4,10}", article):
             matches.append(and_(InvAsset.ksc_link.in_(("auto", "confirmed")), select(InvKscUpdates.host_id).where(

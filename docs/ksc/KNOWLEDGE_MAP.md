@@ -10,6 +10,8 @@
 |---|---|---|---|---|
 | Компьютеры с программой нужной версии (например PHP) | [SOFTWARE.md](SOFTWARE.md), [ALGORITHMS.md](ALGORITHMS.md) | `hst_inventory_products` (`wstrDisplayName`, `wstrDisplayVersion`, `wstrPublisher`, `nPlatformTypeMask`), `hst_inventory_hstprds` (`nHostId`, `nProduct`, `bDeleted`, `tmInstallDate`), `v_akpub_host` | `i.nProduct = p.nId AND i.bDeleted = 0`; `h.nId = i.nHostId` | `PRODUCTS_*`, `INSTALLS_BY_PRODUCTS`, `HOSTS_BY_IDS` |
 | Реестр приложений как в консоли | [SOFTWARE.md](SOFTWARE.md) | `hst_inventory_products`; «Количество» = число установок с `bDeleted = 0` | — | `PRODUCTS_PAGE`, `INSTALL_COUNTS` |
+| Системное ПО Windows в инвентаризации | [SOFTWARE.md](SOFTWARE.md) | `hst_inventory_products`, `hst_inventory_hstprds`, `v_akpub_host` | Действующие регистрации по идентификатору устройства, с проверкой платформы | `windows_software` |
+| Установленные KB в инвентаризации | [VULNERABILITIES.md](VULNERABILITIES.md) | `v_akpub_wus_upd_host_state_vuln`, `v_akpub_wus_upd_revision_vuln` | `nRevisionID`, источник Windows Updates, состояние 5 или 7 | `installed_windows_updates` |
 | Всё ПО одного компьютера | [SOFTWARE.md](SOFTWARE.md) | `v_akpub_application` (`wstrBuild` — версия) | `a.nHostId = h.nId` | `SOFTWARE_ON_HOST` |
 | Список компьютеров, последняя активность | [DEVICES.md](DEVICES.md) | `v_akpub_host`: `tmLastNagentConnected`, `tmLastVisible`, `tmLastInfoUpdate`, `nStatus`, `bIsSlaveServer`, `nIp` | `g.nId = h.nGroup` | `HOSTS_PAGE`, `HOST_ONE` |
 | Группы администрирования, путь группы | [DEVICES.md](DEVICES.md) | `v_akpub_adm_group` (`nId`, `wstrName`, `nParentId`) | рекурсия по `nParentId` в коде | `GROUPS_ALL` |

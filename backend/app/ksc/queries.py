@@ -344,3 +344,16 @@ JOIN dbo.v_akpub_wus_upd_revision_vuln r ON r.nRevisionID = s.nRevisionID
 WHERE s.nHostID IN ({ids_list(ids)}) AND s.nSource = 1 AND s.nInstallState IN (5,7)
 AND r.strMSKB IS NOT NULL AND s.nID > %(cursor)s
 ORDER BY s.nID OFFSET 0 ROWS FETCH NEXT %(n)s ROWS ONLY"""
+
+
+def windows_software(ids):
+    """Реальные регистрации программ Windows. Параметр publisher отсекает стороннее ПО до передачи."""
+    return f"""SELECT i.nId AS cursor_id, i.nHostId AS host_id, p.wstrDisplayName AS name, p.wstrDisplayVersion AS version
+FROM dbo.hst_inventory_hstprds i
+JOIN dbo.hst_inventory_products p ON p.nId = i.nProduct
+JOIN dbo.v_akpub_host h ON h.nId = i.nHostId
+WHERE i.nHostId IN ({ids_list(ids)}) AND i.bDeleted = 0 AND p.bFakeApp = 0
+AND h.nPlatformType = 2 AND (p.nPlatformTypeMask & 1) = 1
+AND (p.wstrPublisher LIKE %(publisher)s OR p.wstrDisplayName LIKE %(publisher)s)
+AND i.nId > %(cursor)s
+ORDER BY i.nId OFFSET 0 ROWS FETCH NEXT %(n)s ROWS ONLY"""

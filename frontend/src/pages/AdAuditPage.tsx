@@ -234,7 +234,7 @@ export default function AdAuditPage({ ctx }: { ctx: Ctx }) {
         {tab === "policy" && <PolicyView st={st} onSaved={load} />}
         {tab === "runs" && <RunsView include={include} current={run || latest.id} onPick={(id) => setSp((p) => { if (id === latest.id) p.delete("run"); else p.set("run", id); p.set("tab", "overview"); return p; })} />}
       </>}
-      {acc && <AccountPanel guid={acc} {...auditScope} onClose={() => setAcc(null)} onChanged={load} onCatalog={(g) => { setAcc(null); setAdSel({ t: "u", ref: g }); go("catalog"); }} />}
+      {acc && <AccountPanel checks={st?.checks} guid={acc} {...auditScope} onClose={() => setAcc(null)} onChanged={load} onCatalog={(g) => { setAcc(null); setAdSel({ t: "u", ref: g }); go("catalog"); }} />}
       {report && <QuickReportPanel kind="quick_adaudit" title={report.title} lede={report.params.view === "logons" ? "События Windows, наблюдения KSC и отметки AD по текущим фильтрам." : report.params.view === "parallel" ? "Одновременные сеансы и серии наблюдений по текущему отбору." : "Отчёт по сохранённой проверке домена: учётные записи, даты, основания, категория, статус и решения администратора"} params={report.params}
         options={{}} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(null)} />}
       {toast}
@@ -285,6 +285,31 @@ function Workload({ data, show }: { data: NonNullable<AdState["workload"]>; show
   </div>;
 }
 
+function Advice({ code, checks }: { code: string; checks: AdState["checks"] }) {
+  const hint = checks?.find(item => item.code === code)?.advice;
+  return hint ? <details className="ada-advice small"><summary>Что проверить</summary>{hint}</details> : null;
+}
+
+function RuleGuide({ st, show }: { st: AdState; show: (code: string) => void }) {
+  const run = st.viewed ?? st.latest;
+  if (!st.checks?.length || !run) return null;
+  const supported = run.coverage?.extended_checks;
+  const totals = new Map(st.by_code.map(row => [row.code, row.total]));
+  return <details className="card ada-guide">
+    <summary>Правила аудита · {st.checks.length}{!supported && <span className="badge warn">Есть новые правила</span>}</summary>
+    <p className="small muted">Число открывает все замечания по правилу, включая согласованные исключения. Отсутствие замечаний не гарантирует, что каталог вернул все атрибуты.</p>
+    {!supported && <p className="small warn-text">Этот снимок сделан до расширения аудита. Запустите новую проверку или дождитесь проверки по расписанию.</p>}
+    {st.checks.map(item => {
+      const n = totals.get(item.code);
+      return <div key={item.code} className="ada-rule">
+        <details className="ada-advice"><summary>{item.title}</summary><p className="small">{item.advice}</p></details>
+        {n ? <button className="link-btn" aria-label={`Все замечания · ${item.title} · ${n}`} onClick={() => show(item.code)}>{num(n)}</button>
+          : <span className="small muted">{item.extended && !supported?.includes(item.code) ? "Новый запуск" : "—"}</span>}
+      </div>;
+    })}
+  </details>;
+}
+
 function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: (t: Tab, x?: Record<string, string>) => void; report: (r: Report) => void }) {
   const { include } = scope;
   const r = st.viewed ?? st.latest;
@@ -305,6 +330,7 @@ function Overview({ st, go, report, ...scope }: AuditScope & { st: AdState; go: 
       </div>
       <div className="split ada-split">
         <div className="ada-side">
+        <RuleGuide st={st} show={code => go("findings", { code, decision: "all" })} />
         <div className="card">
           <div className="card-head"><h2>Что требует внимания</h2><div className="spacer" />
             {st.previous && <button className="btn mini" onClick={() => go("findings", { gone: "1" })}>Устранено за период · {num(v("fixed_since_prev"))}</button>}
@@ -433,7 +459,8 @@ function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, o
   const list = useInfinite<AdFinding>(`ada-f:${run}`, [applied, code, severity, status, cat, decision, carried, fresh, reopened, gone, ou, astate, run, include, exclude, excludeOus, columns.key, sort, desc], (offset, limit) =>
     api.adaudit.findings({ run: run || undefined, ...filter, exclude_group: exclude, exclude_ou: excludeOus, sort, desc, offset, limit }) as unknown as Promise<Chunk<AdFinding>>);
   const toggle = (k: string) => setSel((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]));
-  const title = st.by_code.find((c) => c.code === code)?.title;
+  const options = gone && st.checks ? st.checks : st.by_code;
+  const title = options.find((c) => c.code === code)?.title;
   const keys = list.items.filter((f) => f.guid).map((f) => f.key); const allSel = keys.length > 0 && keys.every((k) => sel.includes(k));
   return (
     <>
@@ -451,7 +478,7 @@ function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, o
             <option value="unresolved">Не решённые</option><option value="all">Все</option><option value="open">Без решения</option><option value="in_progress">В работе</option><option value="exception">Исключения</option><option value="fixed">Отмечены устранёнными</option><option value="gone">Устранены с прошлой проверки</option></select></label>
         </>}
         more={<>
-          <label className="field">Замечание<select value={code} onChange={(e) => set("code", e.target.value)}><option value="">Все</option>{code && !title && <option value={code}>Нет в текущей выборке</option>}{st.by_code.map((c) => <option key={c.code} value={c.code}>{c.title}</option>)}</select></label>
+          <label className="field">Замечание<select value={code} onChange={(e) => set("code", e.target.value)}><option value="">Все</option>{code && !title && <option value={code}>Нет в текущей выборке</option>}{options.map((c) => <option key={c.code} value={c.code}>{c.title}</option>)}</select></label>
           <label className="field">Важность<select value={severity} onChange={(e) => set("severity", e.target.value)}><option value="">Любая</option><option value="high">Критическая и высокая</option><option value="critical">Критическая</option><option value="high_only">Высокая</option><option value="medium">Средняя</option><option value="low">Низкая</option></select></label>
           <label className="field">Категория<select value={cat} onChange={(e) => set("finding_category", e.target.value)}><option value="">Все</option>{(Object.keys(CAT_RU) as AdCategory[]).map((k) => <option key={k} value={k}>{CAT_RU[k]}</option>)}</select></label>
           <OuField value={ou} onChange={(v) => set("ou", v)} run={run} include={include} exclude={exclude} />
@@ -491,7 +518,7 @@ function FindingsView({ st, run, include, exclude, excludeOus, setExcludedOus, o
                 <td>{f.guid ? <button type="button" className="link-btn strong-link" onClick={() => onOpen(f.guid)}>{f.login}</button> : <b>{f.login}</b>}{f.name && f.name !== f.login && <span className="sub">{f.name}</span>}
                   {f.guid && <OuSub ou={f.ou} onPick={(v) => set("ou", v)} />}{f.acc_state && f.acc_state !== "активна" && <span className="sub small muted">{f.acc_state}</span>}</td>
                 <td className="hide-sm small">{f.category_ru}</td>
-                <td className="ada-basis"><b>{f.title}</b><span className="sub small">{f.basis}</span></td>
+                <td className="ada-basis"><b>{f.title}</b><span className="sub small">{f.basis}</span><Advice code={f.code} checks={st.checks} /></td>
                 <td className="hide-md small nowrap">{fmtDate(f.first_seen)}{f.runs_n > 1 && <span className="sub warn-text">{f.runs_n}-я проверка подряд</span>}</td>
                 <td>{f.guid ? <DecisionBadge d={f.decision} /> : <button type="button" className="link-btn small" onClick={() => report({ title: "Состояние пароля KRBTGT", params: { view: "krbtgt" } })}>Отчёт</button>}</td>
               </tr>))}</tbody>
@@ -886,12 +913,12 @@ function RunsView({ current, include, onPick }: { current: string; include: bool
 }
 
 /** Карточка учётной записи: выводы сверху (категория, состояние, замечания с решениями), подробности — ниже: пароль, вход, привилегии, события, история по проверкам. */
-function AccountPanel({ guid, run, include, exclude, excludeOus, onClose, onChanged, onCatalog }: AuditScope & { guid: string; onClose: () => void; onChanged: () => void; onCatalog: (guid: string) => void }) {
+function AccountPanel({ checks, guid, run, include, exclude, excludeOus, onClose, onChanged, onCatalog }: AuditScope & { checks: AdState["checks"]; guid: string; onClose: () => void; onChanged: () => void; onCatalog: (guid: string) => void }) {
   const [c, setC] = useState<AdAccountCard | null>(null); const [err, setErr] = useState("");
   const [deciding, setDeciding] = useState<AdFinding | null>(null);
   const [catEdit, setCatEdit] = useState(false); const [newCat, setNewCat] = useState<AdCategory | "">(""); const [note, setNote] = useState("");
   const [toast, show] = useToast();
-  const load = useCallback(() => api.adaudit.account(guid, run || undefined, include, exclude, excludeOus).then(setC).catch((e) => setErr((e as ApiError).message)), [guid, run, include, exclude, excludeOus]);
+  const load = useCallback(() => api.adaudit.account(guid, run || undefined, include, exclude, excludeOus).then(data => { setC(data); setErr(""); }).catch((e) => setErr((e as ApiError).message)), [guid, run, include, exclude, excludeOus]);
   useEffect(() => { setC(null); void load(); }, [load]);
   const saveCat = async (cat: AdCategory | null) => { try { await api.adaudit.category(guid, cat, note); show(cat ? "Категория назначена: применится со следующей проверки" : "Категория снова определяется правилами"); setCatEdit(false); void load(); } catch (e) { show((e as ApiError).message, "error"); } };
   const op = c?.pwd_op;
@@ -927,6 +954,7 @@ function AccountPanel({ guid, run, include, exclude, excludeOus, onClose, onChan
             <div className="row"><SevBadge s={f.severity} /><b>{f.title}</b>{f.status === "review" && <span className="badge">требует проверки</span>}<div className="spacer" /><DecisionBadge d={f.decision} />
               <button type="button" className="btn mini" onClick={() => setDeciding(deciding?.key === f.key ? null : f)}>Решение</button></div>
             <p className="small">{f.basis}</p>
+            <Advice code={f.code} checks={checks} />
             <p className="muted small">Впервые обнаружено {fmtDate(f.first_seen)}{f.runs_n > 1 ? `, ${f.runs_n}-я проверка подряд` : ""}{f.decision?.comment ? ` · ${f.decision.comment}` : ""}</p>
             {deciding?.key === f.key && <DecisionForm keys={[f.key]} init={f.decision} onCancel={() => setDeciding(null)} onDone={() => { setDeciding(null); void load(); onChanged(); }} />}
           </li>))}</ul>}

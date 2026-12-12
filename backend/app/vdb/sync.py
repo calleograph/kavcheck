@@ -84,9 +84,13 @@ class VdbSync:
         outcome = ["success", None]
         try:
             async with self._sm() as db:
-                row = await db.get(VdbSource, key)
+                row = await db.get(VdbSource, key, with_for_update=True)
                 if row is None:
                     return False
+                # Если файл поставили в очередь между выбором задач и захватом аренды, он приоритетнее расписания.
+                queued = upload_path(self._settings, key)
+                if file is None and row.requested_at and queued.exists():
+                    trigger, file = "file", queued
                 settings, cursor = dict(row.settings or {}), dict(row.cursor or {})
                 secret = self._svc.decrypt(row.secret_enc, f"vdb.{key}") if row.secret_enc else ""
                 row.status, row.last_started_at, row.progress, row.requested_at = "running", utcnow(), "запуск", None
@@ -105,21 +109,26 @@ class VdbSync:
                     await db2.execute(update(VdbSource).where(VdbSource.key == key).values(progress=text[:300]))
                     await db2.commit()
 
-            ctx = S.RunCtx(self._sm, key, settings, secret, cursor, http, progress, file=file, sleep=self._sleep, data_dir=Path(self._settings.data_dir), has_data=has_data, generation=generation, force=trigger == "manual")
-            error = ""
-            try:
-                await S.SOURCES[key](ctx)
-            except (FetchError, store.IntegrityError) as exc:
-                error = str(exc)
-            except Exception as exc:  # noqa: BLE001
-                log.exception("Сбой загрузки источника %s", key)
-                error = f"Внутренняя ошибка: {type(exc).__name__}"
-                await ctx.discard()
-            finally:
-                ctx.cleanup()
-                await http.close()
-            ms = int((time.perf_counter() - started) * 1000)
             async with self._sm() as db:
+                ctx = S.RunCtx(self._sm, key, settings, secret, cursor, http, progress, file=file, sleep=self._sleep, data_dir=Path(self._settings.data_dir), has_data=has_data, generation=generation, force=trigger == "manual", publish_db=db)
+                error = ""
+                try:
+                    await S.SOURCES[key](ctx)
+                except (FetchError, store.IntegrityError) as exc:
+                    error = str(exc)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("Сбой загрузки источника %s", key)
+                    error = f"Внутренняя ошибка: {type(exc).__name__}"
+                    await ctx.discard()
+                finally:
+                    ctx.cleanup()
+                    await http.close()
+                ms = int((time.perf_counter() - started) * 1000)
+                if error:
+                    await db.rollback()
+                await lease.fence(db)
+                if file == queued:
+                    queued.unlink(missing_ok=True)
                 row = await db.get(VdbSource, key)
                 if ctx.new_cursor is not None:
                     row.cursor = {**(row.cursor or {}), **ctx.new_cursor} if not error or "pub_loaded_until" in ctx.new_cursor else row.cursor
@@ -132,10 +141,8 @@ class VdbSync:
                         from ..models import OvalDef  # noqa: PLC0415
 
                         row.records = int((await db.execute(select(func.count()).select_from(OvalDef))).scalar_one())
-                    elif S.INFO[key].get("own_store"):                  # источник со своими таблицами (endoflife.date): число продуктов
-                        from ..eol.sync import count as eol_count  # noqa: PLC0415
-
-                        row.records = await eol_count(self._sm)
+                    elif key == "eol":
+                        row.records = ctx.fetched or row.records  # 304 сохраняет количество последней успешной загрузки
                     else:
                         row.records = int((await db.execute(select(func.count()).select_from(VdbRecord).where(VdbRecord.source == key, VdbRecord.generation == row.active_generation))).scalar_one())
                 row.last_duration_ms = ms
@@ -192,11 +199,7 @@ class VdbSync:
                     todo.append((r.key, "manual" if r.requested_at else "schedule"))
             await db.commit()
         for key, trig in todo:
-            up = upload_path(self._settings, key)
-            file = up if trig == "manual" and up.exists() else None
-            await self.run_source(key, "file" if file else trig, file=file)
-            if file is not None:
-                file.unlink(missing_ok=True)
+            await self.run_source(key, trig)
 
     async def upgrade_scores(self) -> int:
         async with self._sm() as db:

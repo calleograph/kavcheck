@@ -114,6 +114,8 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
             "requested": bool(st.get("requested")), "next_run": st.get("next_run") if cfg.enabled else None, "schedule": {"enabled": cfg.enabled, "day": cfg.day_of_month, "time": cfg.schedule_time, "timezone": cfg.timezone},
             "import": {"at": _iso(imp.at), "by": imp.by, "file_name": imp.file_name, "events": imp.events, "added": imp.added, "dcs": imp.dcs} if imp else None,
             "krbtgt": krbtgt,
+            "checks": [{"code": key, "title": title, "advice": K.ADVICE[key], "extended": key in K.EXTENDED}
+                       for key, title in {**K.CHECK_RU, KR.CODE: KR.TITLE}.items()],
             "open": sum(workload["severity"].values()) if current else None, "exceptions": workload["exception"] if current else None,
             "workload": workload, "carried": carried, "by_code": by_code, "policy": cfg.model_dump(include=AS.POLICY_FIELDS), "can_admin": su.is_admin}
 

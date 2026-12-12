@@ -298,7 +298,7 @@ class AdAuditService:
             run.stats = {**ev.stats, "fixed_since_prev": gone, "new_since_prev": sum(1 for f in ev.findings if f"{f['guid']}:{f['code']}" not in carry), "prev_run": str(prev) if prev else None}
             run.stats = {**run.stats, "active_scope": await Q.stats(db, run)}
             run.group_catalog = got.group_catalog
-            run.coverage = {"dcs": got.dcs, "dc_logon_ok": got.dc_ok, "privileged_groups_complete": got.privileged_groups_complete,
+            run.coverage = {"extended_checks": list(K.EXTENDED), "dcs": got.dcs, "dc_logon_ok": got.dc_ok, "privileged_groups_complete": got.privileged_groups_complete,
                             "group_membership": got.group_membership,
                             "logs": {k: [a.isoformat(), b.isoformat()] for k, (a, b) in cov.dcs.items()}, "logs_missing": cov.missing(),
                             "window": [x.isoformat() for x in cov.window()] if cov.window() else None,

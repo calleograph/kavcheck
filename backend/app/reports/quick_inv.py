@@ -24,7 +24,7 @@ from ..services.resources import RES
 from .quick import Ctx, col, metric
 from .quick_inventory_geo import ADDRESS_SCOPE, observation_tables, rules_table, table
 
-OS_KINDS = {"package": "Пакеты Windows", "assessment": "Оценка по CVE", "feature": "Роли и компоненты", "service": "Службы", "os": "Операционная система", "kb": "Обновления KB", "package": "Пакеты обслуживания Windows", "file": "Системные файлы"}
+OS_KINDS = {"software": "Системное ПО KSC", "assessment": "Оценка по CVE", "feature": "Роли и компоненты", "service": "Службы", "os": "Операционная система", "kb": "Обновления KB", "package": "Пакеты обслуживания Windows", "file": "Системные файлы"}
 OS_STATES = {"present": "Присутствует", "absent": "Отсутствует", "unknown": "Нет сведений"}
 OS_COLUMNS = {"kind": "Раздел", "name": "Компонент", "state": "Наличие компонента", "version": "Версия", "status": "Состояние", "start_type": "Тип запуска"}
 
@@ -73,7 +73,7 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
 
 def _cond(p: dict) -> list[dict]:
     out = []
-    labels = {"possible_cve": "Возможная подверженность по снимку Windows", "installed_component": "Установленный компонент Windows или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
+    labels = {"possible_cve": "Возможная подверженность по снимку Windows", "installed_component": "Компонент Windows, системное ПО KSC или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
               "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "city_q": "Учётный город",
               "resp_q": "Ответственный", "warranty_from": "Гарантия с", "warranty_to": "Гарантия по",
               "cls": "Классы", "st": "Состояние", "warranty": "Гарантия", "ksc": "Связь с KSC", "role": "Роль сотрудника"}
@@ -493,6 +493,8 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             notes = ["Охват сбора по разделам. Состояние «Отсутствует» требует явного результата проверки."]
             coverage = {"ok": "собрано", "partial": "частично", "unknown": "нет сведений"}
             notes.extend(f"{OS_KINDS[k]} — {coverage[v]}." for k, v in result["sections"].items())
+            if read_at := result.get("software_read_at"):
+                notes.append(f"Реестр ПО KSC прочитан {read_at}. Регистрация пакета не подтверждает включение роли или запуск службы.")
             if "msrc_catalog_at" in result:
                 if catalog := result["msrc_catalog_at"]:
                     notes.append(f"Каталог бюллетеней Microsoft от {catalog}.")

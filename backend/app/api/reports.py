@@ -2,6 +2,7 @@
 экспорт CSV/XLSX, отмена, повтор, шаблоны, сохранённые проверки версий."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -20,10 +21,8 @@ from ..db import xact_lock
 from ..inventory.core import Access, access_for
 from ..inventory.query import REPORTS_WITH_DOCUMENT_SCOPE
 from ..ksc import versions
-from ..search import any_field
 from ..models import AuditCheck, KscSource, ReportJob, ReportTemplate, utcnow
-from ..reports import audit, quick
-from ..reports.export import read_all_jsonl
+from ..reports import audit, quick, rows as report_rows
 from ..reports.runner import job_dir
 from ..services.audit import write_audit
 from .employee_protection import allowed as employee_allowed, require_allowed as require_employee_protection
@@ -363,51 +362,34 @@ async def get_job(job_id: uuid.UUID, request: Request, su: SessionUser = Depends
 
 _SEARCH_KEYS = {"source_name", "name", "fqdn", "ip", "os", "app_name", "app_version", "group", "program", "host", "threat", "cve", "kla_id", "product",
                 "installed_version", "problems", "av", "type_ru", "target", "user", "object", "employee", "device", "login", "department"}
-_ROWS_CACHE: dict[str, tuple[int, list[dict]]] = {}
-
-
-def _job_rows(p: Path) -> list[dict]:
-    """Строки отчёта из файла; последний прочитанный отчёт держится в памяти (порции прокрутки не перечитывают файл)."""
-    key, stamp = str(p), p.stat().st_mtime_ns
-    got = _ROWS_CACHE.get(key)
-    if got and got[0] == stamp:
-        return got[1]
-    rows = read_all_jsonl(p)
-    if len(_ROWS_CACHE) >= 3:
-        _ROWS_CACHE.pop(next(iter(_ROWS_CACHE)))
-    _ROWS_CACHE[key] = (stamp, rows)
-    return rows
-
-
+_ROW_READERS = asyncio.Semaphore(2)
 SORTABLE = {"name", "program", "app_version", "compared_version", "source", "ip", "os", "last_connected", "days_since_connection", "group", "app_name", "activity", "target_version"}
 
 
 @router.get("/{job_id}/rows")
 async def job_rows(job_id: uuid.UUID, request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), q: str = Query("", max_length=200),
-                   source: str = Query("", max_length=200), program: str = Query("", max_length=300), sort: str = Query("", max_length=40), desc: bool = False,
+                   source: str = Query("", max_length=200), program: str = Query("", max_length=300), sort: str = Query("", max_length=200), desc: bool = False,
+                   field: str = Query("", max_length=200),
                    su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Строки отчёта: фильтры по тексту, источнику и программе, сортировка по столбцу — на сервере."""
     j = await _job(db, job_id, su, request)
     if j.status != "done":
         raise HTTPException(status_code=409, detail="Отчёт ещё не сформирован")
     p: Path = job_dir(request.app.state.settings, j.id) / "rows.jsonl"
-    if not p.exists():
-        raise HTTPException(status_code=410, detail="Файлы отчёта удалены по сроку хранения")
-    rows = list(_job_rows(p))
-    if source:
-        rows = [r for r in rows if r.get("source") == source]
-    if program:
-        rows = [r for r in rows if r.get("program") == program]
-    if (hit := any_field(q)):
-        rows = [r for r in rows if hit(*(v for k, v in r.items() if isinstance(v, (str, int)) and k in _SEARCH_KEYS))]
-    if sort in SORTABLE or (sort and rows and sort in rows[0]):
-        if sort in ("app_version", "compared_version"):
-            rows.sort(key=lambda r: versions.sort_key(str(r.get(sort) or "0")), reverse=desc)
-        elif sort == "days_since_connection" or all(isinstance(r.get(sort), (int, float)) or r.get(sort) is None for r in rows):
-            rows.sort(key=lambda r: (r.get(sort) is None, r.get(sort) or 0), reverse=desc)
-        else:
-            rows.sort(key=lambda r: str(r.get(sort) or "").lower(), reverse=desc)
-    return {"items": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit}
+    tables = (j.summary or {}).get("tables") or []
+    columns = {c["key"] for c in tables[0]["columns"]} if tables else set()
+    # Новые отчёты ищем по столбцам основной таблицы. У прежних нет описания столбцов.
+    keys = columns or (_SEARCH_KEYS | SORTABLE)
+    if field and field not in keys:
+        raise HTTPException(status_code=422, detail="Столбец отсутствует в отчёте")
+    try:
+        async with _ROW_READERS:
+            return await asyncio.to_thread(report_rows.page, p, offset=offset, limit=limit, q=q, keys=frozenset([field] if field else keys),
+                                           source=source, program=program, sort=sort if sort in keys else "", desc=desc)
+    except FileNotFoundError:
+        raise HTTPException(status_code=410, detail="Файлы отчёта удалены по сроку хранения") from None
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось прочитать или отсортировать отчёт. Проверьте доступность хранилища и свободное место.") from None
 
 
 @router.get("/{job_id}/download/{fmt}")

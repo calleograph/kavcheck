@@ -139,3 +139,67 @@ async def test_report_waiting_for_a_slot_is_not_requeued_and_cancel_wins(client,
     assert calls == [] and (await client.get(f"/api/v1/reports/{job['id']}")).json()["status"] == "cancelled"
     await runner._set(uuid.UUID(job["id"]), status="done")                                   # итог выполнения не затирает отмену
     assert (await client.get(f"/api/v1/reports/{job['id']}")).json()["status"] == "cancelled"
+
+
+async def test_saved_report_column_search_and_paging(client, app, monkeypatch):
+    from app.reports import rows
+    from app.reports.export import write_jsonl
+
+    monkeypatch.setattr(rows, "_SORT_CHUNK", 2)  # в том числе слияние отсортированных порций
+    await login(client, "admin", "Admin-Passw0rd-123")
+    job_id = uuid.uuid4()
+    columns = [{"key": k, "title": k} for k in ("serial", "inv_no", "cost", "app_version")]
+    async with app.state.session_maker() as db:
+        db.add(ReportJob(id=job_id, source_name="Учёт", kind="quick_inv", title="Тестовый реестр", params={"view": "registry"},
+                         status="done", summary={"tables": [{"columns": columns}]}))
+        await db.commit()
+    folder = job_dir(app.state.settings, job_id)
+    folder.mkdir(parents=True)
+    file = folder / "rows.jsonl"
+    write_jsonl(file, [
+        {"serial": "ТСТ-1", "inv_no": "A", "cost": 20, "app_version": "1.10", "note": "Скрытый текст"},
+        {"serial": "ТСТ-2", "inv_no": "B", "cost": 5, "app_version": "1.2"},
+        {"serial": "C", "inv_no": "ТСТ-3", "cost": 10, "app_version": "2.0"},
+    ])
+    url = f"/api/v1/reports/{job_id}/rows"
+
+    async def page(**params):
+        response = await client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert (await page(q="тст-*"))["total"] == 3
+    assert (await page(q="Скрытый"))["total"] == 0
+    assert (await client.get(url, params={"field": "note", "q": "Скрытый"})).status_code == 422
+    second = await page(q="тст", field="serial", sort="cost", offset=1, limit=1)
+    assert second["total"] == 2 and second["items"][0]["serial"] == "ТСТ-1"
+    assert (await page(sort="app_version", limit=1))["items"][0]["serial"] == "ТСТ-2"
+    assert (await page(sort="cost", desc=True, limit=1))["items"][0]["cost"] == 20
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    assert (await client.get(url)).status_code == 404
+    await login(client, "admin", "Admin-Passw0rd-123")
+    write_jsonl(file, [{"serial": "C"}])
+    assert (await page(q="тст-*"))["total"] == 0
+    file.unlink()
+    assert (await client.get(url)).status_code == 410
+
+
+def test_saved_report_beyond_half_million_reads_only_page(tmp_path, monkeypatch):
+    from app.reports import rows
+
+    path = tmp_path / "rows.jsonl"
+    with path.open("wb") as stream:
+        for _ in range(500):
+            stream.write(b'{"n":1}\n' * 1000)
+        stream.write(b'{"n":2}\n')
+    parsed = []
+    loads = rows.json.loads
+
+    def counted(line):
+        parsed.append(line)
+        return loads(line)
+
+    monkeypatch.setattr(rows.json, "loads", counted)
+    result = rows.page(path, offset=500000, limit=1, q="", keys=frozenset({"n"}), source="", program="", sort="", desc=False)
+    assert result["total"] == 500001 and result["items"] == [{"n": 2}]
+    assert len(parsed) == 1
