@@ -42,6 +42,15 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
   const reportIds = prefs?.reports ?? DEFAULT_REPORTS[role];
   const reports = reportIds.map((id) => QUICK_REPORTS.find((r) => r.id === id)).filter((r): r is QuickReportDef => !!r && roleOk(r.roles, role));
   const hidden = prefs?.hidden ?? [];
+  const [revision, retry] = useState(0);
+  const [history, setHistory] = useState<Job[] | null>();
+  useEffect(() => {
+    let active = true;
+    setHistory(undefined);
+    api.reports.list(false).then(r => { if (active) setHistory(r.items); })
+      .catch(() => { if (active) setHistory(null); });
+    return () => { active = false; };
+  }, [revision]);
   const [edit, setEdit] = useState(false);
   const [picker, setPicker] = useState<"items" | "reports" | null>(null);
   const [panel, setPanel] = useState<QuickReportDef | null>(null);
@@ -79,7 +88,7 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
 
       <div className="qa-cols">
         <div className="qa-main">
-          <Attention ctx={ctx} hidden={hidden} edit={edit} onHide={(id, on) => { const c = current(); save({ ...c, hidden: on ? [...new Set([...c.hidden, id])] : c.hidden.filter((x) => x !== id) }); }} />
+          <Attention ctx={ctx} history={history} revision={revision} retry={() => retry(n => n + 1)} hidden={hidden} edit={edit} onHide={(id, on) => { const c = current(); save({ ...c, hidden: on ? [...new Set([...c.hidden, id])] : c.hidden.filter((x) => x !== id) }); }} />
           <div className="qa-head mt"><h2>Частые действия</h2>{edit && <button type="button" className="btn mini" onClick={() => setPicker("items")}><Icon name="plus" size={14} />Добавить</button>}</div>
           {!items.length ? <p className="muted small">Здесь пока ничего нет. {edit ? "Нажмите «Добавить»." : "Нажмите «Настроить панель», чтобы собрать свой набор."}</p> :
             <ul className="qa-grid" aria-label="Частые действия">
@@ -118,7 +127,7 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
             </ul>}
           {saved && <p className="muted small mt-sm" role="status">{saved}</p>}
         </div>
-        <aside className="qa-side"><Sources ctx={ctx} /><Recent ctx={ctx} /><Reports ctx={ctx} /></aside>
+        <aside className="qa-side"><Sources ctx={ctx} /><Recent ctx={ctx} history={history ?? []} /><Reports ctx={ctx} jobs={history?.slice(0, 5) ?? []} /></aside>
       </div>
 
       <footer className="qa-footer muted small">
@@ -161,15 +170,15 @@ function Picker({ kind, ctx, have, onPick, onClose }: { kind: "items" | "reports
 }
 
 /** «Требует внимания»: каждая плитка — выборка с переходом; источники данных независимы, сбой одного не прячет остальные. */
-function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; edit: boolean; onHide: (id: string, on: boolean) => void }) {
+function Attention({ ctx, history, revision, retry, hidden, edit, onHide }: { ctx: Ctx; history?: Job[] | null; revision: number; retry: () => void; hidden: string[]; edit: boolean; onHide: (id: string, on: boolean) => void }) {
   const role = ctx.me.user.role as Role;
   const days = ctx.me.activity_days;
   const scope = ctx.all ? "all" : ctx.current?.id;
   const scopeKey = ctx.all ? ctx.sources.map((s) => s.id).sort().join(",") : scope;
   const [coverage, setCoverage] = useState<{ key: string | undefined; result?: OverviewAttention } | null>(null);
   const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string; scope: string }>("attention-hosts");
-  const [other, setOther] = useState<Tile[] | null>(null);
-  const [unowned, setUnowned] = useState<{ key: string; total: number } | null>(null);
+  const [manual, setManual] = useState<number | null>();
+  const [unowned, setUnowned] = useState<{ key: string; total: number | null } | null>(null);
   const canReport = role !== "viewer";
   const inventorySource = ctx.all ? undefined : ctx.current?.id;
   const inventoryKey = `${ctx.me.user.id}:${role}:${scopeKey ?? ""}`;
@@ -180,37 +189,24 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
       .then((result) => { if (alive) setCoverage({ key: scopeKey, result }); })
       .catch(() => { if (alive) setCoverage({ key: scopeKey }); });
     return () => { alive = false; };
-  }, [scope, scopeKey, days]);
+  }, [scope, scopeKey, days, revision]);
   useEffect(() => {
     let alive = true;
-    setOther(null);
-    const jobs: Promise<Tile[]>[] = [api.reports.list(false).then((r) => {
-      const tiles: Tile[] = [];
-      const run = r.items.filter((j: Job) => j.status === "queued" || j.status === "running");
-      const fail = r.items.filter((j: Job) => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 86_400_000);
-      if (run.length) tiles.push({ id: "job-run", label: "Отчёты в работе", value: run.length, to: "/reports", tone: "info", hint: run[0].title, icon: "play" });
-      if (fail.length) tiles.push({ id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.length, to: "/reports", tone: "warn", hint: fail[0].title, icon: "alert" });
-      return tiles;
-    })];
-    if (role !== "viewer") {
-      jobs.push(api.bi.matches({ level: "needs_manual", limit: 1 }).then((r) => {
-        const c = (r as { counts?: Record<string, number> }).counts;
-        return c?.needs_manual ? [{ id: "bi-manual", label: "Сопоставление BI требует решения", value: c.needs_manual, to: "/devices?tab=match", tone: "warn", icon: "branch" }] : [];
-      }));
-    }
-    void Promise.allSettled(jobs).then((results) => {
-      if (alive) setOther(results.flatMap((r) => r.status === "fulfilled" ? r.value : []));
-    });
+    if (role === "viewer") return;
+    setManual(undefined);
+    api.bi.matches({ level: "needs_manual", limit: 1 })
+      .then(r => { if (alive) setManual(r.counts?.needs_manual ?? 0); })
+      .catch(e => { if (alive) setManual(e.status === 403 ? 0 : null); });
     return () => { alive = false; };
-  }, [role]);
+  }, [role, revision]);
   useEffect(() => {
     if (!ctx.sourcesReady) return;
     let alive = true;
     inv.assets({ owner_missing: 1, st: "active", ksc_source_id: inventorySource, limit: 1 })
       .then(({ total }) => { if (alive) setUnowned({ key: inventoryKey, total }); })
-      .catch(() => { if (alive) setUnowned({ key: inventoryKey, total: 0 }); });
+      .catch(e => { if (alive) setUnowned({ key: inventoryKey, total: e.status === 403 ? 0 : null }); });
     return () => { alive = false; };
-  }, [ctx.sourcesReady, inventoryKey, inventorySource]);
+  }, [ctx.sourcesReady, inventoryKey, inventorySource, revision]);
   const answer = coverage?.key === scopeKey ? coverage : null;
   const result = answer?.result;
   const pending = !!scope && !answer;
@@ -218,7 +214,14 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
   const t = result?.totals;
   const crit = result?.security.hosts_crit;
   const bad = ctx.sources.filter((s) => s.last_check_ok === false);
-  const tiles = [...(other ?? [])];
+  const tiles: Tile[] = [];
+  const missing = [partial && "KSC", history === null && "отчёты", manual === null && "сверка BI",
+    unowned?.key === inventoryKey && unowned.total === null && "инвентаризация"].filter(Boolean);
+  const run = history?.filter(isRunning);
+  const fail = history?.filter(j => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 86_400_000);
+  if (run?.length) tiles.push({ id: "job-run", label: "Отчёты в работе", value: run.length, to: "/reports", tone: "info", hint: run[0].title, icon: "play" });
+  if (fail?.length) tiles.push({ id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.length, to: "/reports", tone: "warn", hint: fail[0].title, icon: "alert" });
+  if (manual) tiles.push({ id: "bi-manual", label: "Сопоставление BI требует решения", value: manual, to: "/devices?tab=match", tone: "warn", icon: "branch" });
   if (ctx.sourcesReady && unowned?.key === inventoryKey && unowned.total) {
     const filter = new URLSearchParams({ owner_missing: "1", st: "active" });
     if (inventorySource) filter.set("ksc_source_id", inventorySource);
@@ -235,9 +238,12 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
   return (
     <div className="qa-att">
       <div className="qa-head"><h2>Требует внимания</h2>{tiles && <span className="count">{num(shown.length)}</span>}</div>
-      {partial && <p className="muted small" role="status">Данные KSC неполные. Показаны доступные источники.</p>}
-      {!shown.length && (pending || other === null || unowned?.key !== inventoryKey) ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
-        : !shown.length ? (partial ? null : <p className="qa-ok"><Icon name="checkCircle" size={16} />Срочных проблем не видно: защита, источники и задания в порядке.</p>)
+      {!!missing.length && <div className="row wrap small warn-text" role="status">
+        <span>Неполные данные · {missing.join(", ")}</span>
+        <button type="button" className="btn mini" onClick={retry}>Повторить загрузку</button>
+      </div>}
+      {!shown.length && (pending || history === undefined || (role !== "viewer" && manual === undefined) || unowned?.key !== inventoryKey) ? <div className="qa-tiles" aria-busy><span className="qa-tile skel" /><span className="qa-tile skel" /><span className="qa-tile skel" /></div>
+        : !shown.length ? (missing.length ? null : <p className="qa-ok">{tiles.length ? "Показатели скрыты в настройках панели." : !scope ? "Источник KSC не выбран." : "По видимым показателям замечаний нет."}</p>)
         : <ul className="qa-tiles">{shown.map((t) => {
           const body = <><span className="qa-ic sm"><Icon name={t.icon} size={16} /></span><span className="qa-n">{num(t.value)}</span><span className="qa-l">{t.label}{t.hint && <small>{t.hint}</small>}</span></>;
           return <li key={t.id} className={`qa-tile ${t.tone} ${hidden.includes(t.id) ? "off" : ""}`}>
@@ -252,9 +258,10 @@ function Attention({ ctx, hidden, edit, onHide }: { ctx: Ctx; hidden: string[]; 
   );
 }
 
-function Recent({ ctx }: { ctx: Ctx }) {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  useEffect(() => { api.reports.list(false).then((r) => setJobs(r.items.filter((j) => j.status === "queued" || j.status === "running").slice(0, 3))).catch(() => setJobs([])); }, []);
+const isRunning = (j: Job) => j.status === "queued" || j.status === "running";
+
+function Recent({ ctx, history }: { ctx: Ctx; history: Job[] }) {
+  const jobs = history.filter(isRunning).slice(0, 3);
   const recent = readRecent(ctx.me.user.id);
   return (
     <div className="card pad qa-recent">
@@ -280,9 +287,7 @@ function Sources({ ctx }: { ctx: Ctx }) {
 }
 
 /** Последние отчёты: статус и прямые ссылки на готовые файлы. */
-function Reports({ ctx }: { ctx: Ctx }) {
-  const [jobs, setJobs] = useState<Job[] | null>(null);
-  useEffect(() => { api.reports.list(false).then((r) => setJobs(r.items.slice(0, 5))).catch(() => setJobs([])); }, []);
+function Reports({ ctx, jobs }: { ctx: Ctx; jobs: Job[] }) {
   if (!jobs?.length) return null;
   const st: Record<string, string> = { queued: "в очереди", running: "формируется", done: "готов", failed: "ошибка", cancelled: "отменён" };
   return (
