@@ -110,7 +110,7 @@ function VdbJournalView() {
         <label className="small jf-live"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> обновлять</label>
       </div>
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
-      <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Время</th><th>Уровень</th><th>Вид</th><th>Источник</th><th>Событие</th></tr></thead><tbody>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="События журнала"><StaticTable className="table compact"><thead><tr><th>Время</th><th>Уровень</th><th>Вид</th><th>Источник</th><th>Событие</th></tr></thead><tbody>
         {items.map((e) => (
           <Fragment key={e.id}>
             <tr onClick={() => e.details && setOpen(open === e.id ? null : e.id)} style={{ cursor: e.details ? "pointer" : undefined }}>
@@ -307,14 +307,14 @@ function Mappings() {
   return (
     <section className="card">
       <div className="card-head"><h2>Сопоставление продуктов</h2></div>
-      <p className="muted small">Автоматическое сопоставление ищет продукт по названию и производителю. Здесь можно указать, что продукт из базы уязвимостей — это продукт каталога (например, <span className="mono">oracle / jre</span> → Java), или исключить ложное совпадение. Решения сохраняются при обновлении базы и приложения; результаты пересчитываются автоматически.</p>
+      <p className="muted small">Автоматическое сопоставление ищет продукт по названию и производителю. Здесь можно указать, что продукт из базы уязвимостей — это продукт каталога (например, oracle / jre → Java), или исключить ложное совпадение. Решения сохраняются при обновлении базы и приложения; результаты пересчитываются автоматически.</p>
       <div className="form"><div className="cols vdb-map-form">
         <label>Производитель (CPE)<input className="mono" value={f.vendor} onChange={(e) => setF({ ...f, vendor: e.target.value })} placeholder="oracle" /></label>
         <label>Продукт (CPE или пакет)<input className="mono" value={f.product} onChange={(e) => setF({ ...f, product: e.target.value })} placeholder="jre" /></label>
         <label>Продукт каталога<input value={f.catalog} onChange={(e) => setF({ ...f, catalog: e.target.value })} list="vdb-sug" placeholder="ключ или название" /><datalist id="vdb-sug">{sug.map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}</datalist></label>
         <label>Действие<select value={f.action} onChange={(e) => setF({ ...f, action: e.target.value as "map" | "exclude" })}><option value="map">Считать этим продуктом</option><option value="exclude">Исключить как ложное</option></select></label></div>
         <div className="form-actions"><button type="button" className="btn" onClick={add} disabled={!f.product.trim() || !f.catalog.trim()}><Icon name="plus" />Добавить</button></div></div>
-      <div className="table-scroll">
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Сопоставление продуктов">
         {!items ? <SkelRows rows={3} cols={4} /> : (
           <StaticTable className="table compact"><thead><tr><th>Производитель / продукт</th><th>Действие</th><th>Продукт каталога</th><th className="hide-sm">Кто и когда</th><th><span className="sr-only">Удалить</span></th></tr></thead>
             <tbody>{items.map((m) => <tr key={m.id}><td className="mono">{m.vendor_key || "*"} / {m.product_key}</td><td>{m.action === "map" ? <span className="badge ok">считать</span> : <span className="badge warn">исключить</span>}</td><td className="mono">{m.catalog_key}</td>

@@ -73,7 +73,7 @@ export function UserMenu({ me, version, onLogout, onTheme }: { me: Me; version: 
   const roles: Record<string, string> = { admin: "Администратор", analyst: "Аналитик", security: "Специалист по ИБ", viewer: "Просмотр", zone: "Ответственный за зону" };
   return (
     <div className={`dd ${open ? "open" : ""}`} ref={root}>
-      <button ref={btn} type="button" className="dd-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button ref={btn} type="button" className="dd-btn" aria-label={`Меню пользователя · ${me.user.display_name}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className="avatar" aria-hidden>{me.user.display_name.slice(0, 1).toUpperCase()}</span><span className="uname">{me.user.display_name}</span><Icon name="chevronD" size={16} className="chev" />
       </button>
       <div className="dd-panel" role="menu" aria-hidden={!open}>

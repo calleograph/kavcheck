@@ -269,9 +269,11 @@ function JobView({ ctx, jobId }: { ctx: Ctx; jobId: string }) {
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
   const canEdit = ctx.me.user.role !== "viewer";
   const filtered = !!(applied || source || program);
+  const conditions = quickJob ? s0.conditions?.map((item) => item.text).join(", ") : describe(j.params as Record<string, unknown>);
+  const context = [j.source_name, conditions].filter(Boolean).join(" · ");
   return (
     <section>
-      <PageHead title={j.title} back={back} lede={<>{j.source_name} · {quickJob ? (s0.conditions?.map((c) => c.text).join("; ") ?? "") : describe(j.params as Record<string, unknown>)}. Сформировал {j.created_by}, {fmt(j.created_at)}.</>}>
+      <PageHead title={j.title} back={back} lede={<>{context && <>{context}. </>}Сформировал {j.created_by}, {fmt(j.created_at)}.</>}>
         <span className={`badge ${c}`}>{l}</span>
         {j.data_fetched_at && <Fetched at={j.data_fetched_at} />}
         {j.status === "done" && <><a className="btn primary" href={api.reports.downloadUrl(j.id, "xlsx")}><Icon name="download" />Скачать XLSX</a><a className="btn" href={api.reports.downloadUrl(j.id, "csv")}>CSV</a>{(audit || quickJob) && <a className="btn" href={api.reports.downloadUrl(j.id, "html")}>HTML</a>}{quickJob && <a className="btn" href={api.reports.downloadUrl(j.id, "pdf")}>PDF</a>}</>}

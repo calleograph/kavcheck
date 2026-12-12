@@ -82,7 +82,7 @@ export default function InvApp({ ctx }: { ctx: Ctx }) {
           </nav>
           <label className="inv-nav-sel"><span className="sr-only">Раздел инвентаризации</span>
             <select value={current?.to ?? "/inventory"} onChange={(e) => nav(e.target.value)}><NavOptions items={items} /></select></label>
-          <form className="inv-code" role="search" onSubmit={(e) => { e.preventDefault(); void find(); }}>
+          <form className="inv-code" role="search" aria-label="Поиск оборудования в инвентаризации" onSubmit={(e) => { e.preventDefault(); void find(); }}>
             <Icon name="search" size={16} />
             <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Инв. номер, имя, серийный номер" aria-label="Найти оборудование по номеру, имени или коду" />
           </form>
