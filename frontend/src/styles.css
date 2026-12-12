@@ -674,7 +674,7 @@ button.action-row { width: calc(100% + 20px); border: 0; background: none; text-
   .kv { grid-template-columns: minmax(0, 1fr); } .kv dt { padding-bottom: 0; border-top: 1px solid var(--line); } .kv dd { border-top: 0; padding-top: 2px; }
   .table input[type="checkbox"] { width: 20px; height: 20px; }
   .src-list { min-width: 0; width: calc(100vw - 24px); }
-  .uname { display: none; }
+  .uname { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .src-btn .src-meta { display: none; }
   .dd-btn .chev { display: none; }
   .meter { padding: 14px; }

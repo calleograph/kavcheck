@@ -55,6 +55,12 @@ const state = { latest, checks, previous:{...latest,id:"previous"}, schedule:{en
       };
       await page.goto(overview);
       await page.getByText("Разбор замечаний").waitFor();
+      const profile = page.getByRole("button", {name:/Меню пользователя.*Тест/});
+      await profile.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await profile.getAttribute("aria-expanded"), "true");
+      await page.keyboard.press("Escape");
+      assert.equal(await profile.getAttribute("aria-expanded"), "false");
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.getByText(/Правила аудита ·/).click();
       await page.getByText("Новый запуск",{exact:true}).waitFor();
