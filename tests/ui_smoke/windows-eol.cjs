@@ -34,7 +34,7 @@ const software = ["8.0.9","8.0.11"].map(version => ({name:"Microsoft .NET Runtim
       await page.goto(base+"/inventory/assets/1?tab=os_components");
       const source = page.getByRole("combobox",{name:"Источник",exact:true});
       await source.selectOption("local");
-      if (width === 390) await page.getByRole("button",{name:"Системное ПО KSC",exact:true}).click();
+      if (width === 390) await page.getByRole("group",{name:"Доступность сведений"}).getByRole("button",{name:"Системное ПО KSC",exact:true}).click();
       else await page.getByRole("combobox",{name:"Раздел",exact:true}).selectOption("software");
       await page.getByText("8.0.11",{exact:true}).waitFor();
       assert.equal(await source.inputValue(),"");

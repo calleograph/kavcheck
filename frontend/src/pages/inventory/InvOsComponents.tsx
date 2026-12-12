@@ -73,7 +73,7 @@ export default function InvOsComponents({ asset }: { asset: AssetCard }) {
       report={{ disabled: !meta || list.refreshing || !!list.error, onClick: () => report.open(["os_components"], { asset_id: asset.id, os_component_filters: { ...filters, ...order } }) }} />
     <div className="card stack">
       {meta?.source && <div className="small"><strong>{meta.computer || asset.hostname || asset.name}</strong> · {meta.source} · {meta.observed_at ? fmt(meta.observed_at) : "Время наблюдения неизвестно"}</div>}
-      {meta?.sections && <div className="row tight wrap" aria-label="Доступность сведений">{Object.entries(meta.sections).map(([key, value]) =>
+      {meta?.sections && <div className="row tight wrap" role="group" aria-label="Доступность сведений">{Object.entries(meta.sections).map(([key, value]) =>
         <button type="button" className="btn mini" key={key} aria-pressed={filters.kind === key} onClick={() => change("kind", filters.kind === key ? "" : key)}>
           {KINDS[key] ?? key} · {COVERAGE[value] ?? value}</button>)}
         {!meta.sections.software && asset.ksc_host_id != null && ["confirmed", "auto"].includes(asset.ksc_link) &&
