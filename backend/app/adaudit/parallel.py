@@ -33,7 +33,7 @@ async def select_rows(db, run, source_ids, filters, *, include_inactive=False, e
     polls = {i: t for i, _, t in states if t and fresh_after <= t <= now}
     coverage = [{"id": str(i), "name": name, "polled_at": t.isoformat() if t else None, "fresh": i in polls}
                 for i, name, t in states]
-    if not polls:
+    if not polls or (filters.account_guid and run is None):
         return [], coverage
     since = now - timedelta(days=VERIFIED_RETENTION_DAYS)
     stmt = (select(u, z.name, z.data["fqdn"].as_string())
@@ -104,6 +104,9 @@ async def select_rows(db, run, source_ids, filters, *, include_inactive=False, e
             current_aliases[alias].add(ident)
 
     qualifying = {ident for ident, hosts in current.items() if len(hosts) > filters.parallel_more}
+    if filters.account_guid:
+        # Строим справочник псевдонимов по всем сеансам, иначе совпадающие имена станут однозначными.
+        qualifying = {ident for ident in qualifying if accounts[ident][3] == filters.account_guid}
     keys = sorted({user_key for ident in qualifying for user_key in user_keys[ident]})
     last_success = {i: t for i, _, t in states if t and t <= now}
     for start in range(0, len(keys), 500):
@@ -132,7 +135,7 @@ async def select_rows(db, run, source_ids, filters, *, include_inactive=False, e
     find = any_field(filters.q)
     for ident, hosts in current.items():
         n = len(hosts)
-        if n <= filters.parallel_more or (filters.parallel_hosts_max is not None and n > filters.parallel_hosts_max):
+        if ident not in qualifying or (filters.parallel_hosts_max is not None and n > filters.parallel_hosts_max):
             continue
         devices = sorted((max(seen, key=lambda x: (x["at"], x["source_id"])) for seen in hosts.values()),
                          key=lambda x: (key(x["host"]), x["source_id"], x["host_id"]))

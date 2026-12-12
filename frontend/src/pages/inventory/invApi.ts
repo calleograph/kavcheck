@@ -129,6 +129,7 @@ async function upload<T>(path: string, file: File | Blob, name: string, extra: R
 export const inv = {
   meta: () => req<Meta>("GET", "/inv/meta"),
   overview: () => req<Overview>("GET", "/inv/overview"),
+  attention: (ksc_source_id?: string) => req<{ owner_missing: number; incomplete: number }>("GET", `/inv/attention${qs({ ksc_source_id })}`),
   assets: (p: Q) => req<Page<Asset>>("GET", `/inv/assets${qs(p)}`),
   groups: (by: string, p: Q) => req<{ by: string; items: Group[] }>("GET", `/inv/assets/groups${qs({ ...p, by })}`),
   asset: (id: number) => req<AssetCard>("GET", `/inv/assets/${id}`),

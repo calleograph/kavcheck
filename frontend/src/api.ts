@@ -109,7 +109,7 @@ export interface Overview {
   trend: { points: { day: string; active: number; total: number }[]; since: string | null }; trend_key: string; pentest: { jobs: number; findings: number; confirmed: number; last_at: string | null } | null;
   stale_days: number; bases_days: number; generated_at: string; labels: Record<string, string> }
 export interface OverviewAttention {
-  totals: Pick<NonNullable<Overview["totals"]>, "rtp_off" | "no_av" | "bases_old"> | null;
+  totals: Pick<NonNullable<Overview["totals"]>, "rtp_off" | "no_av" | "bases_old" | "license_expired"> | null;
   security: Pick<Overview["security"], "hosts_crit" | "snapshot_missing">;
   scope: Overview["scope"];
   sources: OvSource[];
@@ -754,6 +754,7 @@ export const api = {
       return r.json() as Promise<{ events: number; added: number }>;
     },
     state: (run?: string, include_inactive = false, exclude_group?: readonly string[], exclude_ou?: readonly string[]) => req<AdState>("GET", `/adaudit/state${qs({ run, include_inactive, exclude_group, exclude_ou })}`),
+    attention: () => req<{ run_id: string | null; run_at: string | null; priority: number | null; reopened: number | null }>("GET", "/adaudit/attention"),
     krbtgt: () => req<{ krbtgt: AdKrbtgt | null; run_at: string | null; run_id: string | null; domain?: string }>("GET", "/adaudit/krbtgt"),
     groupOptions: (run?: string, q?: string, key?: readonly string[], limit = 100) => req<AdGroupOptions>("GET", `/adaudit/group-options${qs({ run, q, key, limit })}`),
     run: (kind: "manual" | "quarterly") => req<{ queued: boolean }>("POST", "/adaudit/run", { kind }),

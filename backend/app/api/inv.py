@@ -27,7 +27,7 @@ from ..inventory import core as C
 from ..inventory import autofill, cities, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
-from ..inventory.query import Filters, asset_order, document_where, where_of
+from ..inventory.query import Filters, asset_order, document_where, quality_conditions, where_of
 from ..models import (InfraObject, InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
 from ..search import column_like
 from ..services.audit import write_audit
@@ -166,6 +166,19 @@ async def page(db: AsyncSession, ix: Ix, f: Filters, sort: str, desc: bool, offs
 
 async def owner_hints(db, ix, rows):
     return await owners.public_candidates(db, rows, ix.su.can_use_source) if ix.acc.can("people") else {}
+
+
+@router.get("/attention")
+async def attention(ksc_source_id: uuid.UUID | None = None, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    """Счётчики главной без выдачи карточек, поиска имён и подбора кандидатов."""
+    scope = await where_of(db, Filters(st="active", ksc_source_id=ksc_source_id), ix.acc, ix.cfg)
+    # При общей выборке права на просмотр реестра и на поиск владельцев могут различаться.
+    owner = await where_of(db, Filters(owner_missing=True), ix.acc, ix.cfg)
+    stmt = select(
+        func.count().filter(*owner).label("owner_missing"),
+        func.count().filter(quality_conditions(ix.acc)["incomplete"]).label("incomplete"),
+    ).select_from(InvAsset).where(*scope)
+    return dict((await db.execute(stmt)).mappings().one())
 
 
 @router.get("/assets")

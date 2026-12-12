@@ -158,6 +158,8 @@ def statement(db, run, source_ids, *, filters: LogonColumns, include_inactive=Fa
                  .outerjoin(lookup, lookup.c.key == key).outerjoin(account, account.id == lookup.c.id))
         name = func.coalesce(func.nullif(account.name, ""), r.name)
         guid = _text(account.guid)
+        if f.account_guid:
+            scope.append(account.guid == f.account_guid)
         account_conditions = scope_exclusions(account, exclude_group, exclude_ou)
         if not include_inactive:
             account_conditions = (*account_conditions, active(account, run.started_at))
@@ -165,6 +167,8 @@ def statement(db, run, source_ids, *, filters: LogonColumns, include_inactive=Fa
             scope.append(or_(and_(account.id.is_(None), *historical_ou), and_(account.id.is_not(None), *account_conditions)))
     else:
         scope.extend(historical_ou)
+        if f.account_guid:
+            scope.append(False)  # Без снимка AD нельзя подтвердить принадлежность записи.
     query = query.add_columns(r.id, r.at, r.since, r.login, name.label("name"), guid.label("guid"), r.domain, r.computer,
                               r.kind, r.source, r.precision, r.logon_type, r.ip)
     scope.extend(range_conditions(r.at, f.history_from, f.history_to, exclusive_end=True))

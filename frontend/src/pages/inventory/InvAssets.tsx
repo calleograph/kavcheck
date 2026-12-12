@@ -1,5 +1,5 @@
 /** Реестр оборудования: отбор в адресной строке (возврат из карточки сохраняет фильтры и место), сохранённые фильтры, группировка, массовые операции, создание карточек из KSC, отчёт по выборке. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { ApiError } from "../../api";
 import type { Ctx } from "../../App";
@@ -13,7 +13,7 @@ import { CheckAll } from "../../components/QuickReport";
 import { useToast } from "../../components/Toast";
 import { Dock, Empty, SkelRows, SortTh } from "../../components/ui";
 import { fmtDate, isCalendarDate, num, plural } from "../../util";
-import { InvZoneSelect, KscBadge, LocCell, LocationPicker, PersonPicker, RefSelect, StBadge, refsOf, shortLabel, useInv } from "./InvBits";
+import { InvZoneSelect, KscBadge, LocCell, LocationPicker, PersonPicker, RefSelect, StBadge, GAP_FIELDS, refsOf, shortLabel, useInv } from "./InvBits";
 import { InvBulkEdit, filtersForBulk, toggleAssetMarks, type BulkMode } from "./InvBulkEdit";
 import { columnFilterChips, ColumnFilters } from "../../components/ColumnFilters";
 import { InvLogonImport } from "./InvLogonImport";
@@ -28,6 +28,8 @@ const GROUP_PARAM: Record<string, string> = { type: "type_id", cls: "cls", manuf
   zone: "zone_id", user: "person", owner: "person", resp: "person", mol: "person", supplier: "supplier_id" };
 const PAGE_SIZE = 100;
 const EMPTY_MARKS: ReadonlySet<number> = new Set();
+const AssetForm = lazy(() => import("./InvAsset").then(m => ({ default: m.AssetForm })));
+const enabled = (v: string) => ["1", "true", "yes"].includes(v.toLowerCase());
 const ASSET_COLUMNS = [
   ["inv_no_q", "Инвентарный или бухгалтерский номер", 120],
   ["asset_name_q", "Наименование или имя компьютера", 200],
@@ -79,7 +81,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const list = useInfinite<Asset>("inv-assets", [params, sort, desc], (offset, limit) => inv.assets({ ...params, sort, desc, offset, limit }) as unknown as Promise<Chunk<Asset>>, PAGE_SIZE);
   const filterKey = JSON.stringify(params);
   useEffect(expanded.clear, [filterKey, expanded.clear]);
-  const ownerQueue = ["1", "true", "yes"].includes(f.owner_missing.toLowerCase());
+  const ownerQueue = enabled(f.owner_missing) || enabled(f.no_owner);
+  const gapFields = GAP_FIELDS.filter(({ key }) =>
+    (f.quality === "incomplete" && key !== "cost") || (key === "resp_id" && enabled(f.no_resp)) ||
+    (key === "location_id" && enabled(f.no_location)) || f.quality === `no_${key}`);
+  const editableGaps = gapFields.filter(g => can(g.perm));
+  const [filling, setFilling] = useState<Asset | null>(null);
   const [selection, setSelection] = useState<{ filterKey?: string; marksKey?: string; marks: ReadonlySet<number> }>({ marks: EMPTY_MARKS });
   useEffect(() => setSelection((s) => (s.filterKey ?? s.marksKey) !== undefined && (s.filterKey ?? s.marksKey) !== filterKey ? { marks: EMPTY_MARKS } : s), [filterKey]);
   const whole = selection.filterKey === filterKey;
@@ -163,11 +170,26 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
   const hasSelection = whole || ids.length > 0;
   const bulkFilters = filtersForBulk(params);
   const reportParams = { ...bulkFilters, asset_sort: sort, asset_desc: desc, ...(ids.length ? { ids } : whole ? { exclude_ids: [...marks] } : {}) };
-  const ownerBulk = (mode: BulkMode, all = false) => setBulk({ mode, count: all ? list.total : count,
-    selection: { filters: { ...bulkFilters, ...(!all && !whole ? { ids } : {}) }, exclude_ids: !all && whole ? [...marks] : [] } });
+  const openBulk = (mode?: BulkMode) => setBulk({ mode, count: hasSelection ? count : list.total,
+    selection: { filters: { ...bulkFilters, ...(ids.length ? { ids } : {}) }, exclude_ids: whole ? [...marks] : [] } });
   const ownerRow = (id: number) => setBulk({ mode: "owner_from_user", count: 1, selection: { filters: { ...bulkFilters, ids: [id] }, exclude_ids: [] } });
-  const assigned = (n: number) => { closeBulk(); clear(); list.reload(); setGroupRevision((n) => n + 1); show(`Изменено карточек: ${num(n)}`); };
+  const assigned = (n: number, singleId?: number) => {
+    closeBulk();
+    if (!singleId || whole) clear();
+    else if (marks.has(singleId)) toggle([singleId]);
+    list.reload(); setGroupRevision((n) => n + 1); show(`Изменено карточек: ${num(n)}`);
+  };
   const reportDisabled = !selectable || (hasSelection && !count);
+  function gapAction(a: Asset) {
+    const gaps = gapFields.filter(g => g.missing(a));
+    const allowed = gaps.filter(g => can(g.perm)).map(g => g.label.toLowerCase()).join(", ");
+    const locked = gaps.filter(g => !can(g.perm)).map(g => g.label.toLowerCase()).join(", ");
+    return <>
+      {allowed && <button type="button" className="link-btn asset-gaps" aria-label={`Заполнить ${a.inv_no} · ${allowed}`}
+        disabled={!selectable} onClick={() => setFilling(a)}><Icon name="edit" size={13} />{allowed}</button>}
+      {locked && <span className="sub">Только просмотр · {locked}</span>}
+    </>;
+  }
   const openReport = () => rep.open(["registry", "computers", "by_person", "by_resp", "by_location", "cost", "warranty", "hardware", "software", "owner_history", "moves", "duplicates", "components"],
     reportParams, hasSelection ? `Выбрано: ${num(count)}` : "Все единицы, подходящие под фильтры");
   return (
@@ -227,9 +249,21 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         extra={<>
           <label className="field inline"><span className="sr-only">Группировка</span><select value={groupBy} onChange={(e) => set({ group: e.target.value })}>{GROUP_BY.map(([k, v]) => <option key={k} value={k}>{k ? `Группа: ${v}` : v}</option>)}</select></label>
           {assign && !hasSelection && <button type="button" className="btn mini wrap" disabled={!selectable || !list.total}
-            onClick={() => ownerBulk("owner_candidates", true)}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
+            onClick={() => openBulk("owner_candidates")}><Icon name="checkCircle" size={15} />Подтвердить владельцев по всей выборке</button>}
         </>}
         report={{ onClick: openReport, disabled: reportDisabled, count: hasSelection ? count : undefined, title: hasSelection ? `Отчёт по отмеченным (${num(count)})` : "Отчёт по текущей выборке" }} />
+      {list.total > 0 && gapFields.length > 0 && <div className="asset-fill row wrap small" role="group" aria-label="Заполнение карточек">
+        <div className="grow">
+          <strong>Заполнить пропуски</strong>
+          <span className="muted"> · {hasSelection ? "отмечено" : "по фильтрам"} {num(hasSelection ? count : list.total)}</span>
+          <div className="muted">{!editableGaps.length ? "Вам доступен только просмотр этих полей." : editableGaps.some(g => g.key !== "serial")
+            ? "Выберите общее значение для пустых полей или заполните их в отдельной строке."
+            : "Нажмите на пропущенное поле в строке. Серийные номера указываются по одному."}</div>
+        </div>
+        {editableGaps.map(({ key, label }) => key !== "serial" &&
+          <button key={key} className="btn mini" type="button" disabled={reportDisabled} onClick={() => openBulk(key)}>{label}</button>)}
+      </div>}
+      {list.total > 0 && ownerQueue && !assign && <p className="small muted">Назначение владельцев доступно с правом изменения сотрудников карточки.</p>}
       {groupBy && <div className="inv-groups card">
         {groups && groups.length >= 500 && groups.reduce((n, g) => n + g.n, 0) < list.total && <p className="muted small">Показаны 500 крупнейших групп. Уточните отбор, чтобы увидеть остальные.</p>}
         {groups === null ? <SkelRows rows={2} cols={4} /> : groupState?.error ? <div role="alert" className="row wrap"><span>{groupState.error}</span><button className="btn mini" onClick={() => setGroupRevision(n => n + 1)}>Повторить</button></div> : groups.length === 0 ? <p className="muted small">Нет данных для группировки.</p> :
@@ -254,10 +288,12 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
                 <td className="asset-title">
                   <div className="row tight wrap"><Link to={`/inventory/assets/${a.id}`}>{shortLabel(a)}</Link><KscBadge a={a} />{a.in_transit && <span className="badge accent">в пути</span>}</div>
                   <span className="sub">{[a.type, a.hostname].filter(Boolean).join(" · ")}</span>
+                  {gapFields.length > 0 && gapAction(a)}
                 </td>
-                {assign && <td><div className="row wrap tight">
+                {assign && <td className="asset-assign"><div className="row wrap tight" inert={!selectable}>
                   <HostOwnerActions sid={a.ksc_source_id ?? undefined} hid={a.ksc_host_id ?? undefined}
-                    assetId={a.id} owner={a.owner} version={a.version} suggested={a.owner_candidate} canAssign onAssigned={() => assigned(1)} />
+                    assetId={a.id} owner={a.owner} version={a.version} suggested={a.owner_candidate} canAssign onAssigned={() => assigned(1, a.id)} />
+                  {!a.user_id && !a.owner_candidate && <span className="muted small">Нет предложения</span>}
                   {a.user_id && <button type="button" className="btn mini ghost" disabled={!selectable} onClick={() => ownerRow(a.id)} title={a.user}>Подтвердить пользователя</button>}
                 </div></td>}
                 {visible.map(k => <td key={k} className={k === "serial" ? "mono small" : k === "warranty" ? "nowrap small" : "small"}>
@@ -296,10 +332,10 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <span aria-live="polite"><b>{num(count)}</b> <span className="muted">{plural(count, "единица выбрана", "единицы выбрано", "единиц выбрано")}{whole ? ` по фильтрам${marks.size ? `, исключено ${num(marks.size)}` : ""}` : ""}</span></span>
         {!whole && <button className="btn mini" disabled={!selectable || !list.total} onClick={selectAll}>Вся выборка ({num(list.total)})</button>}
         <button className="btn mini" disabled={!selectable || !pageIds.length} onClick={() => toggle(pageIds)}>{pageIds.every(isSelected) ? "Снять отметки страницы" : "Отметить страницу"}</button>
-        {canBulk && !ownerQueue && <button className="btn mini" disabled={!selectable || !count} onClick={() => setBulk({ count, selection: { filters: { ...bulkFilters, ...(!whole ? { ids } : {}) }, exclude_ids: whole ? [...marks] : [] } })}><Icon name="edit" size={15} />Изменить</button>}
-        {ownerQueue && can("people") && <>
-          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner")}><Icon name="users" size={15} />Назначить владельца</button>
-          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => ownerBulk("owner_candidates")}>Подтвердить владельцев</button>
+        {canBulk && <button className="btn mini" disabled={!selectable || !count} onClick={() => openBulk()}><Icon name="edit" size={15} />Изменить</button>}
+        {assign && <>
+          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => openBulk("owner")}><Icon name="users" size={15} />Назначить владельца</button>
+          <button type="button" className="btn mini" disabled={!selectable || !count} onClick={() => openBulk("owner_candidates")}>Подтвердить владельцев</button>
         </>}
         {!whole && can("docs") && <select className="mini" value="" aria-label="Оформить документ" onChange={(e) => e.target.value && nav(`/inventory/docs/new?kind=${e.target.value}&ids=${ids.join(",")}`)}>
           <option value="">Оформить документ…</option>{["issue", "return", "move", "accept", "handover", "defect", ...(can("repair") ? ["repair"] : []), ...(can("writeoff") ? ["writeoff"] : []), "work"].map((k) => <option key={k} value={k}>{meta.doc_short[k]}</option>)}</select>}
@@ -307,12 +343,17 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
         <ReportButton onClick={openReport} disabled={reportDisabled} />
         <button className="btn mini icon" onClick={clear} aria-label="Снять выбор"><Icon name="close" size={15} /></button>
       </Dock>}
-      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} onReport={bulk.mode === "owner_candidates" ? () => {
+      {filling && <Modal title={`Заполнить пропуски · ${filling.inv_no}`} lede={shortLabel(filling)} onClose={() => setFilling(null)} wide>
+        <Suspense fallback={<SkelRows rows={2} cols={2} />}>
+          <AssetForm initial={filling} gaps={editableGaps.filter(g => g.missing(filling)).map(g => g.key)} onCancel={() => setFilling(null)}
+            onSaved={() => { setFilling(null); assigned(1, filling.id); }} />
+        </Suspense>
+      </Modal>}
+      {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} onReport={() => {
         const { selection } = bulk;
         const params = "filters" in selection ? { ...selection.filters, exclude_ids: selection.exclude_ids } : selection;
-        closeBulk();
-        rep.open(["registry"], { ...params, owner_missing: "1" }, "Карточки и предложения владельцев по отбору");
-      } : undefined} />}
+        rep.open(["registry"], { ...params, asset_sort: sort, asset_desc: desc, ...(bulk.mode === "owner_candidates" ? { owner_missing: "1" } : {}) });
+      }} />}
       {logonOpen && <InvLogonImport sources={logonSources} preferred={f.ksc_source_id || (ctx.all ? undefined : ctx.current?.id)} onClose={closeLogon} />}
       {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); setGroupRevision(n => n + 1); show(`Создано карточек: ${n}`); }} />}
       {rep.node}

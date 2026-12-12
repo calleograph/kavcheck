@@ -1,0 +1,19 @@
+.prot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.prot-tools > span { margin-left: auto; }
+.prot-tools [aria-expanded="true"], #prot-detail button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
+#prot-detail .ledger { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 0 12px; }
+#prot-detail .ledger-row { height: 100%; }
+#prot-detail .lg-sub { white-space: normal; }
+#prot-detail .spectrum { margin-bottom: 8px; }
+#prot-hosts { scroll-margin-block: calc(var(--top-h) + 8px) 140px; }
+#prot-hosts:focus { outline: none; }
+#prot-hosts:focus-visible h2 { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 4px; }
+.prot-view .scope-line { gap: 4px 12px; }
+.prot-view .scope-line > span { display: inline; }
+.prot-swatch { width: 10px; height: 10px; border-radius: var(--radius-xs); }
+.prot-tools .btn, #prot-detail .btn { min-height: 32px; }
+@media (max-width: 700px) {
+  .prot-view .page-actions { gap: 8px; }
+  .prot-view .page-actions .stamp { order: 1; }
+  .prot-view .meter { padding: 8px 10px; }
+}

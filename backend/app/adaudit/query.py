@@ -208,6 +208,10 @@ def workload(groups, *, has_previous: bool, domain: bool) -> dict:
     return result
 
 
+def severity_condition(severity):
+    return F.severity.in_(("critical", "high")) if severity == "high_or_critical" else F.severity == severity
+
+
 def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", status="", category="", decision="", carried=False, fresh=False,
              reopened=False, state="", exclude_group=(), exclude_ou=(), cols: FindingColumns | None = None):
     stmt = (select(F, D, A.ou, A.enabled, A.locked, A.expires)
@@ -223,7 +227,7 @@ def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", 
         if val:
             stmt = stmt.where(col == val)
     if severity:
-        stmt = stmt.where(F.severity.in_(("critical", "high")) if severity == "high_or_critical" else F.severity == severity)
+        stmt = stmt.where(severity_condition(severity))
     if carried:
         stmt = stmt.where(F.runs_n > 1)
     if fresh:

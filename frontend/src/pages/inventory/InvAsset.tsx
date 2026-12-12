@@ -10,7 +10,7 @@ import { Icon } from "../../components/Icons";
 import { useToast } from "../../components/Toast";
 import { BackLink, Empty, SkelRows, Tabs, TagInput } from "../../components/ui";
 import { fmt, fmtDate, num } from "../../util";
-import { AssetSearch, InvZoneSelect, KscBadge, Kv, LocationPicker, PersonPicker, PropField, RefSelect, StBadge, refsOf, shortLabel, useInv } from "./InvBits";
+import { AssetSearch, InvZoneSelect, KscBadge, Kv, LocationPicker, PersonPicker, PropField, RefSelect, StBadge, GAP_FIELDS, refsOf, shortLabel, useInv } from "./InvBits";
 import InvOsComponents from "./InvOsComponents";
 import InvGeoCard from "./InvGeoCard";
 import { useInvReport } from "./InvReport";
@@ -38,12 +38,7 @@ export default function InvAssetPage({ ctx }: { ctx: Ctx }) {
   if (err) return <div className="card"><Empty icon="package" title="Карточка недоступна" action={<Link className="btn" to="/inventory/assets">К списку</Link>}>{err}</Empty></div>;
   if (!a) return <div className="card"><SkelRows rows={8} cols={2} /></div>;
   const go = (t: Tab) => setSp((p) => { if (t === "main") p.delete("tab"); else p.set("tab", t); return p; }, { replace: true });
-  const gaps = [
-    ...(a.can.location && !a.location_id ? ["location_id"] : []),
-    ...(a.can.people && !a.resp_id ? ["resp_id"] : []),
-    ...(a.can.edit && !a.serial?.trim() && a.cls !== "vm" ? ["serial"] : []),
-    ...(a.can.edit && a.cost == null ? ["cost"] : []),
-  ];
+  const gaps = GAP_FIELDS.filter(g => a.can[g.perm] && g.missing(a)).map(g => g.key);
   const docKinds = ["issue", "return", "move", "accept", "handover", "defect", ...(can("repair") ? ["repair"] : []), ...(can("writeoff") ? ["writeoff"] : []), "work"];
   const today = new Date().toISOString().slice(0, 10);
   return (

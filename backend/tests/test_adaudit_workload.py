@@ -6,11 +6,14 @@ from app.models import AdAuditAccount, AdAuditDecision, AdAuditFinding, AdAuditR
 from app.reports.quick import Ctx
 from app.reports.quick_adaudit import build_adaudit
 from tests.ad_fake import DOM_SID
+from tests.conftest import login
 from tests.test_adaudit import NOW, _users, ago
 
 
 async def test_workload_drilldown_and_reports(client, app):
     await _users(client)
+    empty = await client.get("/api/v1/adaudit/attention")
+    assert empty.json() == {"run_id": None, "run_at": None, "priority": None, "reopened": None}
     group = f"sid:{DOM_SID}-701"
     examples = [
         # Логин, важность, число проверок подряд, решение, срок.
@@ -49,6 +52,14 @@ async def test_workload_drilldown_and_reports(client, app):
         assert response.status_code == 200, response.text
         return response.json()
 
+    attention = await get("attention", {})
+    assert attention["run_id"] == scope["run"] and attention["run_at"]
+    assert attention["priority"] == 5 and attention["reopened"] == 1
+    for key, condition in [("priority", {"severity": "high_or_critical"}), ("reopened", {"reopened": True})]:
+        params = {"run": attention["run_id"], "decision": "unresolved", **condition}
+        assert (await get("findings", params))["total"] == attention[key]
+        preview = await client.post("/api/v1/quick/preview", json={"kind": "quick_adaudit", "params": {"view": "findings", **params}})
+        assert preview.json()["total"] == attention[key]
     state = await get("state", scope)
     w = state["workload"]
     # Согласованное исключение имеет максимальную важность в своём виде. Единственное нерешённое критическое — KRBTGT.
@@ -88,3 +99,9 @@ async def test_workload_drilldown_and_reports(client, app):
         doc = await build_adaudit(None, {"view": view, **scope}, ctx)
         table = next(t for t in doc["tables"] if t["id"] == "workload")
         assert [row["n"] for row in table["rows"]] == [1, 2, 2, 1, 3, 1, 2, 1, 3, 2, 1]
+
+
+async def test_attention_requires_security(client):
+    await _users(client)
+    await login(client, "an1", "Sec-Passw0rd-1234")
+    assert (await client.get("/api/v1/adaudit/attention")).status_code == 403

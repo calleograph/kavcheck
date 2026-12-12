@@ -31,7 +31,9 @@ export default function AdAuditParallel({ ctx, run, include, exclude, excludeOus
   const q = sp.get("parallel_q")?.slice(0, 200) ?? "";
   const [sort, setSort] = useState<{ key: string; desc: boolean }>({ key: "hosts_n", desc: true });
   const columns = useAuditColumns("parallel", COLS);
-  const filters = { ...columns.values, q: q.trim(), parallel_sort: sort.key, parallel_desc: sort.desc };
+  const account = sp.get("account_guid") || undefined;
+  const more = columns.values.parallel_more ?? (account ? 0 : 2);
+  const filters = { account_guid: account, ...columns.values, parallel_more: more, q: q.trim(), parallel_sort: sort.key, parallel_desc: sort.desc };
   const sourceScope = ctx.all ? "all" : ctx.current?.id ?? "";
   const list = useInfinite<AdParallelSession>("ada-parallel", [run, include, exclude, excludeOus, sourceScope, filters],
     (offset, limit) => api.adaudit.parallelSessions({ ...filters, run: run || undefined, include_inactive: include,
@@ -49,15 +51,15 @@ export default function AdAuditParallel({ ctx, run, include, exclude, excludeOus
     columns.clear(p);
     return p;
   }, { replace: true });
-  const threshold = String(columns.values.parallel_more ?? 2);
+  const threshold = String(more);
   return <>
     <FilterBar search={{ value: q, onChange: change, label: "Поиск по сеансам", placeholder: "Логин, ФИО или компьютер" }}
-      primary={<label className="field">Компьютеров больше<select value={threshold} onChange={(e) => {
+      primary={<label className="field">{account ? "Число компьютеров" : "Компьютеров больше"}<select value={threshold} onChange={(e) => {
         const value = e.target.value;
         setSp((p) => { p.set("ada_parallel_parallel_more", value); return p; }, { replace: true });
       }}>
-        {[...new Set(["2", "3", "5", "6", threshold])].sort((a, b) => Number(a) - Number(b)).map((value) =>
-          <option value={value} key={value}>{value}</option>)}
+        {[...new Set([...(account ? ["0", "1"] : []), "2", "3", "5", "6", threshold])].sort((a, b) => Number(a) - Number(b)).map((value) =>
+          <option value={value} key={value}>{account ? value === "0" ? "От одного ПК" : `Больше ${value}` : value}</option>)}
       </select></label>} more={<>{scopeFields}{columns.controls}</>} moreActive={columns.chips.length + (scopeChips?.length ?? 0)}
       count={{ n: refreshing || list.error ? null : list.total, noun: ["запись", "записи", "записей"] }}
       chips={chips} onReset={reset} refreshing={refreshing} onRefresh={list.reload}
@@ -80,8 +82,8 @@ export default function AdAuditParallel({ ctx, run, include, exclude, excludeOus
           <td className="mono">{num(row.hosts_n)}</td><td><CompactList items={row.hosts.map((host) => host.host)} label="Компьютеры" /></td>
           <td>{row.sources}</td><td className="mono">{num(row.days)}</td><td className="nowrap">{fmt(row.last_at)}</td>
         </tr>)}</tbody>
-      </table> : !list.error && <Empty icon="users" title="Параллельных сеансов по условиям нет">
-        {coverage.some((s) => s.fresh) ? "Можно уменьшить порог или уточнить фильтры." : "Нужен свежий успешный опрос пользователей KSC."}
+      </table> : !list.error && <Empty icon="users" title={account ? "Сеансов этой учётной записи не найдено" : "Параллельных сеансов по условиям нет"}>
+        {coverage.some((s) => s.fresh) ? account && threshold === "0" ? "Проверьте выбранные источники и фильтры." : "Можно уменьшить порог или уточнить фильтры." : "Нужен свежий успешный опрос пользователей KSC."}
       </Empty>}
     </div>
     <ListFoot list={list} />

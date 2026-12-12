@@ -5,7 +5,9 @@ import { useToast } from "../../components/Toast";
 import { FILTER_KEYS, inv, type View } from "./invApi";
 
 const PRESETS = [
+  ["Неполные карточки", "st=active&quality=incomplete"],
   ["Без владельца", "st=active&owner_missing=1"],
+  ["Выдано без пользователя и владельца", "st=use&no_owner=1"],
   ["Без ответственного", "st=active&no_resp=1"],
   ["Без площадки", "st=active&no_location=1"],
   ["Без связи с KSC", "st=active&ksc=unlinked"],

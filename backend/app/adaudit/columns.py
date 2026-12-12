@@ -45,7 +45,12 @@ class EventColumns(BaseModel):
     event_success: bool | None = None
 
 
-class LogonColumns(BaseModel):
+class AccountSelection(BaseModel):
+    # Идентификатор записи именно в сохранённой проверке, без поиска по части логина.
+    account_guid: str | None = Field(default=None, min_length=1, max_length=40, pattern=r"^[^\s\x00]+$")
+
+
+class LogonColumns(AccountSelection):
     q: Text = ""
     history_from: Instant | None = None
     history_to: Instant | None = None
@@ -60,7 +65,7 @@ class LogonColumns(BaseModel):
     history_logon_type: Annotated[int, Field(ge=0, le=255)] | None = None
 
 
-class ParallelColumns(BaseModel):
+class ParallelColumns(AccountSelection):
     q: Text = ""
     parallel_account: Text = ""
     parallel_hosts: Text = ""

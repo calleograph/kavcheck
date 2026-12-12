@@ -33,7 +33,7 @@ router = APIRouter(prefix="/overview", tags=["overview"])
 lic_router = APIRouter(prefix="/licenses", tags=["licenses"])
 log = logging.getLogger("app.overview")
 KEEP_DAYS = 400
-ATTENTION_METRICS = ("rtp_off", "no_av", "bases_old")
+ATTENTION_METRICS = ("rtp_off", "no_av", "bases_old", "license_expired")
 
 
 async def _records(request: Request, db: AsyncSession, src: KscSource, options, refresh: bool = False) -> tuple[list[dict] | None, datetime | None, str | None]:

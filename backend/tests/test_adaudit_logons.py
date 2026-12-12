@@ -1,5 +1,5 @@
 """Журнал не выдаёт наблюдения за подтверждённые входы."""
-from app.models import (AdAuditAccount, AdAuditRun, AdLogonObservation, AdLogonPollState,
+from app.models import (AdAuditAccount, AdAuditFinding, AdAuditRun, AdLogonObservation, AdLogonPollState,
                         DeviceSession, DeviceUser, InvLogonEvent, InvLogonHistory,
                         KscSource, LdapConnection, User, ZcHost, ZcSource)
 from app.reports.runner import Runner
@@ -48,10 +48,14 @@ async def test_history_merges_precisions_with_scope_before_pagination_and_report
     url = "/api/v1/adaudit/logons"
     headers = {"X-Source-Id": "all"}
     assert (await client.get(url, headers=headers)).json()["total"] == 5   # журнал доступен сразу, до первого аудита
+    selected = {"account_guid": "example-guid"}
+    assert (await client.get(url, headers=headers, params=selected)).json()["total"] == 0
     async with app.state.session_maker() as db:
         run = AdAuditRun(started_at=NOW, status="ok", domain="Example (DC=example,DC=local)")
         db.add(run)
         await db.flush()
+        for guid in ("example-guid", "snapshot-guid"):
+            db.add(AdAuditFinding(run_id=run.id, guid=guid, key=guid + ":pne", code="pne", severity="high", login=guid))
         db.add_all([AdAuditAccount(run_id=run.id, guid="example-guid", sid=sid, login="example.user",
                                    upn="example.user@example.local", name="Example Person", ou="Office/Subunit",
                                    last_logon=ago(3), last_logon_src="dc"),
@@ -75,7 +79,20 @@ async def test_history_merges_precisions_with_scope_before_pagination_and_report
     assert (await client.get(url, headers={"X-Source-Id": str(hidden_id)})).status_code == 403
     assert (await client.get(url, headers=headers, params={"exclude_ou": ["Office"]})).json()["total"] == 1
 
-    params = {"history_from": ago(3).isoformat(), "history_to": NOW.isoformat(), "history_name": "Example",
+    page = await client.get(url, headers=headers, params={**selected, "offset": 1, "limit": 1})
+    assert page.json()["total"] == 4 and [r["guid"] for r in page.json()["items"]] == ["example-guid"]
+    for invalid in ({"account_guid": "example"}, {"account_guid": "inactive-guid"}, {**selected, "exclude_ou": ["Office"]}):
+        assert (await client.get(url, headers=headers, params=invalid)).json()["total"] == 0
+    for view, expected in (("logons", 4), ("findings", 1)):
+        body = {"kind": "quick_adaudit", "params": {"view": view, **selected}}
+        preview = await client.post("/api/v1/quick/preview", headers=headers, json=body)
+        assert preview.status_code == 200 and preview.json()["total"] == expected, preview.text
+        assert "snapshot-guid" not in preview.text
+        body["params"]["exclude_ou"] = ["Office"]
+        omitted = await client.post("/api/v1/quick/preview", headers=headers, json=body)
+        assert omitted.json()["total"] == 0
+
+    params = {**selected, "history_from": ago(3).isoformat(), "history_to": NOW.isoformat(), "history_name": "Example",
               "history_computer": "*lab-host*", "history_domain": "EXAMPLE"}
     p = await client.get(url, params={**params, "offset": 1, "limit": 1}, headers=headers)
     assert p.json()["total"] == 2 and p.json()["items"][0]["kind"] == "ksc"

@@ -94,6 +94,9 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is None:
         raise KscError("params", "Отчёт недоступен")
     view = p.get("view") or "findings"
+    account_guid = p.get("account_guid")
+    if account_guid and view not in ("findings", "logons", "parallel"):
+        raise KscError("params", "Этот вид отчёта не поддерживает отбор по учётной записи")
     if view not in TITLE:
         raise KscError("params", "Неизвестный вид отчёта аудита домена")
     async with ctx.sm() as db:
@@ -119,6 +122,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
         include = p.get("include_inactive", False)
         exclude_group = p.get("exclude_group") or ()
         exclude_ou = p.get("exclude_ou") or ()
+        if account_guid:
+            cond.append({"label": "GUID учётной записи", "text": account_guid})
         if exclude_ou:
             cond.append({"label": "Исключая OU", "text": ", ".join(exclude_ou)})
         if exclude_group:
@@ -153,6 +158,8 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 if note not in notes:
                     notes.append(note)
             stmt = Q.findings(snapshot, include_inactive=include, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=find_cols, **kwargs)
+            if account_guid:
+                stmt = stmt.where(Fd.guid == account_guid)
             if resolved:
                 stmt = Q.resolved(stmt, run, include_inactive=include, state=kwargs.get("state", ""), exclude_group=exclude_group, exclude_ou=exclude_ou)
             rows = list((await db.execute(stmt.order_by(*order))).all())
@@ -223,7 +230,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             if filters.get("fresh") or filters.get("carried"):
                 cond.append({"label": "Динамика", "text": "Новые с прошлой проверки" if filters.get("fresh") else "Остались с прошлых проверок"})
             snapshot = await DF.prev_run(db, run) if p.get("gone") else run
-            domain = await KR.finding(db, snapshot, cols=find_cols, **filters) if snapshot and not p.get("gone") else None
+            domain = await KR.finding(db, snapshot, cols=find_cols, **filters) if snapshot and not p.get("gone") and not account_guid else None
             rows = await findings(snapshot, resolved=p.get("gone", False), domain=domain, **filters) if snapshot else []
             if view == "audit":
                 prev = await DF.prev_run(db, run)
@@ -290,7 +297,7 @@ async def _parallel(db, run, p, ctx):
     total = len(rows)
     if not ctx.light and total > ctx.max_rows:
         raise KscError("params", f"Записей больше {ctx.max_rows}. Уточните отбор.")
-    labels = {"q": "Поиск", "parallel_account": "Учётная запись", "parallel_hosts": "Компьютер",
+    labels = {"account_guid": "GUID учётной записи", "q": "Поиск", "parallel_account": "Учётная запись", "parallel_hosts": "Компьютер",
               "parallel_sources": "Источник", "parallel_more": "Компьютеров больше", "parallel_hosts_max": "Компьютеров до",
               "parallel_days_min": "Дней подряд от", "parallel_days_max": "Дней подряд до",
               "parallel_from": "Наблюдение с", "parallel_to": "Наблюдение до"}
@@ -328,7 +335,7 @@ async def _logons(db, run, p, ctx):
     columns = [col("at", "Время (UTC)", "date"), col("since", "Возможное начало после (UTC)", "date"), col("login", "Логин"),
                col("name", "Имя"), col("domain", "Домен"), col("computer", "Компьютер"), col("kind_ru", "Вид"),
                col("source", "Источник"), col("precision_ru", "Точность"), col("logon_type", "Тип входа Windows", "num"), col("ip", "IP входа")]
-    labels = {"q": "Поиск", "history_from": "Начало периода", "history_to": "Конец периода (исключён)", "history_login": "Логин",
+    labels = {"account_guid": "GUID учётной записи", "q": "Поиск", "history_from": "Начало периода", "history_to": "Конец периода (исключён)", "history_login": "Логин",
               "history_name": "Имя", "history_domain": "Домен", "history_computer": "Компьютер", "history_source": "Источник",
               "history_ip": "IP входа", "history_logon_type": "Тип входа Windows"}
     values = filters.model_dump()
@@ -340,6 +347,7 @@ async def _logons(db, run, p, ctx):
             conditions.append({"label": label, "text": value})
     notes = ["Источник Windows показывает события из загруженных журналов; старые импорты сохраняли первое и последнее событие суток.",
              "Время в KSC — момент первого наблюдения сеанса. Атрибуты AD не содержат имя компьютера и не образуют полный журнал входов.",
+             "Включены только записи, сопоставленные с выбранной учётной записью проверки AD." if filters.account_guid else
              "Учётные данные из AD сопоставляются по идентификатору или доменному адресу. Незнакомые записи остаются в журнале.",
              "Отчёт содержит персональные данные."]
     table = {"id": "rows", "title": TITLE["logons"], "columns": columns, "rows": rows}

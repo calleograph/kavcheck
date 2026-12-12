@@ -56,7 +56,7 @@ export default function AdAuditLogons({ ctx, run, include, exclude, excludeOus, 
   const from = period !== "all" && period !== "custom"
     ? new Date(openedAt - Number(period) * 86_400_000).toISOString()
     : undefined;
-  const filters = { history_from: from, ...columns.values, q: applied, history_kind: kind || undefined };
+  const filters = { account_guid: sp.get("account_guid") || undefined, history_from: from, ...columns.values, q: applied, history_kind: kind || undefined };
   const setPeriod = (value: string) => setSp((p) => {
     p.set("history_period", value);
     p.delete("ada_logons_history_from");

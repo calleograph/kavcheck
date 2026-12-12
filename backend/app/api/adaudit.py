@@ -120,6 +120,23 @@ async def state(request: Request, run: str | None = None, include_inactive: bool
             "workload": workload, "carried": carried, "by_code": by_code, "policy": cfg.model_dump(include=AS.POLICY_FIELDS), "can_admin": su.is_admin}
 
 
+@router.get("/attention")
+async def attention(su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
+    """Нерешённые замечания последней завершённой проверки. Без опроса каталога и персональных данных."""
+    run = await _run(db, None)
+    if run is None:
+        return {"run_id": None, "run_at": None, "priority": None, "reopened": None}
+    stmt = Q.findings(run, decision="unresolved").with_only_columns(
+        func.count().filter(Q.severity_condition("high_or_critical")),
+        func.count().filter(Q.fixed_before_run(D, run)),
+        maintain_column_froms=True,
+    )
+    priority, reopened = (await db.execute(stmt)).one()
+    domain = await KR.finding(db, run, decision="unresolved", severity="high_or_critical")
+    return {"run_id": str(run.id), "run_at": _iso(run.finished_at or run.started_at),
+            "priority": priority + int(domain is not None), "reopened": reopened}
+
+
 @router.get("/krbtgt")
 async def krbtgt_status(su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     run = await _run(db, None)

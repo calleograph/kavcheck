@@ -611,6 +611,17 @@ async def test_owner_queue_count_report_and_scoped_bulk_confirmation(client, app
     await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": ["people"]}]})
     await login(client, "analyst1", "Analyst-Passw0rd-123")
     filters = {"owner_missing": True, "st": "active", "ksc_source_id": first_id}
+    for source in ({}, {"ksc_source_id": first_id}, {"ksc_source_id": second_id}):
+        counts = (await client.get(f"{API}/attention", params=source)).json()
+        for key, fields in [("owner_missing", {"owner_missing": True}), ("incomplete", {"quality": "incomplete"})]:
+            params = {**source, "st": "active", **fields}
+            total = (await client.get(f"{API}/assets", params=params)).json()["total"]
+            assert counts[key] == total
+            if source.get("ksc_source_id") == first_id:
+                report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "registry", **params}})
+                assert report.json()["total"] == total
+        if source.get("ksc_source_id") == second_id:
+            assert counts == {"owner_missing": 0, "incomplete": 0}
     listing = (await client.get(f"{API}/assets", params=filters)).json()
     assert listing["total"] == 2 and [row["id"] for row in listing["items"]] == [eligible, no_user]
     assert (await client.get(f"{API}/assets", params={**filters, "ksc_source_id": second_id})).json()["total"] == 0

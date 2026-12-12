@@ -65,7 +65,7 @@ export default function InvOverview({ ctx }: { ctx: Ctx }) {
     ["Гарантия заканчивается", s.warranty_soon, `в ближайшие ${d.cfg.warranty_days} дн.`, "/inventory/assets?warranty=soon&st=active"],
     ["Лицензии с истекающим сроком", d.licenses_soon - d.licenses_expired, `в ближайшие ${d.cfg.license_days} дн.`, "/inventory/licenses?state=soon"],
     ["Просроченные лицензии", d.licenses_expired, "срок действия истёк", "/inventory/licenses?state=expired"],
-    ["Выдано, но без пользователя и владельца", s.no_owner, "статус «в эксплуатации»", "/inventory/assets?no_owner=1&st=use"],
+    ["Выдано, но без пользователя и владельца", s.no_owner, can("people") ? "проверить предложения или найти владельца в AD" : "статус «в эксплуатации»", "/inventory/assets?no_owner=1&st=use"],
 
     ["В пути", s.in_transit, d.transit_late ? `просроченных документов: ${d.transit_late}` : "отправлено, ещё не принято", "/inventory/assets?transit=1"],
     ["Открытые ремонты", d.repair_open, d.repair_long ? `из них дольше срока из настроек: ${num(d.repair_long)}` : "передано в ремонт", "/inventory/docs?kind=repair&status=sent"],

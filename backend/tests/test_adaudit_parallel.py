@@ -56,6 +56,12 @@ async def test_parallel_sessions_distinguish_hosts_and_daily_polls_and_obey_acce
     assert (await client.get(url, params={"parallel_more": 3}, headers=headers)).json()["total"] == 0
     assert (await client.get(url, params={"exclude_ou": ["Test"]}, headers=headers)).json()["total"] == 0
     assert (await client.get(url, headers={"X-Source-Id": ids[1]})).json()["total"] == 0
+    for selected in ({"account_guid": "test-user"}, {"account_guid": "test-user-guid", "exclude_ou": ["Test"]}):
+        assert (await client.get(url, params=selected, headers=headers)).json()["total"] == 0
+        filtered = {"kind": "quick_adaudit", "params": {"view": "parallel", **selected}}
+        assert (await client.post("/api/v1/quick/preview", headers=headers, json=filtered)).json()["total"] == 0
+    params["account_guid"] = "test-user-guid"
+    assert (await client.get(url, params=params, headers=headers)).json()["total"] == 1
     body = {"kind": "quick_adaudit", "params": {"view": "parallel", "history_kind": "ad_dc", **params}}
     preview = await client.post("/api/v1/quick/preview", headers=headers, json=body)
     assert preview.status_code == 200, preview.text
@@ -78,6 +84,8 @@ async def test_parallel_sessions_distinguish_hosts_and_daily_polls_and_obey_acce
     assert (await client.get(url, headers=headers)).json()["total"] == 0
     scoped = await client.get(url, params={"parallel_more": 0}, headers=headers)
     assert scoped.json()["items"][0]["hosts_n"] == 1
+    scoped = await client.get(url, params={"parallel_more": 0, "account_guid": "test-user-guid"}, headers=headers)
+    assert scoped.json()["total"] == 0
     assert (await client.get(f"/api/v1/reports/{job_id}/download/csv")).status_code == 404
     assert (await client.post(f"/api/v1/reports/{job_id}/rerun")).status_code == 404
     await login(client, "an1", "Sec-Passw0rd-1234")

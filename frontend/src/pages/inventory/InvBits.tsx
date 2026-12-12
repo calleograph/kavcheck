@@ -8,6 +8,13 @@ import { inv, type Asset, type BiCandidate, type Loc, type Meta, type Perm, type
 export interface InvCtxValue { meta: Meta; reload: () => void; can: (p: Perm) => boolean; isAdmin: boolean; role: string; locs: Loc[] | null; reloadLocs: () => void; activityDays: number; workplacesAccess: boolean | null }
 export const InvCtx = createContext<InvCtxValue | null>(null);
 export const useInv = () => { const c = useContext(InvCtx); if (!c) throw new Error("InvCtx"); return c; };
+// Реестр и карточка предлагают одни и те же пустые поля. Стоимость проверяется отдельно от полноты.
+export const GAP_FIELDS = [
+  { key: "location_id", label: "Площадка", perm: "location", missing: (a: Asset) => !a.location_id },
+  { key: "resp_id", label: "Ответственный", perm: "people", missing: (a: Asset) => !a.resp_id },
+  { key: "serial", label: "Серийный номер", perm: "edit", missing: (a: Asset) => a.cls !== "vm" && !a.serial?.trim() },
+  { key: "cost", label: "Стоимость", perm: "edit", missing: (a: Asset) => a.cost == null },
+] as const;
 export const refsOf = (m: Meta, kind: string, parent?: number | null) => m.refs.filter((r) => r.kind === kind && (parent === undefined || parent === null || r.parent_id === parent));
 
 const ST_TONE: Record<string, string> = { stock: "", use: "ok", reserve: "accent", repair: "warn", writeoff: "err", decom: "", lost: "err" };

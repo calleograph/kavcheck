@@ -518,7 +518,7 @@ async def test_attention_matches_all_sources_and_exposes_incomplete_coverage(cli
         assert options is not None
         if src.id == bad:
             raise KscError("connect", "Учебный источник недоступен")
-        return [host(1, 0, av=False), host(2, 0, bases_h=100)], NOW.timestamp()
+        return [host(1, 0, av=False), host(2, 0, bases_h=100, mask=512)], NOW.timestamp()
 
     monkeypatch.setattr("app.api.overview.protection_base", base)
     async with app.state.session_maker() as db:
@@ -528,7 +528,7 @@ async def test_attention_matches_all_sources_and_exposes_incomplete_coverage(cli
     headers = {"X-Source-Id": "all"}
     got = (await client.get("/api/v1/overview/attention", headers=headers)).json()
     assert got["scope"] == {"all": True, "sources": 2, "ok": 1, "duplicates": {}}
-    assert got["totals"] == {"rtp_off": 0, "no_av": 1, "bases_old": 1}
+    assert got["totals"] == {"rtp_off": 0, "no_av": 1, "bases_old": 1, "license_expired": 1}
     assert got["security"] == {"hosts_crit": 1, "snapshot_missing": 1}
     assert next(row for row in got["sources"] if row["id"] == second)["error"] == "Учебный источник недоступен"
     async with app.state.session_maker() as db:
