@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { num, plural } from "../util";
 import type { DetectionCategory, DetectionSummary } from "../api";
 
@@ -73,27 +73,67 @@ export interface TrendPoint { day: string; active: number; total: number }
 
 /** График динамики: активные компьютеры (площадь) на фоне общего числа объектов (пунктир). Данные накапливаются по суткам, пока их мало — честная подпись вместо «линии из двух точек». */
 export function Trend({ points, since, label }: { points: TrendPoint[]; since: string | null; label: string }) {
+  const [picked, setPicked] = useState<number>();
   if (points.length < 2) {
     return <p className="trend-empty">{points.length ? "Накоплен один срез." : "Срезов пока нет."} График строится по ежедневным срезам: он появится, когда их будет не меньше двух{since ? ` (первый — ${new Date(since).toLocaleDateString("ru-RU")})` : ""}.</p>;
   }
-  const W = 320, H = 110, PX = 4, PY = 10;
-  const maxV = Math.max(...points.map((p) => Math.max(p.total, p.active)), 1);
-  const minV = Math.min(...points.map((p) => p.active));
-  const lo = Math.max(0, minV - (maxV - minV) * 0.15 - 1);
-  const x = (i: number) => PX + (i / (points.length - 1)) * (W - 2 * PX);
-  const y = (v: number) => H - PY - ((v - lo) / Math.max(maxV - lo, 1)) * (H - 2 * PY);
-  const line = (k: "active" | "total") => points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p[k]).toFixed(1)}`).join(" ");
-  const last = points[points.length - 1], first = points[0];
-  const d = (iso: string) => new Date(iso).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+  const W = 320, H = 110, pad = 5;
+  const max = Math.max(1, ...points.map(p => p.total));
+  const last = points.length - 1;
+  const index = Math.min(picked ?? last, last);
+  const current = points[index];
+  const dates = points.map(p => Date.parse(p.day) / 86400000);
+  const x = (i: number) => pad + (dates[i] - dates[0]) / (dates[last] - dates[0]) * (W - pad * 2);
+  const y = (v: number) => H - pad - (v / max) * (H - pad * 2);
+  // Неполные дни пропущены сервером. Не соединяем срезы через такой разрыв.
+  const gap = (i: number) => i > 0 && dates[i] - dates[i - 1] > 1;
+  const line = (k: "active" | "total") => points.map((p, i) => `${!i || gap(i) ? "M" : "L"}${x(i)} ${y(p[k])}`).join(" ");
+  const area = points.map((p, i) => {
+    const start = !i || gap(i) ? `M${x(i)} ${y(0)}` : "";
+    const end = i === last || gap(i + 1) ? `L${x(i)} ${y(0)}Z` : "";
+    return `${start}L${x(i)} ${y(p.active)}${end}`;
+  }).join(" ");
+  const move = (e: React.PointerEvent) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const target = (e.clientX - box.left) * W / box.width;
+    let i = 0;
+    while (i < last && (x(i) + x(i + 1)) / 2 < target) i++;
+    setPicked(i);
+  };
+  const display = (p: TrendPoint) => new Date(p.day).toLocaleDateString("ru-RU", {timeZone:"UTC"});
   return (
     <figure className="trend">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label} preserveAspectRatio="none" className="trend-svg">
-        <path d={`${line("active")} L${x(points.length - 1).toFixed(1)} ${H - PY} L${x(0).toFixed(1)} ${H - PY} Z`} className="trend-area" />
-        <path d={line("total")} className="trend-total" vectorEffect="non-scaling-stroke" />
-        <path d={line("active")} className="trend-line" vectorEffect="non-scaling-stroke" />
-        <circle cx={x(points.length - 1)} cy={y(last.active)} r="3" className="trend-dot" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <figcaption className="trend-cap"><span>{d(first.day)}: <b>{num(first.active)}</b></span><span>{d(last.day)}: <b>{num(last.active)}</b> из {num(last.total)}</span></figcaption>
+      <figcaption className="trend-cap">
+        <b>{display(current)}</b>
+        <span>Активные <b>{num(current.active)}</b></span>
+        <span>Всего <b>{num(current.total)}</b></span>
+      </figcaption>
+      <div className="ov-plot" role="slider" tabIndex={0} aria-label={label}
+        aria-valuemin={0} aria-valuemax={last} aria-valuenow={index}
+        aria-valuetext={`${display(current)}, активных ${num(current.active)} из ${num(current.total)}`}
+        onPointerMove={move} onPointerDown={move} onKeyDown={e => {
+          const values: Record<string, number> = { ArrowLeft:index-1, ArrowDown:index-1, ArrowRight:index+1, ArrowUp:index+1, Home:0, End:last };
+          if (values[e.key] !== undefined) { e.preventDefault(); setPicked(Math.max(0, Math.min(last, values[e.key]))); }
+        }}>
+        <svg viewBox={`0 0 ${W} ${H}`} aria-hidden preserveAspectRatio="none" className="trend-svg">
+          {[0, 0.5, 1].map(r => <path key={r} d={`M${pad} ${y(max*r)} H${W-pad}`} stroke="var(--line)" />)}
+          <path d={area} className="trend-area" />
+          <path d={line("total")} className="trend-total" vectorEffect="non-scaling-stroke" />
+          <path d={line("active")} className="trend-line" vectorEffect="non-scaling-stroke" />
+          {points.map((p, i) => (gap(i) || gap(i+1)) && <g key={p.day}>
+            <circle cx={x(i)} cy={y(p.active)} r="1.8" fill="var(--accent)" />
+            <circle cx={x(i)} cy={y(p.total)} r="1.8" fill="var(--muted)" />
+          </g>)}
+          <path d={`M${x(index)} 0 V${H-pad}`} stroke="var(--muted)" vectorEffect="non-scaling-stroke" />
+          <circle cx={x(index)} cy={y(current.total)} r="3" fill="var(--muted)" />
+          <circle cx={x(index)} cy={y(current.active)} r="3" className="trend-dot" vectorEffect="non-scaling-stroke" />
+        </svg>
+      </div>
+      <div className="trend-cap">
+        <span>{display(points[0])}</span>
+        <span>{dates[last]-dates[0]+1 > points.length ? "Есть пропуски" : ""}</span>
+        <span>{display(points[last])}</span>
+      </div>
       <table className="sr-only"><caption>{label}</caption><thead><tr><th>Дата</th><th>Активные</th><th>Всего</th></tr></thead><tbody>{points.map((p) => <tr key={p.day}><td>{p.day}</td><td>{p.active}</td><td>{p.total}</td></tr>)}</tbody></table>
     </figure>
   );

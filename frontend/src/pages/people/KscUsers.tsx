@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type KscUserRow } from "../../api";
 import type { Ctx } from "../../App";
 import { FilterBar, FilterRange } from "../../components/FilterBar";
@@ -18,7 +18,11 @@ const HEADERS = [["login", "Учётная запись", ""], ["hosts", "Ком
 
 /** «Пользователи KSC»: учётные записи из списков вошедших (наблюдения KAV Checker). По умолчанию — только Windows: для Linux KSC обычно не передаёт пользователей, фиктивных записей нет. */
 export default function KscUsers({ ctx }: { ctx: Ctx }) {
-  const [q, setQ] = useKept("ku.q", ""); const [all, setAll] = useKept("ku.all", false);
+  const [sp] = useSearchParams();
+  const urlQ = sp.get("q");
+  const [q, setQ] = useKept("ku.q", urlQ ?? "");
+  useEffect(() => { if (urlQ !== null) setQ(urlQ); }, [urlQ, setQ]);
+  const [all, setAll] = useKept("ku.all", false);
   const [sortState, setSort] = useKept("ku.sort", { sort: "login", desc: false });
   const [columns, setColumns] = useKept("ku.columns", USER_COLUMNS);
   const canReport = ctx.me.user.role !== "viewer";

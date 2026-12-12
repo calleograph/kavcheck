@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { num, plural } from "../util";
 import { Icon } from "./Icons";
 import { MaskHint } from "./ui";
@@ -46,32 +46,73 @@ export function FilterBar({ search, primary, more, moreLabel = "Все филь�
 }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const fields = useRef<HTMLDivElement>(null);
+  function clearSearch() {
+    search?.onChange("");
+    searchInput.current?.focus();
+  }
   return (
-    <div className="fbar" role="search">
+    <div className="fbar" role="search" aria-label="Фильтрация списка">
       <div className="fbar-main">
         {search && (
           <div className="input-icon fbar-search"><Icon name="search" size={16} />
-            <input value={search.value} onChange={(e) => search.onChange(e.target.value)} placeholder={search.placeholder} aria-label={search.label ?? "Поиск"} />
+            <input ref={searchInput} value={search.value} onChange={(e) => search.onChange(e.target.value)} placeholder={search.placeholder} aria-label={search.label ?? "Поиск"}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search.value && !e.nativeEvent.isComposing) {
+                  e.stopPropagation();
+                  clearSearch();
+                }
+              }} />
+            {search.value && <button type="button" className="fbar-clear" onClick={clearSearch} aria-label="Очистить поиск" title="Очистить поиск (Esc)"><Icon name="close" size={14} /></button>}
             {search.mask !== false && <MaskHint />}
           </div>)}
         {primary}
         {more && (
-          <button type="button" className={`btn ghost mini fbar-more ${open ? "on" : ""}`} aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
+          <button ref={toggle} type="button" className={`btn mini fbar-more ${open ? "on" : ""}`} aria-expanded={open} aria-controls={open ? panel : undefined}
+            onClick={(e) => {
+              setOpen(!open);
+              // С клавиатуры переходим к полям, минуя кнопки отчёта и активные условия.
+              if (!open && e.detail === 0) requestAnimationFrame(() => {
+                fields.current?.querySelector<HTMLElement>("input:enabled:not([type=hidden]), select:enabled, button:enabled, textarea:enabled")?.focus();
+              });
+            }}>
             <Icon name="sliders" size={15} />{moreLabel}{moreActive > 0 && <span className="fbar-badge" aria-label={`включено условий: ${moreActive}`}>{moreActive}</span>}
+            <Icon name={open ? "chevronU" : "chevronD"} size={14} />
           </button>)}
         <div className="fbar-actions">
           {count && <span className="fbar-count" role="status" aria-live="polite">{count.n === null ? "…" : <><b>{num(count.n)}</b> <span className="muted">{plural(count.n, ...count.noun)}</span></>}{count.hint}</span>}
-          {onReset && chips.length > 0 && <button type="button" className="btn ghost mini" onClick={onReset}>Сбросить</button>}
           {onRefresh && <button type="button" className="btn ghost mini icon" onClick={onRefresh} disabled={refreshing} aria-label="Обновить" title="Обновить данные">{refreshing ? <span className="spin" /> : <Icon name="refresh" size={15} />}</button>}
           {extra}
           {report && <ReportButton {...report} />}
         </div>
       </div>
-      {more && open && <div id={panel} className="fbar-panel">{more}</div>}
       {chips.length > 0 && (
         <ul className="fbar-chips" aria-label="Применённые фильтры">
-          {chips.map((c) => <li key={c.id}><span className="fchip">{c.label}<button type="button" onClick={c.onRemove} aria-label={`Убрать фильтр: ${typeof c.label === "string" ? c.label : c.id}`}><Icon name="close" size={12} /></button></span></li>)}
+          {chips.map((c, i) => (
+            <li key={c.id} className="fchip">
+              <span>{c.label}</span>
+              <button type="button" aria-label={`Убрать фильтр: ${typeof c.label === "string" ? c.label : c.id}`}
+                onClick={(e) => {
+                  const item = e.currentTarget.closest("li");
+                  const next = i < chips.length - 1 ? item?.nextElementSibling : item?.previousElementSibling;
+                  (next?.querySelector("button") ?? searchInput.current ?? toggle.current)?.focus({ preventScroll: true });
+                  c.onRemove();
+                }}><Icon name="close" size={13} /></button>
+            </li>))}
+          {onReset && <li><button type="button" className="btn ghost mini" title="Сбросить все фильтры" onClick={() => {
+            (searchInput.current ?? toggle.current)?.focus({ preventScroll: true });
+            onReset();
+          }}>Сбросить</button></li>}
         </ul>)}
+      {more && open && <div id={panel} ref={fields} className="fbar-panel" role="group" aria-label={moreLabel}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || e.currentTarget.querySelector('[aria-expanded="true"]')) return;
+          e.stopPropagation();
+          setOpen(false);
+          toggle.current?.focus();
+        }}>{more}</div>}
     </div>
   );
 }

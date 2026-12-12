@@ -8,7 +8,7 @@ import LoginPage from "./pages/LoginPage";
 import ChangePasswordPage from "./pages/ChangePasswordPage";
 import SecurityPage from "./pages/SecurityPage";
 import DashboardPage from "./pages/DashboardPage";
-import QuickPage from "./pages/QuickPage";
+import QuickPage, { SEARCH_EVENT } from "./pages/QuickPage";
 // разделы загружаются по первому обращению: стартовая загрузка — оболочка, вход и главная
 const HierarchyPage = lazy(() => import("./pages/HierarchyPage"));
 const PentestPage = lazy(() => import("./pages/PentestPage"));
@@ -104,10 +104,13 @@ function SourceSwitcher({ sources, current, onPick, isAdmin, all, onAll }: { sou
   const many = sources.length > 1;
   // позиции списка: 0 — «Все источники» (если источников больше одного), далее источники
   useEffect(() => { if (open) setKb(all && many ? 0 : Math.max(0, sources.findIndex((s) => s.id === current?.id)) + (many ? 1 : 0)); }, [open, sources, current, all, many]);
+  useLayoutEffect(() => {
+    if (open) root.current?.querySelector(".src-opt.kb")?.scrollIntoView({ block: "nearest" });
+  }, [open, kb]);
   if (!sources.length) return <span className="src-empty"><Icon name="alert" size={16} />Источники KSC не настроены</span>;
   const state = (s: SourceRef) => (s.last_check_ok === true ? "ok" : s.last_check_ok === false ? "bad" : "off");
   const stateText = (s: SourceRef) => (s.last_check_ok === true ? `проверен ${fmt(s.last_check_at)}` : s.last_check_ok === false ? "ошибка проверки" : "не проверялся");
-  const choose = (id: string) => { onAll(false); onPick(id); setOpen(false); btn.current?.focus(); };
+  const choose = (id: string) => { onPick(id); setOpen(false); btn.current?.focus(); };
   const chooseAll = () => { onAll(true); setOpen(false); btn.current?.focus(); };
   const count = sources.length + (many ? 1 : 0);
   const bad = sources.filter((s) => s.last_check_ok === false);
@@ -116,12 +119,12 @@ function SourceSwitcher({ sources, current, onPick, isAdmin, all, onAll }: { sou
     if (!open) return;
     if (e.key === "ArrowDown") { e.preventDefault(); setKb((k) => (k + 1) % count); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setKb((k) => (k - 1 + count) % count); }
-    else if (e.key === "Enter" && kb >= 0) { e.preventDefault(); if (many && kb === 0) chooseAll(); else choose(sources[kb - (many ? 1 : 0)].id); }
+    else if ((e.key === "Enter" || e.key === " ") && kb >= 0 && kb < count) { e.preventDefault(); if (many && kb === 0) chooseAll(); else choose(sources[kb - (many ? 1 : 0)].id); }
     else if (e.key === "Tab") setOpen(false);
   };
   return (
     <div className={`dd left ${open ? "open" : ""}`} ref={root}>
-      <button ref={btn} type="button" className="src-btn" aria-haspopup="listbox" aria-expanded={open} aria-label={`Источник KSC: ${all && many ? "все источники" : current?.name ?? "не выбран"}`} onClick={() => setOpen((o) => !o)} onKeyDown={onKey}>
+      <button ref={btn} type="button" className="src-btn" aria-haspopup="listbox" aria-expanded={open} title="Выбрать источник KSC" onClick={() => setOpen((o) => !o)} onKeyDown={onKey}>
         <span className={`dot ${all && many ? (bad.length ? "bad" : "ok") : current ? state(current) : "off"}`} aria-hidden />
         <span className="src-main"><span className="src-name">{all && many ? `Все источники (${sources.length})` : current?.name ?? "Выберите источник"}</span>{all && many ? <span className="src-meta">{bad.length ? `недоступно: ${bad.map((s) => s.name).join(", ")}` : "данные всех доступных вам источников"}</span> : current && <span className="src-meta">{current.database} @ {current.host}{current.ksc_version ? ` · KSC ${current.ksc_version}` : ""}</span>}</span>
         <Icon name="chevronD" size={16} className="chev" />
@@ -175,6 +178,14 @@ function Shell({ me, hierOk, version, onLogout, onTheme, children, sources, curr
   const tab = new URLSearchParams(search).get("tab") ?? "system";
   // группы меню сворачиваются и раскрываются; состояние запоминается для пользователя в этом браузере, раздел с открытой страницей раскрывается сам
   const navKey = `kc:nav:${me.user.id}`;
+  const [wide, setWide] = useState(() => {
+    try { return localStorage.getItem(navKey + ":wide") === "1"; } catch { return false; }
+  });
+  const toggleWide = () => {
+    setWide(!wide);
+    try { localStorage.setItem(navKey + ":wide", wide ? "0" : "1"); } catch { /* только в этой вкладке */ }
+  };
+  const navLabel = wide ? "Показать боковое меню" : "Скрыть боковое меню";
   const [navOpen, setNavOpen] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem(navKey) ?? "{}"); } catch { return {}; } });
   const isOpen = (id: string) => navOpen[id] ?? (id === "admin" ? inAdmin : !id.startsWith("a:"));
   const setNav = (next: Record<string, boolean>) => { setNavOpen(next); try { localStorage.setItem(navKey, JSON.stringify(next)); } catch { /* не запомнится */ } };
@@ -192,9 +203,9 @@ function Shell({ me, hierOk, version, onLogout, onTheme, children, sources, curr
     return <NavLink key={n.to} to={n.to === "/vdb" && vdbNew > 0 ? "/vdb?tab=mine" : n.to} end={n.end}><Icon name={n.icon} />{n.label}{n.to === "/vdb" && vdbNew > 0 && <span className="nav-badge" title="Новых уязвимостей с высокой и критической опасностью или признаком эксплуатации, затрагивающих установленное ПО">{vdbNew}</span>}</NavLink>;
   };
   return (
-    <div className="shell">
+    <div className={wide ? "shell wide-workspace" : "shell"}>
       <a className="skip-link" href="#main">Перейти к содержимому</a>
-      <aside className={`sidenav ${open ? "open" : ""}`} aria-label="Разделы">
+      <aside id="site-nav" className={`sidenav ${open ? "open" : ""}`} aria-label="Разделы">
         <Link to="/" className="side-brand"><Mark size={28} /><span className="site-name">{me.site_name || "KAV Checker"}</span></Link>
         <div className="side-scroll">
           <div className="nav-list">
@@ -226,8 +237,15 @@ function Shell({ me, hierOk, version, onLogout, onTheme, children, sources, curr
       <div className="workspace">
         <header className="topbar">
           <button type="button" className="btn ghost icon burger" aria-label="Открыть меню разделов" aria-expanded={open} onClick={() => setOpen(true)}><Icon name="menu" size={20} /></button>
+          <button type="button" className="btn ghost icon nav-width" title={navLabel} aria-label={navLabel} aria-expanded={!wide} aria-controls="site-nav" onClick={toggleWide}>
+            <Icon name="sidebar" size={18} />
+          </button>
           <SourceSwitcher sources={sources} current={current} onPick={onPick} isAdmin={me.user.is_admin} all={all} onAll={onAll} />
-          <GlobalSearch sourceId={current?.id ?? null} role={me.user.role} hier={!!hierOk} />
+          {pathname === "/" ?
+            <button type="button" className="btn ghost qa-search-link" aria-keyshortcuts="Control+k Meta+k" title="Перейти к поиску" onClick={() => window.dispatchEvent(new CustomEvent(SEARCH_EVENT))}>
+              <Icon name="search" size={16} /><span>Поиск</span>{" "}<kbd>Ctrl K</kbd>
+            </button>
+            : <GlobalSearch sourceId={current?.id ?? null} role={me.user.role} hier={!!hierOk} all={all} />}
           <div className="spacer" />
           <UserMenu me={me} version={version} onLogout={onLogout} onTheme={onTheme} />
         </header>
@@ -259,9 +277,12 @@ export default function App() {
   const [hierOk, setHierOk] = useState<boolean | null>(null);   // раздел «Иерархия. Предприятие» доступен роли пользователя (решает сервер; пункт меню — только удобство)
   useEffect(() => { if (me) api.hier.access().then((r) => setHierOk(r.allowed)).catch(() => setHierOk(false)); else setHierOk(null); }, [me?.user.id, me?.user.role, pathname]);   // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [sourceError, setSourceError] = useState(false);
+  const [switchError, setSwitchError] = useState(false);
+  const picking = useRef(false);
   const reloadSources = useCallback(async () => {
-    try { const r = await api.mySources(); setSources(r.items); const cur = r.current && r.items.some((s) => s.id === r.current) ? r.current : (r.items[0]?.id ?? null); setCurrentId(cur); setSourceId(cur); }
-    catch { setSources([]); }
+    try { const r = await api.mySources(); setSources(r.items); const cur = r.current && r.items.some((s) => s.id === r.current) ? r.current : (r.items[0]?.id ?? null); setCurrentId(cur); setSourceId(cur); setSourceError(false); }
+    catch { setSources([]); setSourceId(null); setCurrentId(null); setSourceError(true); }
   }, []);
   useEffect(() => {
     api.me().then((m) => { setCsrf(m.csrf_token); setMe(m); }).catch(() => setMe(null));
@@ -272,7 +293,7 @@ export default function App() {
     if (me) void reloadSources().then(() => { if (active) setSourcesLoadedFor(me.user.id); });
     else setSourcesLoadedFor(null);
     return () => { active = false; };
-  }, [me, reloadSources]);
+  }, [me?.user.id, me?.user.role, me?.must_change_password, me?.must_enroll_totp, reloadSources]);
   useEffect(() => { setUnauthorizedHandler(() => { setCsrf(""); setMe(null); }); return () => setUnauthorizedHandler(null); }, []);
   useEffect(() => {
     const section = [...INV_NAV.filter((item) => !item.end), ...NAV_TOP, ...NAV_GROUPS.flatMap((g) => g.items), NAV_REPORTS]
@@ -296,7 +317,19 @@ export default function App() {
     }
     setCsrf(""); setMe(null); navigate("/");
   };
-  const pick = async (id: string) => { try { await api.selectSource(id); setCurrentId(id); setSourceId(id); } catch { /* ошибка покажется на странице */ } };
+  const setScope = async (id: string) => {
+    if (picking.current) return;
+    setSwitchError(false);
+    if (id === "all") { onAll(true); return; }
+    picking.current = true;
+    try {
+      if (id !== currentId) await api.selectSource(id);
+      setCurrentId(id);
+      setSourceId(id);
+      onAll(false);
+    } catch { setSwitchError(true); }
+    finally { picking.current = false; }
+  };
 
   if (me === undefined) return <div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>;
   if (me === null) return <LoginPage onLogin={onLogin} />;
@@ -305,11 +338,12 @@ export default function App() {
   if (me.user.role === "zone") return <Suspense fallback={<div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>}><PortalApp me={me} version={version} onLogout={logout} onTheme={onTheme} /></Suspense>;
   const current = sources.find((s) => s.id === currentId) ?? null;
   const allOn = all && sources.length > 1;
-  const setScope = (id: string) => { if (id === "all") onAll(true); else { onAll(false); void pick(id); } };
   const ctx: Ctx = { me, sources, current, sourcesReady: sourcesLoadedFor === me.user.id, all: allOn, reloadSources, setScope, hier: !!hierOk,
     onQuick: (q) => setMe((m) => (m ? { ...m, quick: q } : m)) };
   return (
-    <Shell me={me} hierOk={hierOk} version={version} onLogout={logout} onTheme={onTheme} sources={sources} current={current} onPick={pick} all={allOn} onAll={onAll}>
+    <Shell me={me} hierOk={hierOk} version={version} onLogout={logout} onTheme={onTheme} sources={sources} current={current} onPick={setScope} all={allOn} onAll={on => { if (on) void setScope("all"); else if (current) void setScope(current.id); }}>
+      {sourceError && <p className="scope-note warn" role="alert">Не удалось получить список источников KSC. <button type="button" className="link-btn" onClick={reloadSources}>Повторить запрос</button></p>}
+      {switchError && <p className="scope-note warn" role="alert">Не удалось переключить источник. Сохранена прежняя выборка. <button type="button" className="link-btn" onClick={() => setSwitchError(false)}>Закрыть</button></p>}
       <Suspense fallback={<div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>}>
         <Routes>
           <Route path="/" element={<QuickPage ctx={ctx} />} />

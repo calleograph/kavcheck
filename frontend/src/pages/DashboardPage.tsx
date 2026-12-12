@@ -1,5 +1,5 @@
 import { StaticTable } from "../components/TableSort";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isSecurity, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview } from "../api";
 import { NoSource, type Ctx } from "../App";
@@ -16,20 +16,30 @@ export const JOB_STATUS: Record<string, [string, string]> = { queued: ["в оч�
 
 const PERIODS = [7, 30, 60, 90];
 const NO_DATA = <span className="empty-v">Нет данных</span>;
-const pct = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 100)}%` : "—");
+function pct(n: number, of: number) {
+  const value = Math.round(100 * n / of);
+  if (!value && n > 0) return "<1%";
+  if (value === 100 && n < of) return ">99%";
+  return `${value}%`;
+}
 
-interface Row { key: string; label: string; value: number | null; metric?: OvMetric; hint?: string; tone?: "bad" | "warn" | "ok"; to?: string; text?: string }
+interface Row { key: string; label: string; value: number | null; metric?: OvMetric; hint?: string; tone?: "bad" | "warn" | "ok"; to?: string; text?: string; base?: number; swatch?: string }
 
 /** Показатель в карточке: число открывает боковую панель с устройствами, ссылка — раздел; нет достоверных данных — «Нет данных». */
 function KpiRow({ r, onOpen, big, loading }: { r: Row; onOpen: (m: OvMetric, label: string) => void; big?: boolean; loading?: boolean }) {
   const val = r.text ?? (r.value === null ? null : num(r.value));
   const body = (
     <>
+      {r.swatch && <i className="ov-swatch" aria-hidden style={{background: r.swatch}} />}
       <span className="kpi-l">{r.label}{r.hint && <span className="kpi-h">{r.hint}</span>}</span>
+      {r.value !== null && !!r.base && <span className="ov-fraction" aria-hidden>
+        <span className="ov-meter"><i className={r.tone} style={{width: `${Math.min(100, 100 * r.value / r.base)}%`, minWidth: r.value > 0 ? 1 : 0}} /></span>
+        {pct(r.value, r.base)}
+      </span>}
       <span className={`kpi-v ${r.tone ? `t-${r.tone}` : ""} ${r.value === 0 && r.tone ? "zero" : ""}`}>{val === null ? (loading ? <span className="skel skel-v" /> : NO_DATA) : val}</span>
     </>
   );
-  if (r.metric && (r.value || (r.metric === "kes_patch" && !loading))) return <li><button type="button" className={`kpi ${big ? "kpi-big" : ""}`} onClick={() => onOpen(r.metric!, r.label)} aria-label={`${r.label}: ${val ?? "Нет данных"}. Показать устройства`} aria-description={r.hint}>{body}</button></li>;
+  if (r.metric && (r.value || (r.metric === "kes_patch" && !loading))) return <li><button type="button" className={`kpi ${big ? "kpi-big" : ""}`} onClick={() => onOpen(r.metric!, r.label)} aria-label={`${r.label}: ${val ?? "Нет данных"}. Показать устройства`} aria-description={[r.hint, r.base && r.value !== null ? pct(r.value, r.base) : null].filter(Boolean).join(" ")}>{body}</button></li>;
   if (r.to && r.value !== null) return <li><Link className={`kpi ${big ? "kpi-big" : ""}`} to={r.to}>{body}</Link></li>;
   return <li><div className={`kpi static ${big ? "kpi-big" : ""}`}>{body}</div></li>;
 }
@@ -68,7 +78,7 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
   const scopeKey = sourceIds.join(",");
   if (!scope) return null;
   return <>
-    <HostsDrawer title={title} lede={[ctx.all ? "Все источники" : ctx.current?.name, metric === "total" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
+    <HostsDrawer title={title} lede={[ctx.all ? "Все источники" : ctx.current?.name, metric === "total" || metric === "never" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
       listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={ctx.all} activityDays={days}
       sortKeys={{ name: "name", os: "os", group: "group", online: "online", source: "source", last_connected: "last_connected" }}
       fetchPage={async (offset, limit, q) => {
@@ -150,34 +160,44 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const eol = sec?.eol;
   const kesPatch = sec?.kes_patch;
 
-  const infra: Row[] = useMemo(() => [
-    { key: "active", label: `Активные за ${days} сут`, value: t ? t.active : null, metric: "active", hint: "Агент выходил на связь с KSC" },
-    { key: "servers", label: "Активные серверы", value: t ? t.servers : null, metric: "servers" },
-    { key: "workstations", label: "Активные рабочие станции", value: t ? t.workstations : null, metric: "workstations" },
-    ...(t && t.other_os > 0 ? [{ key: "other", label: "Тип ОС не определён", value: t.other_os, metric: "other_os" as OvMetric }] : []),
-    { key: "inactive", label: "Неактивные компьютеры", value: t ? t.inactive : null, metric: "inactive", tone: "warn" as const },
+  const structure: { key: OvMetric; label: string; value: number; tone?: "muted" }[] = ([
+    { key: "servers", label: "Активные серверы", value: t?.servers ?? 0 },
+    { key: "workstations", label: "Активные рабочие станции", value: t?.workstations ?? 0 },
+    { key: "other_os", label: "Тип ОС не определён", value: t?.other_os ?? 0 },
+    { key: "inactive", label: "Неактивные компьютеры", value: t?.inactive ?? 0, tone: "muted" as const },
+  ] as const).filter(s => s.key !== "other_os" || s.value > 0);
+  const segments = structure.filter(s => s.value > 0);
+  const infra: Row[] = [
+    { key: "active", label: `Активные за ${days} сут`, value: t ? t.active : null, metric: "active", hint: "От всего парка KSC", base: t?.total },
+    ...structure.map((s): Row => ({
+      key: s.key, label: s.label, value: t ? s.value : null, metric: s.key, tone: s.tone && "warn",
+      swatch: s.value ? s.tone ? "var(--line-strong)" : `var(--sp-${segments.indexOf(s)})` : undefined,
+    })),
+    { key: "never", label: "Агент ни разу не подключался", value: t?.never ?? null, metric: "never" },
     { key: "total", label: "Всего объектов в KSC", value: t ? t.total : null, metric: "total" },
-  ], [t, days]);
+  ];
   const prot: Row[] = [
-    { key: "protected", label: "Защищены", value: t ? t.protected : null, metric: "protected", tone: "ok" },
+    { key: "protected", label: "Защищены", value: t ? t.protected : null, metric: "protected", tone: "ok", hint: "От числа активных" },
     { key: "av", label: "Защита установлена", value: t ? t.av_installed : null, metric: "av_installed" },
     { key: "noav", label: "Без защиты", value: t ? t.no_av : null, metric: "no_av", tone: "bad" },
     { key: "rtp", label: "Защита не работает", value: t ? t.rtp_off : null, metric: "rtp_off", tone: "bad", hint: "KSC сообщает остановку" },
-    { key: "bases", label: "Устаревшие базы", value: t ? t.bases_old : null, metric: "bases_old", tone: "warn", hint: "по дате баз, независимо от связи" },
-    { key: "offline", label: "Нет связи", value: t ? t.offline ?? null : null, metric: "offline", tone: "warn", hint: "защита не считается остановленной" },
-    { key: "unknown", label: "Состояние неизвестно", value: t ? t.unknown ?? null : null, metric: "unknown", tone: "warn", hint: "не на связи, отчёт похож на выключение" },
+    { key: "bases", label: "Устаревшие базы", value: t ? t.bases_old : null, metric: "bases_old", tone: "warn", hint: "По дате баз" },
+    { key: "offline", label: "Нет связи", value: t ? t.offline ?? null : null, metric: "offline", tone: "warn", hint: "Защита может работать" },
+    { key: "unknown", label: "Состояние неизвестно", value: t ? t.unknown ?? null : null, metric: "unknown", tone: "warn", hint: "Возможно, ПК выключен" },
     { key: "stale", label: "Давно нет сведений", value: t ? t.stale_info : null, metric: "stale_info", tone: "warn" },
   ];
   const secRows: Row[] = [
+    { key: "vhosts", label: "ПК с критическими уязвимостями", value: sec?.hosts_crit ?? null, metric: "crit_vuln", tone: "bad",
+      hint: sec?.ext_crit_hosts != null ? `KSC · Отдельно по внешним базам ${num(sec.ext_crit_hosts)}` : "По данным KSC" },
     ...(krbtgt ? [krbtgt] : []),
     { key: "kes-patch", label: "Ошибки обновления KES", metric: "kes_patch",
       value: kesPatch ? kesPatch.confirmed + kesPatch.possible : null,
       hint: kesPatch ? `Defender ${num(kesPatch.confirmed)} · Без уточнения ${num(kesPatch.possible)}` : undefined,
       tone: "warn" },
     { key: "vulns", label: "Критические уязвимости", value: sec?.vulns ?? null, to: "/vulnerabilities", tone: sec?.vulns ? "bad" : undefined, hint: "найдены KSC" },
-    { key: "vhosts", label: "Устройства с критическими", value: sec?.hosts_crit ?? null, metric: "crit_vuln", tone: sec?.hosts_crit ? "bad" : undefined, hint: sec?.ext_crit_hosts ? `+${num(sec.ext_crit_hosts)} по внешним базам` : undefined },
     { key: "eolos", label: "Устаревшие ОС (EOL)", value: eol && !eol.excluded && eol.os_devices !== undefined ? eol.os_devices : null, metric: "eol_os", tone: eol?.os_devices ? "bad" : undefined, hint: eol?.os_items ? `версий ОС: ${num(eol.os_items)}` : undefined },
     { key: "eolapp", label: "Программы без поддержки", value: eol && !eol.excluded && eol.app_items !== undefined ? eol.app_items : null, to: "/eol", tone: eol?.app_items ? "warn" : undefined, hint: "продуктов и версий" },
+    { key: "app-devices", label: "ПК с программами без поддержки", value: eol?.excluded ? null : eol?.app_devices ?? null, metric: "eol_apps", tone: "warn" },
     { key: "pentest", label: "Результаты Pentest", value: d?.pentest ? d.pentest.jobs : null, to: "/pentest", hint: d?.pentest ? `находок: ${num(d.pentest.findings)}${d.pentest.confirmed ? `, подтверждено: ${num(d.pentest.confirmed)}` : ""}` : undefined },
   ];
 
@@ -191,43 +211,60 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
       {d?.generated_at && <span>Показатели на {fmt(d.generated_at)}</span>}
     </span>
   );
-  const structure = t ? [
-    { key: "servers", label: "Серверы", value: t.servers },
-    { key: "workstations", label: "Рабочие станции", value: t.workstations },
-    { key: "other_os", label: "Тип не определён", value: t.other_os },
-    { key: "inactive", label: "Неактивные", value: t.inactive, tone: "muted" as const },
-  ] : [];
+  const selectedPeriod = d?.periods.find(p => p.days === days);
   const periodBars = d?.periods.map((p) => ({ key: String(p.days), label: `${p.days} дней`, value: p.connected, tone: p.days === days ? "protection" : "none", hint: `${num(p.connected)} подключались к KSC за ${p.days} сут` })) ?? [];
-  const protBars = t ? [
-    { key: "protected", label: "Защищены", value: t.protected, tone: "ok" }, { key: "rtp_off", label: "Защита не работает", value: t.rtp_off, tone: "critical" },
-    { key: "bases_old", label: "Устаревшие базы", value: t.bases_old, tone: "high" }, { key: "no_av", label: "Без защиты", value: t.no_av, tone: "critical" },
-    { key: "offline", label: "Нет связи", value: t.offline ?? 0, tone: "none", hint: "активные за период, которых KSC сейчас не видит" },
-    { key: "unknown", label: "Состояние неизвестно", value: t.unknown ?? 0, tone: "warning", hint: "не на связи, последний отчёт похож на выключение" },
-  ] : [];
-
   return (
     <section className="ov">
       <PageHead title="Обзор" lede={lede}>
         <Segmented<string> label="Период активности" value={String(days)} onChange={(v) => pick(Number(v))} options={PERIODS.map((p) => [String(p), `${p} дн.`, `Активные за ${p} суток`] as [string, string, string])} />
-        <button className="btn" onClick={() => { void load(true); setDomainRefresh((n) => n + 1); }} aria-busy={busy && !!d}><Icon name="refresh" /><span>Обновить</span></button>
+        <button className="btn" onClick={() => { void load(true); setDomainRefresh((n) => n + 1); }} disabled={busy} aria-busy={busy}><Icon name="refresh" /><span>Обновить</span></button>
         {canReport && <ReportButton onClick={() => setReport({})} title="Сформировать отчёт «Сводка инфраструктуры» с текущим периодом и источниками" />}
       </PageHead>
-      {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
+      {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}{d ? " Показаны данные последней успешной загрузки." : " Нажмите «Обновить», чтобы повторить запрос."}</div></div>}
       {d && d.scope.ok === 0 && <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">Данные источников сейчас недоступны{d.sources[0]?.error ? `: ${d.sources[0].error}` : ""}. Показатели, которым нужен KSC, не рассчитаны.</div></div>}
       {d && d.scope.ok > 0 && d.scope.ok < d.scope.sources && <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">Данные KSC неполные. Получены {num(d.scope.ok)} из {num(d.scope.sources)} источников.</div></div>}
       {d && Object.keys(d.scope.duplicates).length > 0 && <div className="alert info" role="status"><Icon name="info" /><div className="alert-body">Подключение к одному и тому же KSC добавлено дважды ({Object.entries(d.scope.duplicates).map(([, o]) => o).join(", ")}): в итоги оно входит один раз.</div></div>}
 
-      <div className="ov-kpis">
-        <KpiCard title="Инфраструктура" sub={multi ? "все источники" : undefined} rows={infra} onOpen={open} big loading={!d} />
-        <KpiCard title="Антивирусная защита" sub={`среди активных за ${days} сут`} rows={prot} onOpen={open} loading={!d} />
+      <div className="ov-board">
+        <KpiCard title="Инфраструктура" sub={multi ? "все источники" : undefined} rows={infra} onOpen={open} big loading={!d && !err}>
+          {t && t.total > 0 && <div className="ov-composition">
+            <Spectrum label="Структура объектов KSC" segs={segments} onToggle={(k) => open(k as OvMetric, d?.labels[k] ?? structure.find(s => s.key === k)?.label ?? k)} legend={false} />
+            {d?.extra && <p className="ov-foot">Из {num(t.total)} объектов агент установлен на <b>{num(d.extra.agent_installed)}</b>, защита — на <b>{num(d.extra.av_any)}</b>.</p>}
+          </div>}
+        </KpiCard>
+        <KpiCard title="Антивирусная защита" sub={`за ${days} сут`} rows={prot.map(r => ({ ...r, base: t?.active }))} onOpen={open} big loading={!d && !err} />
+        <KpiCard title="Безопасность" rows={secRows} onOpen={open} big loading={!d && !err}>
+          {kesPatch?.incomplete && <p className="ov-note" role="status">Данные об ошибках обновления получены не из всех источников.</p>}
+          {!!sec?.snapshot_missing && sec.vulns !== null && <p className="ov-note">Нет расчёта зон для источников: {num(sec.snapshot_missing)}. Данные об уязвимостях неполные.</p>}
+          {!!eol?.not_ready && <p className="ov-note">EOL рассчитан не для всех источников. Пропущено: {num(eol.not_ready)}.</p>}
+          <KesPatchHelp />
+          {sec && sec.vulns === null && <p className="ov-note">Данные об уязвимостях появятся после первого расчёта зон (ночью или в «Зонах ответственности»).</p>}
+          {eol?.excluded && <p className="ov-note">EOL исключён из аналитики в настройках.</p>}
+        </KpiCard>
+        <section className="ov-card ov-trend" aria-label="Динамика активности">
+          <header className="ov-head"><h2>Динамика активности</h2><span>окно активности {days} сут</span></header>
+          {d ? <Trend key={days} points={d.trend.points} since={d.trend.since} label={`Активные компьютеры за ${days} суток по датам`} /> : <p className="trend-empty">{err ? "Нет данных" : "Загрузка…"}</p>}
+        </section>
+        <section className="ov-card" aria-label="Активность по периодам">
+          <header className="ov-head"><h2>Активность по периодам</h2><span>подключались к KSC</span></header>
+          {!d && !err ? <span className="skel skel-text" style={{ width: "80%" }} /> : d?.periods.length ? <HBars label="Активные компьютеры по периодам" rows={periodBars} selected={String(days)} onSelect={(k) => pick(Number(k))} /> : <p className="trend-empty">Нет данных</p>}
+          {selectedPeriod && <div className="ov-period-detail" title="Видимость измеряется отдельно от подключения агента. Для показателя «Защищены» нужны также актуальные базы.">
+            <p className="ov-foot">За {days} сут · без учёта давности баз</p>
+            <dl>
+              <div><dt>Видны в сети</dt><dd>{num(selectedPeriod.visible)}</dd></div>
+              <div><dt>Защита работает</dt><dd>{num(selectedPeriod.av_running)}</dd></div>
+            </dl>
+          </div>}
+
+        </section>
         <section className="ov-card" aria-label="Лицензирование">
           <header className="ov-head"><h2>Лицензирование</h2><span>Kaspersky</span></header>
-          {!d ? <div className="stack tight">{[70, 55, 60].map((w) => <span key={w} className="skel skel-text" style={{ width: `${w}%` }} />)}</div> : !lic || lic.groups === 0 ? (
+          {!d && !err ? <div className="stack tight">{[70, 55, 60].map((w) => <span key={w} className="skel skel-text" style={{ width: `${w}%` }} />)}</div> : !lic || lic.groups === 0 ? (
             <div className="ov-empty"><b>Нет данных</b><span>KSC не передал сведения о лицензиях или они ещё не прочитаны.{ctx.me.user.is_admin ? <> Можно <Link to="/admin?tab=licenses">внести лицензии вручную</Link>.</> : " Обратитесь к администратору."}</span></div>
           ) : (
             <>
               <ul className="kpi-list">
-                <KpiRow r={{ key: "limit", label: "Лимит действующих лицензий", value: lic.limit, hint: lic.limit === 0 ? "действующих лицензий нет" : lic.shared ? `на сегодня; общих пулов: ${lic.shared}, каждый считается один раз` : "на сегодня; истёкшие не входят" }} onOpen={open} big />
+                <KpiRow r={{ key: "limit", label: "Лимит действующих лицензий", value: lic.limit, hint: lic.shared ? `Общих пулов без повторов: ${lic.shared}` : undefined }} onOpen={open} />
                 <KpiRow r={{ key: "used", label: "Использовано", value: lic.used, hint: lic.used === null ? "KSC не сообщает использование" : !lic.complete ? "известно не по всем действующим" : undefined }} onOpen={open} />
                 <KpiRow r={{ key: "free", label: "Свободно", value: lic.free, tone: lic.free === 0 ? "bad" : undefined, hint: lic.free === null && lic.valid > 0 ? "использование известно не по всем действующим" : undefined }} onOpen={open} />
                 {lic.unknown > 0 && <KpiRow r={{ key: "unk", label: "Срок не указан", value: lic.unknown_limit ?? lic.unknown, tone: "warn", hint: `лицензий: ${lic.unknown}; в лимит действующих не входят` }} onOpen={open} />}
@@ -248,32 +285,9 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
                 </StaticTable></div>
               </details>
             </>)}
-        </section>
-        <KpiCard title="Безопасность" rows={secRows} onOpen={open} loading={!d}>
-          {kesPatch?.incomplete && <p className="ov-note" role="status">Данные об ошибках обновления получены не из всех источников.</p>}
-          <KesPatchHelp />
-          {sec && sec.vulns === null && <p className="ov-note">Данные об уязвимостях появятся после первого расчёта зон (ночью или в «Зонах ответственности»).</p>}
-          {eol?.excluded && <p className="ov-note">EOL исключён из аналитики в настройках.</p>}
-        </KpiCard>
-      </div>
-
-      <div className="ov-charts">
-        <section className="ov-card" aria-label="Активность по периодам">
-          <header className="ov-head"><h2>Активность по периодам</h2><span>подключались к KSC</span></header>
-          {!d ? <span className="skel skel-text" style={{ width: "80%" }} /> : d.periods.length ? <HBars label="Активные компьютеры по периодам" rows={periodBars} selected={String(days)} onSelect={(k) => pick(Number(k))} /> : <p className="trend-empty">Нет данных</p>}
-          {t && <p className="ov-foot">Агент установлен на <b>{num(d!.extra?.agent_installed ?? 0)}</b>, защита — на <b>{num(d!.extra?.av_any ?? 0)}</b> из {num(t.total)}: это отдельные признаки.</p>}
-        </section>
-        <section className="ov-card" aria-label="Структура парка">
-          <header className="ov-head"><h2>Структура</h2><span>серверы, станции, неактивные</span></header>
-          {t ? <Spectrum label="Структура объектов KSC" segs={structure} onToggle={(k) => open(k as OvMetric, d!.labels[k] ?? k)} unit="" /> : !d ? <span className="skel skel-text" style={{ width: "80%" }} /> : <p className="trend-empty">Нет данных</p>}
-        </section>
-        <section className="ov-card" aria-label="Состояние защиты">
-          <header className="ov-head"><h2>Состояние защиты</h2><span>{t ? `${pct(t.protected, t.active)} активных защищены` : ""}</span></header>
-          {t ? <HBars label="Состояние защиты активных компьютеров" rows={protBars} onSelect={(k) => open(k as OvMetric, d!.labels[k] ?? k)} /> : !d ? <span className="skel skel-text" style={{ width: "80%" }} /> : <p className="trend-empty">Нет данных</p>}
-        </section>
-        <section className="ov-card ov-trend" aria-label="Динамика активности">
-          <header className="ov-head"><h2>Динамика активности</h2><span>за {days} сут, по суткам</span></header>
-          {d ? <Trend points={d.trend.points} since={d.trend.since} label={`Активные компьютеры за ${days} суток по датам`} /> : <p className="trend-empty">…</p>}
+          {t?.license_expired != null && <ul className="kpi-list ov-expiry">
+            <KpiRow r={{ key: "license_expired", label: "ПК с истёкшей лицензией", value: t.license_expired, metric: "license_expired", tone: "bad", hint: "Среди активных по статусу KSC" }} onOpen={open} />
+          </ul>}
         </section>
       </div>
 
@@ -287,7 +301,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
             <div className="ov-method-body">
               <p><b>Активный компьютер</b> — Агент администрирования подключался к Серверу администрирования за выбранный период (поле <code>tmLastNagentConnected</code>). Это единственный признак активности.</p>
               <p>Отдельно и независимо считаются: <b>виден в сети</b> (последняя видимость), <b>Агент установлен</b>, <b>защитный продукт установлен</b>, <b>защита работает</b> (постоянная защита и состояние продукта) и <b>лицензия</b> (по данным KSC). Один признак не подменяет другой.</p>
-              <p><b>Сервер / станция</b> — по названию ОС. Linux приходит в KSC как «Linux» без редакции, поэтому такие компьютеры показаны отдельно («тип не определён»).</p>
+              <p><b>Сервер / станция</b> — по названию ОС. Если KSC передаёт только общее название «Linux», тип компьютера может остаться неопределённым.</p>
               <p><b>Связь и защита</b> — независимые признаки. «Нет связи» — активные за период компьютеры, которых KSC сейчас не видит; это не значит, что защита остановлена. «Защита не работает» — KSC сообщает остановку, приостановку или сбой (у компьютера не на связи учитываются только приостановка и сбой). Если отчёт компьютера без связи похож на остановку — это «Состояние неизвестно»: так выглядит и обычное выключение. «Устаревшие базы» считаются по фактической дате баз. «Без защиты» — KSC сообщает отсутствие антивируса.</p>
               <p><b>Лицензии</b>: ключи не хранятся; один ключ на нескольких KSC (общий пул) считается один раз — лимит общий, использование суммируется. «Лимит действующих лицензий» — только лицензии, действующие сегодня (включая бессрочные); истёкшие остаются в списке, но в сумму не входят, лицензии без указанного срока показаны отдельно. «Свободно» считается, только если использование известно по всем действующим. Объединить лицензии вручную может администратор.</p>
               {d && <StaticTable className="table compact"><caption className="sr-only">Признаки по периодам</caption><thead><tr><th>Период</th><th className="num">Подключались</th><th className="num">Видны в сети</th><th className="num">Защита установлена</th><th className="num">Защита работает</th></tr></thead>
@@ -297,7 +311,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
         </header>
         <div className="table-scroll"><StaticTable className="table compact ov-table">
           <thead><tr><th>Источник</th><th className="num">Всего</th><th className="num">Активные</th><th className="num">Серверы</th><th className="num">Станции</th><th className="num">Защищены</th><th className="num">Без защиты</th><th>Лицензии</th><th>Синхронизация</th></tr></thead>
-          <tbody>{!d ? <tr><td colSpan={9}><span className="skel skel-text" style={{ width: "60%" }} /></td></tr> : d.sources.map((s) => {
+          <tbody>{!d ? <tr><td colSpan={9}>{err ? NO_DATA : <span className="skel skel-text" style={{ width: "60%" }} />}</td></tr> : d.sources.map((s) => {
             const l = s.license;
             return (
               <tr key={s.id} className={s.duplicate_of ? "muted" : ""}>
@@ -323,7 +337,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
         lede="Активные компьютеры, серверы и станции, защита, лицензии и источники данных — с условиями главной страницы" options={{ scope: false }}
         params={{ days, metric: report.metric, q: report.q, host_sort: report.sort, host_desc: report.desc }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
         activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
-      <p className="sr-only" role="status">{d ? `Активных компьютеров за ${days} суток: ${d.totals?.active ?? "нет данных"}` : "Загрузка"}</p>
+      <p className="sr-only" role="status">{d ? `Активных компьютеров за ${days} суток: ${d.totals?.active ?? "нет данных"}` : busy ? "Загрузка" : ""}</p>
     </section>
   );
 }

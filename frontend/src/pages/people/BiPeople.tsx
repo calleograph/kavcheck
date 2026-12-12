@@ -38,7 +38,9 @@ const DEVICE_FILTERS: ColumnFilter[] = [
 export default function BiPeople({ ctx, summary }: { ctx: Ctx; summary: Summary }) {
   const [sp, setSp] = useSearchParams();
   const [view, setView] = useKept<"people" | "devices">("bi.view", "people");
-  const [q, setQ] = useKept("bi.q", ""); const [applied, setApplied] = useState(q);
+  const urlQ = sp.get("q");
+  const [q, setQ] = useKept("bi.q", urlQ ?? ""); const [applied, setApplied] = useState(q);
+  useEffect(() => { if (urlQ !== null) { setQ(urlQ); setView("people"); } }, [urlQ, setQ, setView]);
   const [st, setSt] = useKept("bi.st", ""); const [flt, setFlt] = useKept("bi.flt", ""); const [src, setSrc] = useKept("bi.src", ""); const [dept, setDept] = useKept("bi.dept", "");
   const [os, setOs] = useKept("bi.os", ""); const [personal, setPersonal] = useKept("bi.personal", "");
   const [report, setReport] = useState(false);

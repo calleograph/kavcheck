@@ -2,6 +2,7 @@ import type { ReactNode, SVGProps } from "react";
 
 /** Собственный набор линейных пиктограмм: сетка 24×24, штрих 1.75, скругления, цвет — currentColor. Без внешних библиотек. */
 const PATHS: Record<string, ReactNode> = {
+  sidebar: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M5.5 8h1M5.5 12h1" /></>,
   bolt: <><path d="M13 3.5 6 13.5h5l-1 7 7-10h-5Z" /></>,
   star: <><path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.7-4.8 2.7 1-5.4-4-3.8 5.4-.7Z" /></>,
   grip: <><circle cx="9" cy="6.5" r="1.1" /><circle cx="15" cy="6.5" r="1.1" /><circle cx="9" cy="12" r="1.1" /><circle cx="15" cy="12" r="1.1" /><circle cx="9" cy="17.5" r="1.1" /><circle cx="15" cy="17.5" r="1.1" /></>,

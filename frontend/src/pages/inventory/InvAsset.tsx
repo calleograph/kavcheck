@@ -193,7 +193,7 @@ function TechTab({ a, tech, err, reload, ctx, show }: { a: AssetCard; tech: Tech
       <div className="row wrap inv-tech-line">
         <span className="muted small">Источник: <b>{a.ksc_source || "—"}</b> · компьютер KSC <b>{a.ksc_name}</b> (id {a.ksc_host_id}) · {a.ksc_link === "confirmed" ? "связь подтверждена" : a.ksc_link === "auto" ? "связь предполагается по имени" : "компьютер больше не найден в KSC"}</span>
         <div className="spacer" />
-        {a.ksc_source_ok && <Link className="btn mini" to={`/hosts/${a.ksc_host_id}`} onClick={() => ctx.setScope(a.ksc_source_id!)}><Icon name="external" size={14} />Техническая карточка</Link>}
+        {a.ksc_source_ok && <Link className="btn mini" to={`/hosts/${a.ksc_host_id}?source_id=${encodeURIComponent(a.ksc_source_id!)}`}><Icon name="external" size={14} />Техническая карточка</Link>}
         {a.ksc_link === "auto" && can("edit") && <button className="btn mini primary" onClick={() => void link(a.ksc_source_id, a.ksc_host_id)}>Подтвердить связь</button>}
         {can("edit") && <button className="btn mini ghost" onClick={() => setLinking(true)}>Изменить</button>}
         {can("edit") && <button className="btn mini ghost" onClick={() => void link(null, null)}>Снять связь</button>}

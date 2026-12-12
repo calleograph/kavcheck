@@ -10,20 +10,25 @@ export function Modal({ title, onClose, children, wide, footer, side, scrollRef,
   const [closing, setClosing] = useState(false);
   const dirty = useRef(false);          // в форме внутри окна что-то введено: Escape, крестик и щелчок по фону спрашивают подтверждение
   const [ask, setAsk] = useState(false);
+  // Обновление полей формы не должно возвращать фокус к первому полю.
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const close = useCallback(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { onClose(); return; }
-    setClosing(true); window.setTimeout(onClose, 150);
-  }, [onClose]);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { closeRef.current(); return; }
+    setClosing(true); window.setTimeout(() => closeRef.current(), 150);
+  }, []);
   const request = useCallback(() => { if (guard && dirty.current) setAsk(true); else close(); }, [guard, close]);
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
-    const first = ref.current?.querySelector<HTMLElement>("[autofocus], input, select, textarea, button:not(.modal-x)");
+    const focusable = () => Array.from(ref.current?.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]") ?? [])
+      .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+    const first = focusable().find(el => el.matches("[autofocus], input, select, textarea, button:not(.modal-x)"));
     (first ?? ref.current)?.focus();
     const key = (e: KeyboardEvent) => {
       if (ref.current?.parentElement !== [...document.querySelectorAll(".modal-back")].at(-1)) return;
       if (e.key === "Escape") { e.stopPropagation(); request(); return; }
       if (e.key !== "Tab" || !ref.current) return;
-      const els = Array.from(ref.current.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])"));
+      const els = focusable();
       if (!els.length) return;
       const a = els[0], b = els[els.length - 1];
       if (e.shiftKey && document.activeElement === a) { e.preventDefault(); b.focus(); } else if (!e.shiftKey && document.activeElement === b) { e.preventDefault(); a.focus(); }
