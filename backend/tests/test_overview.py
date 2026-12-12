@@ -569,3 +569,52 @@ async def test_all_sources_eol_device_counts_are_distinct_and_use_requested_peri
     assert report.status_code == 201 and set(report.json()["source_ids"]) == set(ids), report.text
     report_single = await client.post("/api/v1/reports", json=req, headers={"X-Source-Id": ids[0]})
     assert report_single.status_code == 201 and report_single.json()["source_ids"] == [ids[0]], report_single.text
+
+
+async def test_overview_preview_limits_materialized_hosts_and_preserves_order(client, app, monkeypatch):
+    from app.reports import quick
+
+    recs = [host(i, 1, name=f"pc-{i:03}") for i in range(1, 81)]
+    ids = await _setup(client, app, monkeypatch, names=("First", "Second"), recs=recs)
+    p = {"metric": "active", "days": 30, "host_sort": "name", "host_desc": True}
+    body = {"kind": "quick_overview", "source_ids": ids, "params": p}
+    preview = (await client.post("/api/v1/quick/preview", json=body)).json()
+    assert preview["total"] == preview["doc"]["tables"][0]["n"] == 160
+    assert len(preview["items"]) == preview["preview_rows"] == 60
+
+    async def records_for(src):
+        return recs, NOW
+
+    ctx = quick.Ctx(source_name="First, Second", activity_days=30, sm=app.state.session_maker,
+                    source_ids=[uuid.UUID(i) for i in ids], records_for=records_for)
+    full = await quick.build("quick_overview", None, p, ctx)
+    rows = full["tables"][0]["rows"]
+    assert len(rows) == 160
+    assert [(i["name"], i["source"]) for i in preview["items"]] == [(i["name"], i["source"]) for i in rows[:60]]
+    grouped = await client.post("/api/v1/quick/preview", json={**body, "params": {**p, "group_by": "source"}})
+    assert grouped.json()["doc"]["tables"][-1]["n"] == 2
+    assert (await client.post("/api/v1/quick/preview", json={**body, "source_ids": [*ids, str(uuid.uuid4())]})).status_code == 409
+
+
+async def test_overview_preview_unavailable_is_not_zero(client, app, monkeypatch):
+    from app.ksc.driver import KscError
+
+    await _setup(client, app, monkeypatch)
+
+    async def unavailable(*args, **kwargs):
+        raise KscError("offline", "Источник недоступен")
+
+    monkeypatch.setattr("app.api.protection.protection_base", unavailable)
+    doc = (await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "params": {"metric": "no_av"}})).json()["doc"]
+    values = {m["key"]: m["value"] for m in doc["metrics"]}
+    assert values["hosts"] == values["active"] == values["no_av"] == "нет данных"
+    assert next(t for t in doc["tables"] if t["id"] == "periods")["n"] == 0
+
+
+async def test_overview_report_distinguishes_unknown_and_contradictory_rtp(client, app, monkeypatch):
+    records = [host(1, None, av=False), host(2, 0, mask=2) | {"online": True, "rtp_label": "работает"}]
+    await _setup(client, app, monkeypatch, recs=records)
+    response = await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "params": {"metric": "total"}})
+    unknown, stopped = response.json()["items"]
+    assert unknown["av_ru"] == "нет сведений" and unknown["rtp_ru"] == "нет данных"
+    assert stopped["rtp_ru"] == "не работает по статусу KSC"

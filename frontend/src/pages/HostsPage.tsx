@@ -208,7 +208,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   const st = h.ksc_status;
   return (
     <section>
-      <PageHead title={h.name} back={back} lede={<span className="row tight wrap"><OnlineBadge online={h.online} seen={h.last_visible} /><ActivityBadge days={h.days_since_connection} activityDays={d.activity_days} />{st && <span className={`badge ${st.status === "OK" ? "ok" : st.status === "критический" ? "err" : "warn"}`}>Статус KSC: {st.status}</span>}{h.protection && <ProblemBadges problems={h.protection.problems} />}<HostZones sourceId={ctx.current?.id} hostId={h.host_id} /></span>}>
+      <PageHead title={h.name} back={back} lede={<span className="row tight wrap"><OnlineBadge online={h.online} seen={h.last_visible} /><ActivityBadge days={h.days_since_connection} activityDays={d.activity_days} />{st && <span className={`badge ${st.status === "OK" ? "ok" : st.status === "критический" ? "err" : "warn"}`}>Статус KSC: {st.status}</span>}{h.protection && <ProblemBadges problems={h.protection.problems} unknown={h.protection.state_unknown} />}<HostZones sourceId={ctx.current?.id} hostId={h.host_id} /></span>}>
         <Fetched at={d.fetched_at} />
         {(ctx.me.user.is_admin || ctx.me.user.role === "security") &&
           <WorkplaceLink className="btn" deviceId={`ksc:${ctx.current.id}:${h.host_id}`} />}

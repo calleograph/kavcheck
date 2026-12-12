@@ -421,16 +421,16 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         import uuid  # noqa: PLC0415
 
         from ..auth.deps import source_scope
+        from .reports import _sources
         from ..models import KscSource as KS  # noqa: PLC0415
         from .protection import protection_base, protection_options  # noqa: PLC0415
 
         try:
             params = QUICK_PARAMS[body.kind].model_validate(body.params).model_dump()
-            ids = [uuid.UUID(x) for x in body.source_ids] or [s.id for s in await source_scope(request, su, db)]
+            chosen = await _sources(db, su, [uuid.UUID(x) for x in body.source_ids], None) if body.source_ids else await source_scope(request, su, db)
+            ids = [s.id for s in chosen]
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)[:300]) from None
-        if any(not su.can_use_source(i) for i in ids):
-            raise HTTPException(status_code=403, detail="Нет доступа к этому источнику KSC")
         general = await request.app.state.settings_svc.get(db, "general")
 
         options = await protection_options(request, db)
@@ -439,9 +439,8 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             recs, at = await protection_base(request, db, s, refresh=body.refresh, options=options)
             return recs, datetime.fromtimestamp(at, timezone.utc)
 
-        patch = params["metric"] == "kes_patch"
-        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id,
-                        source_ids=ids, records_for=records_for, light=patch)
+        ctx = quick.Ctx(source_name=", ".join(s.name for s in chosen), activity_days=int(general.activity_days),
+                        sm=request.app.state.session_maker, source_id=chosen[0].id, source_ids=ids, records_for=records_for, light=True)
         try:
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
         except KscError as exc:
@@ -547,9 +546,11 @@ async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: d
 
         params["_tech_source_ids"] = source_ids(request, acc)
     params["_asset_cities"] = params["view"] in ("registry", "computers")
+    if params["owner_confirmation"]:
+        params["owner_missing"] = True
     if (params["installed_component"] or params["possible_cve"] or params["owner_missing"] or params["ksc_source_id"] or params["city_q"] or params["_asset_cities"]) and acc.ksc_source_ids is not None:
         params["owner_source_ids"] = sorted(acc.ksc_source_ids)
-    if params["owner_missing"] and acc.can("people"):
+    if (params["owner_missing"] or params["no_owner"]) and params["_asset_cities"] and acc.can("people"):
         params["_owner_candidates"] = True
     if params["view"] in REPORTS_WITH_DOCUMENT_SCOPE:
         params["_document_scope_checked"] = True

@@ -24,8 +24,8 @@ import { FILTER_KEYS, QUALITY, inv, type Asset, type BulkSelection, type Group, 
 
 const GROUP_BY: [string, string][] = [["", "Без группировки"], ["type", "Тип"], ["cls", "Класс"], ["manufacturer", "Производитель"], ["model", "Модель"], ["status", "Статус"], ["location", "Местоположение"],
   ["dept", "Подразделение"], ["branch", "Филиал"], ["zone", "Зона ответственности"], ["user", "Пользователь"], ["owner", "Владелец"], ["resp", "Ответственный"], ["mol", "МОЛ"], ["supplier", "Поставщик"]];
-const GROUP_PARAM: Record<string, string> = { type: "type_id", cls: "cls", manufacturer: "manufacturer_id", model: "model_id", status: "status_id", location: "location", dept: "dept_id", branch: "branch_id",
-  zone: "zone_id", user: "person", owner: "person", resp: "person", mol: "person", supplier: "supplier_id" };
+const GROUP_PARAM: Record<string, string> = { type: "type_id", cls: "cls", manufacturer: "manufacturer_id", model: "model_id", status: "status_id", location: "exact_location", dept: "dept_id", branch: "branch_id",
+  zone: "zone_id", user: "exact_user", owner: "exact_owner", resp: "exact_resp", mol: "exact_mol", supplier: "supplier_id" };
 const PAGE_SIZE = 100;
 const EMPTY_MARKS: ReadonlySet<number> = new Set();
 const AssetForm = lazy(() => import("./InvAsset").then(m => ({ default: m.AssetForm })));
@@ -155,6 +155,10 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
     ...(["type_id", "manufacturer_id", "model_id", "status_id", "dept_id", "branch_id", "supplier_id"] as const).filter((k) => f[k]).map((k) => ({ id: k, label: refN(k.replace("_id", ""), f[k]), onRemove: () => set({ [k]: null }) })),
     ...(f.zone_id ? [{ id: "zone", label: (meta.zones ?? []).find((z) => z.id === f.zone_id)?.name ?? f.zone_id, onRemove: () => set({ zone_id: null }) }] : []),
     ...(f.location ? [{ id: "loc", label: `Местоположение: ${locs?.find((l) => String(l.id) === f.location)?.path ?? f.location}`, onRemove: () => set({ location: null }) }] : []),
+    ...(["location", "user", "owner", "resp", "mol"] as const).filter(k => f[GROUP_PARAM[k]]).map(k => ({
+      id: GROUP_PARAM[k], label: `${k === "location" ? "Точное место" : meta.roles[k]} · ${list.items[0]?.[k] || "#" + f[GROUP_PARAM[k]]}`,
+      onRemove: () => set({ [GROUP_PARAM[k]]: null }),
+    })),
     ...(f.role && !f.person ? [{ id: "role", label: `Роль · ${meta.roles[f.role]}`, onRemove: () => set({ role: null }) }] : []),
     ...(f.person ? [{ id: "person", label: `${f.role ? meta.roles[f.role] : "Сотрудник"} · ${sp.get("person_name") || "#" + f.person}`, onRemove: () => set({ person: null, person_name: null, role: null }) }] : []),
     ...(f.ksc ? [{ id: "ksc", label: { linked: "Связаны с KSC", unlinked: "Без связи с KSC", lost: "Пропали из KSC", auto: "Связь предполагается" }[f.ksc] ?? f.ksc, onRemove: () => set({ ksc: null }) }] : []),
@@ -267,7 +271,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
       {groupBy && <div className="inv-groups card">
         {groups && groups.length >= 500 && groups.reduce((n, g) => n + g.n, 0) < list.total && <p className="muted small">Показаны 500 крупнейших групп. Уточните отбор, чтобы увидеть остальные.</p>}
         {groups === null ? <SkelRows rows={2} cols={4} /> : groupState?.error ? <div role="alert" className="row wrap"><span>{groupState.error}</span><button className="btn mini" onClick={() => setGroupRevision(n => n + 1)}>Повторить</button></div> : groups.length === 0 ? <p className="muted small">Нет данных для группировки.</p> :
-          <ul>{groups.map((g) => <li key={String(g.id)}><button type="button" disabled={g.id === null} onClick={() => g.id !== null && set({ [GROUP_PARAM[groupBy]]: String(g.id), ...(["user", "resp", "mol", "owner"].includes(groupBy) ? { role: groupBy, person_name: g.name } : {}), group: null })}>
+          <ul>{groups.map((g) => <li key={String(g.id)}><button type="button" disabled={g.id === null} onClick={() => g.id !== null && set({ [GROUP_PARAM[groupBy]]: String(g.id), group: null })}>
             <span>{g.name}</span><b>{num(g.n)}</b>{g.cost ? <span className="muted small">{g.cost_text} ₽</span> : null}</button></li>)}</ul>}
       </div>}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
@@ -352,7 +356,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
       {bulk && <InvBulkEdit {...bulk} onClose={closeBulk} onDone={assigned} onReport={() => {
         const { selection } = bulk;
         const params = "filters" in selection ? { ...selection.filters, exclude_ids: selection.exclude_ids } : selection;
-        rep.open(["registry"], { ...params, asset_sort: sort, asset_desc: desc, ...(bulk.mode === "owner_candidates" ? { owner_missing: "1" } : {}) });
+        rep.open(["registry"], { ...params, asset_sort: sort, asset_desc: desc, owner_confirmation: bulk.mode === "owner_candidates" || bulk.mode === "owner_from_user" });
       }} />}
       {logonOpen && <InvLogonImport sources={logonSources} preferred={f.ksc_source_id || (ctx.all ? undefined : ctx.current?.id)} onClose={closeLogon} />}
       {kscOpen && <KscImport ctx={ctx} onClose={() => { setKscOpen(false); set({ ksc_import: null }); }} onDone={(n) => { list.reload(); setGroupRevision(n => n + 1); show(`Создано карточек: ${n}`); }} />}

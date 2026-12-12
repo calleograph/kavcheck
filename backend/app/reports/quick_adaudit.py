@@ -379,7 +379,7 @@ def policy_text(pol: dict) -> str:
 async def _summary(db, run: AdAuditRun, fl, *, include_inactive: bool, exclude_group=(), exclude_ou=()) -> tuple[list[dict], list[dict], list[str]]:
     s = await Q.stats(db, run, include_inactive=include_inactive, exclude_group=exclude_group, exclude_ou=exclude_ou)
     active = [row for row in fl if not ((d := row[1]) is not None and d.state == "exception" and not Q.expired(d))]
-    state_rows = [{"k": k, "v": s.get(key, 0)} for k, key in (("Учётных записей", "accounts"), ("Активных", "enabled"), ("Отключённых", "disabled"), ("Заблокированных", "locked"),
+    state_rows = [{"k": k, "v": s.get(key, 0)} for k, key in (("Учётных записей", "accounts"), ("Включённых" if include_inactive else "Активных", "enabled"), ("Отключённых", "disabled"), ("Заблокированных", "locked"),
                   ("Пароль без срока действия", "pne"), ("Пароль старше 180 дней", "pwd_gt180"), ("Неиспользуемых", "inactive"),
                   ("Привилегированных", "privileged"), ("Сброс пароля без последующей смены", "reset_pending"), ("Недавно созданных", "new")) if include_inactive or key not in ("disabled", "locked")]
     domain = await KR.finding(db, run)

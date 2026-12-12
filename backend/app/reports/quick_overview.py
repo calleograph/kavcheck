@@ -3,9 +3,12 @@
 предикатами (`overview.calc`), что и страница и боковая панель, поэтому совпадают с ними."""
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import select
 
 from ..eol.os_labels import attach_os_labels
+from ..ksc import protection as P
 from ..ksc.driver import KscError, SourceClient
 from ..models import KscSource
 from ..services.sources import deduplicate_sources
@@ -44,6 +47,11 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
     days = int(p.get("days") or 30)
     query = p.get("q") or ""
     full = p.get("detail") != "summary"
+    sort = p.get("host_sort") or "name"
+    desc = bool(p.get("host_desc"))
+    # Для собственной сортировки и группировки конструктора нужны все строки до shape().
+    sample = ctx.light and full and not (p.get("sort") or p.get("group_by") or p.get("group"))
+    preview_size = 60
     overflow = f"Устройств больше предела отчёта ({ctx.max_rows}): уточните поиск или повысьте предел в «Администрирование → Общие настройки»"
     if only and only not in C.METRICS and only not in DB_METRICS:
         raise KscError("params", "Неизвестный показатель главной")
@@ -68,7 +76,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
             errors.append(f"{s.name}: {exc.message}")
             rows.append({"name": s.name, "synced": None})
             continue
-        sm = C.summarize(recs, days, at)
+        sm = await asyncio.to_thread(C.summarize, recs, days, at)
         for k in C.METRICS:
             tot[k] += sm[k]
         for pr in sm["periods"]:
@@ -80,32 +88,45 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                      "license": (f"{lb['used'] if lb.get('used') is not None else '—'} / {lb['limit']}" + (f" (свободно {lb['free']})" if lb.get("free") is not None else "") if lb.get("limit") is not None else "нет данных"), "synced": at})
         selected = [] if only in DB_METRICS else C.pick(recs, only or "active", days, at, q=query)
         list_n += len(selected)
-        if full:
+        if full and selected:
+            if list_n > ctx.max_rows:
+                raise KscError("too_many_rows", overflow)
+            # У источника не может быть больше preview_size строк в начале общего списка.
+            # Сортировка по ОС требует сначала подставить названия выпусков Linux.
+            if sample and sort != "os":
+                if only and sort != "source":
+                    selected = C.order_hosts(selected, sort, desc)
+                selected = selected[:preview_size]
             selected = [{**r, "kind_ru": KIND_RU[C.kind_of(r)]} for r in selected]
             async with ctx.sm() as db:
                 await attach_os_labels(db, s.id, selected)
             for r in selected:
                 av = r.get("av") or {}
+                rtp = "нет данных" if P.state_unknown(r, at) else P.rtp_display(r, ["rtp_off"] if P.rtp_off(r, at) else [])
                 hosts.append({"source": s.name, "name": r["name"], "ip": r["ip"], "os": r["os"], "kind_ru": r["kind_ru"], "group": r["group"], "last_connected": r["last_connected"],
-                              "days": r["days_since_connection"], "online": r.get("online"), "av_ru": av.get("product") or "нет", "rtp_ru": r.get("rtp_label") or "", "bases": av.get("bases"), "info": r.get("last_info_update")})
-        if len(hosts) > ctx.max_rows:
-            raise KscError("too_many_rows", overflow)
-    sort = p.get("host_sort") or "name"
-    desc = bool(p.get("host_desc"))
+                              "days": r["days_since_connection"], "online": r.get("online"), "av_ru": av.get("product") or ("нет" if P.no_av(r) else "нет сведений"),
+                              "rtp_ru": rtp, "bases": av.get("bases"), "info": r.get("last_info_update")})
+    unavailable = len(errors) == len(scope)
+    missing_hosts = unavailable
     if only and only not in DB_METRICS:
         hosts = C.order_hosts(hosts, sort, desc)
     if only in DB_METRICS:                                              # устройства из подготовленных данных зон и результатов EOL (не из записей защиты)
         async with ctx.sm() as db:
-            view = await _db_hosts(db, scope, only, days, query, sort, desc, 0, 500 if full else 0)
+            chunk = preview_size if sample else 500
+            view = await _db_hosts(db, scope, only, days, query, sort, desc, 0, chunk if full else 0)
             list_n = view["total"]
+            missing_hosts = len(view["errors"]) == len(scope)
             errors.extend(f"{s['name']}: {s['error']}" for s in view["errors"] if not any(e.startswith(s["name"] + ":") for e in errors))
             if full and list_n > ctx.max_rows:
                 raise KscError("too_many_rows", overflow)
-            for offset in range(0, list_n if full else 0, 500):
-                page = view if offset == 0 else await _db_hosts(db, scope, only, days, query, sort, desc, offset, 500, known_total=list_n)
+            fetch_n = len(view["items"]) if sample or not full else list_n
+            for offset in range(0, fetch_n, chunk):
+                page = view if offset == 0 else await _db_hosts(db, scope, only, days, query, sort, desc, offset, chunk, known_total=list_n)
                 for h in page["items"]:
                     hosts.append({"source": h["source"], "name": h["name"], "ip": h["ip"], "os": h["os"], "kind_ru": "", "group": h["group"], "last_connected": h["last_connected"], "days": h["days_since_connection"], "online": h.get("online"),
                                   "av_ru": "", "rtp_ru": "", "bases": None, "info": None})
+    if sample:
+        hosts = hosts[:preview_size]
     for host in hosts:
         host["online"] = ONLINE_RU[host.get("online")]
     lt = lic["totals"]
@@ -125,6 +146,14 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                metric("lic_free", "Лицензий свободно", lt["free"] if lt["free"] is not None else "нет данных", "считается, только если использование известно по всем действующим"),
                metric("lic_unknown", "Лицензий со сроком «не указан»", lt["unknown_limit"] if lt["unknown_limit"] is not None else lt["unknown"], "лимит; в лимит действующих не входит", "warn" if lt["unknown"] else ""),
                metric("lic_expired", "Истёкших лицензий", lt["expired"], "остаются в списке, в лимит действующих не входят", "warn" if lt["expired"] else "ok")]
+    for m in metrics:
+        if m["key"].startswith("lic_"):
+            continue
+        missing = missing_hosts if m["key"] == "hosts" else unavailable
+        if missing:
+            m.update(value="нет данных", tone="")
+    if unavailable:
+        periods.clear()
     if not only and patch_summary is None:
         metrics.append(metric("kes_patch", DB_METRICS["kes_patch"], "нет данных"))
     elif patch_summary is not None:
@@ -140,14 +169,14 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
     if query:
         cond.append({"label": "Поиск по компьютеру", "text": query})
     notes = ["Активный компьютер — Агент подключался к Серверу администрирования за выбранный период (tmLastNagentConnected). «Виден в сети», «Агент установлен», «защита работает» и «лицензия» считаются отдельно и активность не заменяют.",
-             "Linux в KSC приходит как «Linux» без редакции, поэтому такие компьютеры показаны отдельно («тип не определён»), а не причислены к серверам или станциям."]
+             "Если KSC передал только «Linux», выпуск уточняется по данным EOL. Без признака сервера или рабочей станции тип остаётся неопределённым."]
     notes += [f"Источник «{n}» — повторное подключение «{o}», в итоги не входит." for n, o in [(s.name, skipped[str(s.id)]) for s in srcs if str(s.id) in skipped]]
     notes += [f"Нет данных по источнику — {e}" for e in errors]
     if patch_summary and patch_summary["incomplete"]:
         notes.append("Данные об ошибках обновления KES получены не из всех источников.")
     if lt["limit"] is None:
         notes.append("Сведений о лицензиях нет: KSC их не передал или они не прочитаны; администратор может внести их вручную («Администрирование → Лицензии»).")
-    return {"title": "Сводка инфраструктуры", "subtitle": f"Активные компьютеры за {days} сут, защита и лицензии", "conditions": cond, "metrics": metrics, "severity": None, "notes": notes,
+    return {**({"selection_total": list_n} if sample else {}), "title": "Сводка инфраструктуры", "subtitle": f"Активные компьютеры за {days} сут, защита и лицензии", "conditions": cond, "metrics": metrics, "severity": None, "notes": notes,
             "tables": [
                        {"id": "hosts", "title": (C.METRICS.get(only or "active") or (DB_METRICS.get(only, ""),))[0] + " (список)", "columns": HOST_COLS, "rows": hosts, "note": "Одна строка — компьютер."},
                        {"id": "sources", "title": "Источники данных", "columns": SRC_COLS, "rows": rows, "note": "Одна строка — источник KSC."},

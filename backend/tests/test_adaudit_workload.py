@@ -105,3 +105,26 @@ async def test_attention_requires_security(client):
     await _users(client)
     await login(client, "an1", "Sec-Passw0rd-1234")
     assert (await client.get("/api/v1/adaudit/attention")).status_code == 403
+
+
+async def test_bulk_decisions_are_atomic_and_keep_history(client, app):
+    await _users(client)
+    key = "example:pwd_age"
+    async with app.state.session_maker() as db:
+        run = AdAuditRun(started_at=NOW, status="ok")
+        db.add(run)
+        await db.flush()
+        db.add(AdAuditFinding(run_id=run.id, key=key, guid="example", login="example", code="pwd_age", severity="high"))
+        await db.commit()
+    path = "/api/v1/adaudit/decisions"
+    for missing in ("unknown:pwd_age", "invalid"):
+        result = await client.put(path, json={"keys": [key, missing], "state": "fixed"})
+        assert result.status_code == 422
+    async with app.state.session_maker() as db:
+        assert await db.get(AdAuditDecision, key) is None
+    for status in ("in_progress", "fixed"):
+        result = await client.put(path, json={"keys": [key, key], "state": status})
+        assert result.json() == {"updated": 1}
+    async with app.state.session_maker() as db:
+        decision = await db.get(AdAuditDecision, key)
+        assert [item["state"] for item in decision.history] == ["in_progress", "fixed"]

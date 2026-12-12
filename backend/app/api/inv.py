@@ -437,11 +437,7 @@ async def bulk(body: BulkBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Dep
         if st is not None and (st.data or {}).get("cls") in M.WRITEOFF_STATES:
             ix.acc.need("writeoff")
     filters = body.filters if body.filters is not None else Filters(ids=body.ids)
-    if owner_mode:
-        filters = filters.model_copy(update={"owner_missing": True})
-    w = await where_of(db, filters, ix.acc, ix.cfg)
-    if owner_mode:
-        w.append(InvAsset.st_cls.in_(M.ST_ACTIVE))
+    w = await where_of(db, filters, ix.acc, ix.cfg, owner_confirmation=owner_mode)
     if body.exclude_ids:
         w.append(InvAsset.id.not_in(body.exclude_ids))
     stmt = select(InvAsset).where(*w).order_by(InvAsset.id).limit(500)

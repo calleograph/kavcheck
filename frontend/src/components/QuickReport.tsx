@@ -243,7 +243,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
 }) {
   const [extra, setExtra] = useState<Record<string, unknown>>(() => (options.levels ? { levels: defaultLevels(base) } : options.hunt ? { columns: ["host", "user", "zone", "ip", "product", "version", "status_ru", "evidence"] } : {}));
   const params = useMemo(() => ({ ...base, ...extra }), [base, extra]);
-  const key = JSON.stringify(params);
+  const key = JSON.stringify([kind, sourceIds, params]);
+  const [revision, retry] = useState(0);
   const [data, setData] = useState<QuickPreview | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string>("");
@@ -251,12 +252,12 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const [msg, setMsg] = useState("");
   const seq = useRef(0);
   useEffect(() => {
-    const n = ++seq.current; setData(null); setErr("");
+    const n = ++seq.current; setData(null); setErr(""); setMsg("");
     const t = window.setTimeout(() => {
       api.quick.preview(kind, params, false, sourceIds).then((r) => { if (n === seq.current) setData(r); }).catch((e) => { if (n === seq.current) setErr((e as ApiError).message); });
     }, 150);
     return () => window.clearTimeout(t);
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Один отчёт формирует все три файла, поэтому после первого скачивания остальные форматы берутся без повторного чтения KSC.
   const make = async (fmtKey: string, mail = false) => {
@@ -278,7 +279,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const previewRows = data?.items.slice(0, PREVIEW_SHOWN) ?? [];
   const hosts = doc?.metrics.find((m) => m.key === "hosts");
   const kesPatch = kind === "quick_overview" && params.metric === "kes_patch";
-  const kesUnavailable = kesPatch && hosts?.value === "нет данных";
+  const hostsUnavailable = hosts?.value === "нет данных";
   const osComponents = kind === "quick_inv" && params.view === "os_components";
   const windowsVulns = kind === "quick_inv" && params.view === "windows_vulns";
   const canDownload = !!data && !data.unsupported && (data.total > 0 || kind === "quick_detections" || kesPatch || osComponents || windowsVulns);
@@ -300,7 +301,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
         {jobId && jobId.key === key && <Link className="btn ghost" to={`/reports/${jobId.id}`} onClick={onClose}>Открыть в «Отчётах»</Link>}
       </div> : <span className="muted small">Выгрузка доступна аналитику и администратору.</span>}>
       <div className="qr">
-        {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
+        {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div>
+          {!data && <button className="btn mini" onClick={() => retry(n => n + 1)}>Повторить просмотр</button>}</div>}
         {msg && <div className="alert info" role="status">{busy ? <span className="spin accent" /> : <Icon name="check" />}<div className="alert-body">{msg}</div></div>}
         {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents || windowsVulns ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
         {data?.unsupported && <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет нужных объектов KSC ({data.unsupported.join(", ")}): отчёт недоступен.</div></div>}
@@ -316,8 +318,8 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
         {options.levels && <SeverityLevels value={(params.levels as string[] | undefined) ?? ["critical"]} onChange={(v) => setExtra({ ...extra, levels: v })} />}
         {doc && (<>
           <div className="qr-hero">
-            <span className="qr-big">{kesUnavailable ? "Нет данных" : hosts && !employeeTotal ? num(Number(hosts.value)) : num(data!.total)}</span>
-            <span className="qr-cap">{kesUnavailable ? "по выбранным источникам" : employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
+            <span className="qr-big">{hostsUnavailable ? "Нет данных" : hosts && !employeeTotal ? num(Number(hosts.value)) : num(data!.total)}</span>
+            <span className="qr-cap">{hostsUnavailable ? "по выбранным источникам" : employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
               {hosts?.hint && <span className="muted small"> · {hosts.hint}</span>}</span>
           </div>
           {BUILDABLE.includes(kind) && <Builder kind={kind} base={base} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} />}

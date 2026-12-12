@@ -20,6 +20,9 @@ def test_problems():
     assert p(rec(rtp_state=9)) == ["rtp_off"] and p(rec(mask=4)) == ["rtp_off"]
     assert p(rec(av={**rec()["av"], "state": 0, "bases": NOW - timedelta(days=4)})) == ["rtp_off", "bases_old"]
     assert p(rec(av={**rec()["av"], "bases": None})) == ["bases_old"]
+    conflict = rec(mask=2, rtp_label="выполняется", problems=["rtp_off"])
+    assert protection.rtp_display(conflict, p(conflict)) == "не работает по статусу KSC"
+    assert not protection.pick([conflict], columns={"rtp_text": "выполняется"})
     assert p(rec(mask=512 | 2048 | 1024, last_full_scan=None)) == ["infected", "license", "scan_old", "reboot"]   # порядок — по важности
     assert protection.problems(rec(av={**rec()["av"], "bases": NOW - timedelta(days=4)}), NOW, bases_days=7, scan_days=30) == []
 
@@ -49,6 +52,9 @@ def test_no_av_needs_a_report_from_the_agent():
     p = lambda r: protection.problems(r, NOW, bases_days=3, scan_days=30)   # noqa: E731
     assert p(rec(av=None, last_connected=None, last_full_scan=None)) == []                    # Агент не отчитывался: нет данных
     assert p(rec(av=None, last_connected=None, mask=32, last_full_scan=None)) == ["no_av"]    # KSC прямо сообщает отсутствие
+    card = protection.host_protection({"host_id": 1}, [], None, NOW)
+    assert card["state_unknown"] and card["problems"] == []
+    assert not protection.host_protection({"host_id": 1}, [], {"mask": 32}, NOW)["state_unknown"]
 
 
 def test_versions_newest_first():
@@ -126,3 +132,39 @@ def test_online_flag_from_ksc_visibility():
     recent = {"host_id": 1, "name": "ws-1", "last_connected": now - timedelta(minutes=5)}
     assert host_row({**recent, "status_bits": None}, None, now)["online"] is None        # подключался недавно, но статуса нет — «нет данных»
     assert host_row({**recent, "status_bits": 4}, None, now)["online"] is False
+
+
+async def test_unknown_protection_and_hardware_scope_match_report(client, app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tests.test_overview import _setup, host
+
+    now = datetime.now(timezone.utc)
+    rows = [{**host(i, 1, platform="Linux"), **rec(), "agent_build": "", "rtp_label": "", "ksc_status": "OK",
+             "av": {**rec()["av"], "bases": now}, "last_full_scan": now} for i in range(1, 6)]
+    rows[1].update(online=False, rtp_state=1)
+    rows[2].update(av=None, online=None, last_connected=None, days_since_connection=None)
+    ram = {"key": "hw_ram", "level": "warning"}
+    rows[3]["hw"] = {"problems": [{"key": "hw_cpu", "level": "critical"}, ram]}
+    rows[4]["hw"] = {"problems": [ram]}
+    await _setup(client, app, monkeypatch, recs=rows)
+    monkeypatch.setattr("app.api.quick._cached_protection", AsyncMock(return_value=rows))
+    for problem, level, ids in (("ok", "", [1]), ("unknown", "", [2, 3]), ("hw", "critical", [4]), ("hw", "warning", [5])):
+        args = {"problem": problem, "hw_level": level}
+        page = (await client.get("/api/v1/protection", params={**args, "all_hosts": True})).json()
+        assert [h["host_id"] for h in page["items"]] == ids
+        summary = page["summary"]
+        assert summary["ok"] == 1 and summary["state_unknown"] == 2
+        assert summary["hw"]["critical"] == summary["hw"]["warning"] == 1
+        response = await client.post("/api/v1/quick/preview", json={"kind": "quick_protection", "params": {**args, "include_inactive": True}})
+        assert response.status_code == 200, response.text
+        items = response.json()["items"]
+        assert [h["host_id"] for h in items] == ids
+        metrics = {m["key"]: m["value"] for m in response.json()["doc"]["metrics"]}
+        assert metrics["protected"] == ("0%" if problem == "unknown" else "100%")
+        if problem == "unknown":
+            assert all("неизвестно" in h["problems"] for h in items)
+            assert items[1]["av"] == "нет сведений"
+    selected = await client.post("/api/v1/quick/preview", json={"kind": "quick_protection", "params": {"host_ids": [5], "detail": "summary"}})
+    counts = {p["problem"]: p["hosts"] for p in selected.json()["items"]}
+    assert counts["Недостаточно ядер CPU"] == 0 and counts["Недостаточно ОЗУ"] == 1

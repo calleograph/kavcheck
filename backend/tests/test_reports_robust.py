@@ -203,3 +203,39 @@ def test_saved_report_beyond_half_million_reads_only_page(tmp_path, monkeypatch)
     result = rows.page(path, offset=500000, limit=1, q="", keys=frozenset({"n"}), source="", program="", sort="", desc=False)
     assert result["total"] == 500001 and result["items"] == [{"n": 2}]
     assert len(parsed) == 1
+
+
+async def test_history_attention_filters_and_full_export(client, app):
+    from datetime import timedelta
+    from app.models import utcnow
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    sid = uuid.UUID(await _src(client))
+    now = utcnow()
+    async with app.state.session_maker() as db:
+        for i in range(55):
+            db.add(ReportJob(source_id=sid, source_name="KSC", title=f"Report-{i:02}", params={}, status="done",
+                             rows=i, kind="hosts", created_by="operator", created_at=now))
+        for status, hours, name, kind in [("failed", 1, "=sample", "hosts"), ("failed", 25, "Old", "hosts"),
+                                          ("queued", None, "Pending", "hosts"), ("running", None, "Restricted", "quick_admin")]:
+            db.add(ReportJob(source_id=sid, source_name="KSC", title=name, params={}, status=status, kind=kind,
+                             created_at=now - timedelta(days=2), finished_at=now - timedelta(hours=hours) if hours else None))
+        await db.commit()
+    url = "/api/v1/reports"
+    filters = {"q": "report-*", "author": "oper*", "rows_from": 1, "rows_to": 51, "sort": "rows", "desc": False,
+               "created_from": (now - timedelta(hours=1)).isoformat(), "created_to": (now + timedelta(hours=1)).isoformat()}
+    data = (await client.get(url, params=filters)).json()
+    assert data["has_more"] and len(data["items"]) == 50 and data["items"][0]["rows"] == 1
+    end = (await client.get(url, params={**filters, "offset": 50})).json()
+    assert not end["has_more"] and [j["rows"] for j in end["items"]] == [51]
+    csv_url = url + "/history.csv"
+    lines = (await client.get(csv_url, params=filters)).text.splitlines()
+    assert len(lines) == 52 and lines[-1].startswith("Report-51;")
+    assert (await client.get(csv_url, params={"status": "failed_day"})).text.splitlines()[1].startswith("'=sample;")
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    summary = (await client.get(url, params={"attention": True, "source_only": False})).json()["attention"]
+    assert summary == {"pending": {"count": 1, "title": "Pending"}, "failed_day": {"count": 1, "title": "=sample"}}
+    for status in summary:
+        hits = (await client.get(url, params={"status": status, "source_only": False})).json()
+        assert [j["title"] for j in hits["items"]] == [summary[status]["title"]]
+    assert (await client.get(csv_url)).status_code == 403

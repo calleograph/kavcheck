@@ -107,13 +107,44 @@ def rtp_off(r: dict, now: datetime) -> bool:
 
 
 def state_unknown(r: dict, now: datetime) -> bool:
-    """«Состояние неизвестно»: последний отчёт похож на остановку, но компьютер не на связи, а отличить отказ от выключения нельзя."""
+    """Нет сведений от Агента или по последнему отчёту нельзя отличить отказ от выключения."""
+    if not r.get("av"):
+        return not no_av(r)
     return stop_signal(r) == "soft" and not connected(r, now)
 
 
 def no_av(r: dict) -> bool:
     """«Без защиты» — KSC сообщает «антивирус не установлен» либо Агент уже передавал сведения, а защитного продукта среди них нет (устройство без подключений Агента — нет данных, не «без защиты»)."""
     return bool(r["mask"] & 32) or (not r["av"] and r.get("last_connected") is not None)
+
+
+def no_issues(h: dict) -> bool:
+    return not h["problems"] and not h["state_unknown"]
+
+
+def protected(h: dict) -> bool:
+    return bool(h["av"]) and not h["state_unknown"] and {"rtp_off", "bases_old", "no_av"}.isdisjoint(h["problems"])
+
+
+def rtp_display(h: dict, problems: list[str]) -> str:
+    """Устаревший статус RTP может противоречить остановке продукта или маске KSC."""
+    av = h["av"]
+    if not av:
+        return ""
+    if "rtp_off" in problems:
+        if av.get("state") in STATE_BAD:
+            return f"продукт {PRODUCT_STATE[av['state']]}"
+        if h.get("rtp_state") not in RTP_BAD:
+            return "не работает по статусу KSC"
+    return h.get("rtp_label") or av.get("state_label") or ""
+
+
+def hardware_level(h: dict) -> str:
+    """Устройство учитывается один раз по самой серьёзной проблеме ресурсов."""
+    issues = (h.get("hw") or {}).get("problems")
+    if not issues:
+        return ""
+    return "critical" if any(p["level"] == "critical" for p in issues) else "warning"
 
 
 def problems(r: dict, now: datetime, *, bases_days: int, scan_days: int) -> list[str]:
@@ -221,7 +252,7 @@ def sorted_hosts(hosts: list[dict], sort: str, desc: bool) -> list[dict]:
         "name": lambda h: h["name"].casefold(),
         "online": lambda h: h.get("online"),
         "av": lambda h: ((h.get("av") or {}).get("product") or "").casefold() or None,
-        "rtp": lambda h: (h.get("rtp_label") or (h.get("av") or {}).get("state_label") or "").casefold() or None,
+        "rtp": lambda h: rtp_display(h, h["problems"]).casefold() or None,
         "last_connected": lambda h: h.get("last_connected"),
         "bases": lambda h: (h.get("av") or {}).get("bases"),
         "scan": lambda h: h.get("last_full_scan"),
@@ -245,13 +276,15 @@ def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str 
         ids = set(host_ids)
         items = [h for h in items if h["host_id"] in ids]
     if problem == "ok":
-        items = [h for h in items if not h["problems"]]
+        items = [h for h in items if no_issues(h)]
+    elif problem == "unknown":
+        items = [h for h in items if h["state_unknown"]]
     elif problem == "hw":                                            # любая нехватка аппаратных ресурсов (Linux-серверы)
         items = [h for h in items if {"hw_cpu", "hw_ram"} & set(h["problems"])]
     elif problem:
         items = [h for h in items if problem in h["problems"]]
     if hw_level:                                                     # критичность проблемы ресурсов: critical — недостаточно ядер CPU; warning — остальное
-        items = [h for h in items if any(x["level"] == hw_level for x in ((h.get("hw") or {}).get("problems") or []))]
+        items = [h for h in items if hardware_level(h) == hw_level]
     if product:
         def ver(h: dict) -> str | None:
             av = h["av"] or {}
@@ -270,7 +303,7 @@ def pick(hosts: list[dict], *, problem: str = "", product: str = "", build: str 
     if match := any_field(columns.get("product_text")):
         items = [h for h in items if match((h["av"] or {}).get("product") or "нет", (h["av"] or {}).get("build"), h["agent_build"])]
     if match := any_field(columns.get("rtp_text")):
-        items = [h for h in items if h["av"] and match(h["rtp_label"], h["av"].get("state_label"), "не работает" if "rtp_off" in h["problems"] else None)]
+        items = [h for h in items if h["av"] and match(rtp_display(h, h["problems"]), "не работает" if "rtp_off" in h["problems"] else None)]
     for key, stamp in (("bases", lambda h: (h["av"] or {}).get("bases")), ("scan", lambda h: h.get("last_full_scan") if h["av"] else None), ("connected", lambda h: h.get("last_connected"))):
         start = _column_date(columns.get(f"{key}_from"))
         end = _column_date(columns.get(f"{key}_to"))
@@ -287,4 +320,5 @@ def host_protection(h: dict, products: list[dict], status: dict | None, now: dat
     prods = [{"code": p.get("product_code"), "name": p.get("product"), "build": p.get("build"), "state": p.get("state"), "bases": p.get("av_bases_date"),
               "is_av": p.get("is_av"), "has_rtp": p.get("has_rtp")} for p in products]
     r = record(raw, prods, None, now)
-    return {"problems": problems(r, now, bases_days=bases_days, scan_days=scan_days), "bases_days": bases_days, "scan_days": scan_days}
+    return {"problems": problems(r, now, bases_days=bases_days, scan_days=scan_days), "state_unknown": state_unknown(r, now),
+            "bases_days": bases_days, "scan_days": scan_days}

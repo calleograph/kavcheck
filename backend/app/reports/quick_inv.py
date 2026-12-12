@@ -54,12 +54,12 @@ def _row(a: InvAsset, n: C.Names) -> dict:
             "tags": ", ".join(r["tags"]), "ownership": r["ownership_ru"], "purchase_date": r["purchase_date"],
             "commissioned_date": r["commissioned_date"], "warranty_until": r["warranty_until"], "cost": round(a.cost / 100, 2) if a.cost is not None else None, "supplier": r["supplier"],
             "purchase_doc": a.purchase_doc, "parent": r["parent"], "rel": r["rel_ru"], "ksc": f"{a.ksc_name} ({'подтверждено' if a.ksc_link == 'confirmed' else 'предполагается' if a.ksc_link == 'auto' else 'нет в KSC'})" if a.ksc_host_id else "",
-            "note": (a.note or "")[:500], "updated_at": C._iso(a.updated_at), **{f"p.{k}": v for k, v in r["props_text"].items()}}
+            "note": a.note or "", "updated_at": C._iso(a.updated_at), **{f"p.{k}": v for k, v in r["props_text"].items()}}
 
 
 async def _asset_where(db, p: dict, acc: C.Access, cfg) -> list:
     f = Filters(**{k: v for k, v in p.items() if k in Filters.model_fields and v not in (None, "", [])})
-    w = await where_of(db, f, acc, cfg)
+    w = await where_of(db, f, acc, cfg, owner_confirmation=p.get("owner_confirmation", False))
     if ids := p.get("exclude_ids"):
         w.append(InvAsset.id.not_in(ids))
     return w
@@ -71,7 +71,7 @@ async def _assets(db, p: dict, ctx: Ctx, acc: C.Access, cfg, extra: list | None 
     return list(rows)
 
 
-def _cond(p: dict) -> list[dict]:
+def _cond(p: dict, group_names: dict) -> list[dict]:
     out = []
     labels = {"possible_cve": "Возможная подверженность по снимку Windows", "installed_component": "Компонент Windows, системное ПО KSC или KB", "q": "Поиск", "inv_no_q": "Инвентарный или бухгалтерский номер", "asset_name_q": "Наименование или имя компьютера",
               "serial_q": "Серийный номер", "loc_detail_q": "Уточнение местоположения", "city_q": "Учётный город",
@@ -112,8 +112,15 @@ def _cond(p: dict) -> list[dict]:
         out.append({"label": "Область учёта", "text": "ограничена местоположениями пользователя"})
     if p.get("quality"):
         out.append({"label": "Качество карточки", "text": QUALITY_RU[p["quality"]]})
-    if p.get("owner_missing"):
+    if p.get("no_owner"):
+        out.append({"label": "Пользователь и владелец", "text": "не назначены"})
+    elif p.get("owner_missing"):
         out.append({"label": "Владелец", "text": "не назначен"})
+    if p.get("owner_confirmation"):
+        out.append({"label": "Подтверждение владельцев", "text": "только действующие карточки"})
+    for key in ("location", "user", "owner", "resp", "mol"):
+        if value := p.get("exact_" + key):
+            out.append({"label": "Группа · " + M.FIELD_RU[key + "_id"], "text": group_names.get(key) or f"№ {value}"})
     if reason := (p.get("geography") or {}).get("reason"):
         out.append({"label": "Координаты и причины", "text": G.GEO_REASONS[reason]})
     for key, label in (("observed_from", "Наблюдение с (UTC)"), ("observed_to", "Наблюдение по (UTC)")):
@@ -163,6 +170,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
         actor = p.get("scope_actor") or p.get("overview_actor") or ""
         notes = ["Данные — учётные сведения раздела «Инвентаризация» на момент формирования. Время — UTC. Отчёт может содержать персональные данные (ФИО сотрудников)."]
         tables, metrics, tabs = [], [], None
+        group_names = {}
         sub, selection_total, dbip_attribution = "", None, False
         today = date.today()
         registry_order = (p.get("registry_sort", ""), p.get("registry_desc", False))
@@ -224,6 +232,8 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             rows = await _assets(db, q, ctx, acc, cfg, extra, order)
             n = await C.names_for(db, rows, acc=acc)
             data = [_row(a, n) for a in rows]
+            if rows:
+                group_names = C.asset_row(rows[0], n)
             if view == "computers":
                 cols = [col("inv_no", "Инв. номер"), col("hostname", "Имя компьютера"), col("name", "Наименование"), col("cls", "Класс"), col("model", "Производитель и модель"), col("serial", "Серийный номер"),
                         col("status", "Статус"), col("location", "Местоположение"), col("user", "Пользователь"), col("resp", "Ответственный"), col("it", "ИТ-специалист"), col("ksc", "Компьютер KSC"),
@@ -252,7 +262,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                     values = dict((await db.execute(stmt)).all())
                     for asset, row in zip(batch, data[start:start + 500]):
                         row["account_city"] = values.get(asset.id, "")
-            if p.get("owner_missing") and p.get("_owner_candidates") and view in ("registry", "computers"):
+            if p.get("_owner_candidates") and view in ("registry", "computers"):
                 cols += [col("candidate", "Кандидат в владельцы"), col("owner_basis", "Основание"),
                          col("owner_days", "Дней наблюдений", "num"), col("owner_span", "Период наблюдений, дн.", "num")]
                 for start in range(0, len(rows), 500):
@@ -316,9 +326,8 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
                 if (scope := acc.asset_filter()) is not None:
                     w.append(scope)
             else:
-                f = Filters(**{k: v for k, v in p.items() if k in Filters.model_fields and v not in (None, "", [])})
                 geo_filters = G.GeoFilters.model_validate(p.get("geography") or {})
-                w = await where_of(db, f, acc, cfg) + G.geo_where(geo_filters, ctx.now)
+                w = await _asset_where(db, p, acc, cfg) + G.geo_where(geo_filters, ctx.now)
             pairs = (await db.execute(select(InvAsset, InvGeo, InvAssetCity).outerjoin(InvGeo, G.selection(source_ids))
                                       .outerjoin(InvAssetCity, cities.selection(source_ids)).where(*w)
                                       .order_by(*G.geography_order(*registry_order, ctx.now)).limit(ctx.max_rows))).all()
@@ -782,7 +791,7 @@ async def build_inv(_client, p: dict, ctx: Ctx) -> dict:
             tables.append({"id": "rows", "title": TITLE[view], "columns": [col("match", "Совпадение"), col("value", "Значение"), *BASE_COLS[:7], col("ksc", "Компьютер KSC")], "rows": data})
             metrics = [metric("groups", "Групп совпадений", len({(r["match"], r["value"]) for r in data}), "", "warn"), metric("rows", "Карточек", len(data))]
             notes.append("Совпадение серийного номера или имени — повод проверить карточки; автоматически они не объединяются.")
-    return {"title": TITLE[view], "subtitle": sub, "conditions": _cond(p), "severity": None, "notes": notes, "metrics": metrics, "tables": tables,
+    return {"title": TITLE[view], "subtitle": sub, "conditions": _cond(p, group_names), "severity": None, "notes": notes, "metrics": metrics, "tables": tables,
             **({"dbip_attribution": True} if dbip_attribution else {}),
             **({"tabs": tabs} if tabs and len(tabs) > 1 else {}), **({"selection_total": selection_total} if selection_total is not None else {})}
 

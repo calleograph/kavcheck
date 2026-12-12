@@ -672,6 +672,11 @@ async def test_bulk_owner_candidates_preview_and_confirm_only_accessible_current
     await client.put("/api/v1/admin/settings/inventory", json={"grants": [{"login": "analyst1", "perms": ["people"], "location_ids": [room]}]})
     await login(client, "analyst1", "Analyst-Passw0rd-123")
     url = f"{API}/assets/bulk"
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {
+        "view": "registry", "no_owner": True, "st": "use", "exclude_ids": [ids[-1]]}})
+    reported = {r["inv_no"]: r.get("candidate") for r in report.json()["items"]}
+    assert reported["SYNTH-1"] == data["name"] and reported["SYNTH-2"] == data["name"]
+    assert not reported.get("SYNTH-5") and "SYNTH-6" not in reported and "SYNTH-7" not in reported
     body = {"filters": {"ids": ids}, "exclude_ids": [ids[-1]], "owner_candidates": True, "comment": "Проверено в очереди"}
     assert (await client.post(url, json=body)).status_code == 422
     preview = await client.post(url, json={**body, "dry_run": True})

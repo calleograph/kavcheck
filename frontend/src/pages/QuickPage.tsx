@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { Ctx } from "../App";
-import { api, isSecurity, qs, type Job, type OvMetric, type OverviewAttention, type QuickPrefs } from "../api";
+import { api, isSecurity, qs, type Job, type JobPage, type OvMetric, type OverviewAttention, type QuickPrefs } from "../api";
 import { Icon, type IconName } from "../components/Icons";
 import { GlobalSearch } from "../components/GlobalSearch";
 import { OverviewHostsDrawer } from "./DashboardPage";
@@ -48,11 +48,11 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
   const reports = reportIds.map((id) => QUICK_REPORTS.find((r) => r.id === id)).filter((r): r is QuickReportDef => !!r && roleOk(r.roles, role));
   const hidden = prefs?.hidden ?? [];
   const [revision, retry] = useState(0);
-  const [history, setHistory] = useState<Job[] | null>();
+  const [history, setHistory] = useState<JobPage | null>();
   useEffect(() => {
     let active = true;
     setHistory(undefined);
-    api.reports.list(false).then(r => { if (active) setHistory(r.items); })
+    api.reports.list(false, { limit: 5, attention: true }).then(r => { if (active) setHistory(r); })
       .catch(() => { if (active) setHistory(null); });
     return () => { active = false; };
   }, [revision]);
@@ -150,7 +150,7 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
               })}
             </ul>}
         </div>
-        <aside className="qa-side"><Sources ctx={ctx} /><Recent ctx={ctx} history={history ?? []} /><Reports ctx={ctx} jobs={history?.slice(0, 5) ?? []} /></aside>
+        <aside className="qa-side"><Sources ctx={ctx} /><Recent ctx={ctx} history={history?.items ?? []} /><Reports ctx={ctx} jobs={history?.items ?? []} /></aside>
       </div>
 
       <footer className="qa-footer muted small">
@@ -190,7 +190,7 @@ function Picker({ kind, ctx, have, onPick, onClose, status }: { status: React.Re
 }
 
 /** «Требует внимания»: каждая плитка — выборка с переходом; источники данных независимы, сбой одного не прячет остальные. */
-function Attention({ ctx, history, revision, retry, hidden, edit, onHide }: { ctx: Ctx; history?: Job[] | null; revision: number; retry: () => void; hidden: string[]; edit: boolean; onHide: (id: string, on: boolean) => void }) {
+function Attention({ ctx, history, revision, retry, hidden, edit, onHide }: { ctx: Ctx; history?: JobPage | null; revision: number; retry: () => void; hidden: string[]; edit: boolean; onHide: (id: string, on: boolean) => void }) {
   const role = ctx.me.user.role as Role;
   const days = ctx.me.activity_days;
   const scope = ctx.all ? "all" : ctx.current?.id;
@@ -253,10 +253,12 @@ function Attention({ ctx, history, revision, retry, hidden, edit, onHide }: { ct
   const tiles: Tile[] = [];
   const missing = [partial && "KSC", history === null && "отчёты", manual === null && "сверка BI",
     inventory?.failed && "инвентаризация", canAudit && audit === null && "аудит AD"].filter(Boolean);
-  const run = history?.filter(isRunning);
-  const fail = history?.filter(j => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 86_400_000);
-  if (run?.length) tiles.push({ area: "service", id: "job-run", label: "Отчёты в работе", value: run.length, to: "/reports", tone: "info", hint: run[0].title, icon: "play" });
-  if (fail?.length) tiles.push({ area: "service", id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.length, to: "/reports", tone: "warn", hint: fail[0].title, icon: "alert" });
+  const run = history?.attention?.pending;
+  const fail = history?.attention?.failed_day;
+  if (run?.count) tiles.push({ area: "service", id: "job-run", label: "Отчёты в работе", value: run.count,
+    to: "/reports?history=all&job_status=pending", tone: "info", hint: run.title ?? undefined, icon: "play" });
+  if (fail?.count) tiles.push({ area: "service", id: "job-fail", label: "Отчёты с ошибкой за сутки", value: fail.count,
+    to: "/reports?history=all&job_status=failed_day", tone: "warn", hint: fail.title ?? undefined, icon: "alert" });
   if (manual) tiles.push({ area: "inventory", id: "bi-manual", label: "Сопоставление BI требует решения", value: manual,
     to: "/devices?tab=match", tone: "warn", icon: "branch", report: { kind: "quick_bi", params: { view: "matches", level: "needs_manual" } } });
   if (inventory?.counts) {
@@ -391,7 +393,7 @@ function Reports({ ctx, jobs }: { ctx: Ctx; jobs: Job[] }) {
   const st: Record<string, string> = { queued: "в очереди", running: "формируется", done: "готов", failed: "ошибка", cancelled: "отменён" };
   return (
     <div className="card pad qa-recent">
-      <div className="qa-head"><h2>Последние отчёты</h2><div className="spacer" /><Link className="small" to="/reports">Все</Link></div>
+      <div className="qa-head"><h2>Последние отчёты</h2><div className="spacer" /><Link className="small" to="/reports?history=all">Все</Link></div>
       <ul className="qa-rl">{jobs.map((j) => <li key={j.id}><Link to={`/reports/${j.id}`}><Icon name="file" size={15} /><span><b>{j.title}</b><small>{st[j.status] ?? j.status} · {fmt(j.created_at)}</small></span></Link>
         {j.status === "done" && ctx.me.user.role !== "viewer" && <span className="qa-dl">{(["xlsx", "pdf"] as const).filter(f => f === "xlsx" || j.kind?.startsWith("quick_")).map((f) => <a key={f} href={api.reports.downloadUrl(j.id, f)} download aria-label={`${j.title}: скачать ${f.toUpperCase()}`}>{f.toUpperCase()}</a>)}</span>}</li>)}</ul>
     </div>

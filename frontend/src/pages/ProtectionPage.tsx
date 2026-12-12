@@ -20,7 +20,6 @@ export const PROBLEM_SHORT: Record<ProblemKey, string> = { no_av: "нет ант
 export const shortProduct = (s: string) => s.replace(/^Kaspersky\s+/, "").replace(" for ", " для ");
 const daysAgo = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : null);
 const PROTECTION_DATES = { bases: "Дата баз", scan: "Полная проверка", connected: "Подключение к KSC" };
-type ProtectionRow = ProtHost & { state_unknown?: boolean };
 const ONLINE = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" } as Record<string, string>;
 const PROTECTION_COLUMNS: Record<string, string> = { status_reason: "Причина статуса KSC", online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
 for (const [key, name] of Object.entries(PROTECTION_DATES)) {
@@ -29,9 +28,9 @@ for (const [key, name] of Object.entries(PROTECTION_DATES)) {
 }
 
 /** Проблемы защиты компьютера: красные — защиты фактически нет, жёлтые — требуют внимания. */
-export function ProblemBadges({ problems }: { problems: ProblemKey[] }) {
-  if (!problems.length) return <span className="badge ok">защита в порядке</span>;
-  return <span className="badges">{problems.map((p) => <span key={p} className={`badge ${PROBLEM_TONE[p]}`}>{PROBLEM_SHORT[p]}</span>)}</span>;
+export function ProblemBadges({ problems, unknown }: { problems: ProblemKey[]; unknown?: boolean }) {
+  if (!problems.length && !unknown) return <span className="badge ok">Без замечаний</span>;
+  return <span className="badges">{unknown && <span className="badge warn">Состояние защиты неизвестно</span>}{problems.map((p) => <span key={p} className={`badge ${PROBLEM_TONE[p]}`}>{PROBLEM_SHORT[p]}</span>)}</span>;
 }
 
 /** Раздел «Состояние защиты»: где защиты нет или она не работает, какие версии KES и Агента развёрнуты, что говорит статус KSC. */
@@ -59,17 +58,17 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
     return () => window.clearTimeout(timer);
   }, [q, group, values]);
   const scopedOnline = onlineOnly && !["offline", "unknown"].includes(columns.online_state);
-  const list = useInfinite<ProtectionRow>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, filters, all, scopedOnline, sort, desc, zone], (offset, limit) => {
+  const list = useInfinite<ProtHost>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, filters, all, scopedOnline, sort, desc, zone], (offset, limit) => {
     if (!ctx.current) return Promise.resolve({ items: [], total: 0 });
     const refresh = (force.current && offset === 0) || undefined; force.current = false;
-    return api.protection({ ...filters, problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: scopedOnline, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtectionRow>>;
+    return api.protection({ ...filters, problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: scopedOnline, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtHost>>;
   });
   const data = list.extra as { summary?: ProtSummary | null; unsupported?: string[] } | null;
   const busy = list.loading;
   const pending = q !== applied.q || group !== applied.group || values !== columns;
   const blocked = pending || list.initial || list.refreshing || !!list.error || !list.total;
   const refresh = () => { force.current = true; list.reload(); };
-  const sel = useRowSel<number>(); const ex = useExpanded<number>(); const [report, setReport] = useState<"all" | "sel" | ProtectionRow | null>(null);
+  const sel = useRowSel<number>(); const ex = useExpanded<number>(); const [report, setReport] = useState<"all" | "sel" | ProtHost | null>(null);
   useEffect(() => { sel.clear(); ex.clear(); setReport(null); }, [ctx.current?.id, problem, hwLevel, product, build, basesDays, scanDays, applied, columns, all, scopedOnline, zone]);
   const canReport = ctx.me.user.role !== "viewer";
   // После смены условий высота сводки меняется. Перейти к списку, когда известен результат.
@@ -96,7 +95,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   const s = data?.summary;
   const count = (k: ProblemKey) => s?.problems.find((p) => p.key === k)?.hosts ?? 0;
   const pct = (n: number) => (s?.hosts ? Math.round((n / s.hosts) * 100) : 0);
-  const pTitle = s?.problems.find(p => p.key === problem)?.title ?? (problem === "ok" ? "Без замечаний" : problem === "hw" ? "Недостаток аппаратных ресурсов" : problem);
+  const pTitle = s?.problems.find(p => p.key === problem)?.title ?? (problem === "ok" ? "Без замечаний" : problem === "unknown" ? "Состояние защиты неизвестно" : problem === "hw" ? "Недостаток аппаратных ресурсов" : problem);
   const vTitle = product ? `${shortProduct(s?.versions.find((v) => v.code === product)?.product ?? product)}${build ? ` ${build}` : ""}` : "";
   const setColumn = (id: string, value: string) => setValues((prev) => ({ ...prev, [id]: value }));
   const setOnlineOnly = (value: boolean) => {
@@ -109,7 +108,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
     const remove = product === code && build === version;
     setParams({ product: remove ? "" : code, build: remove ? "" : version }, !remove);
   };
-  const problemTotal = problem === "ok" ? s?.ok : s?.problems.find(p => p.key === problem)?.hosts;
+  const problemTotal = problem === "ok" ? s?.ok : problem === "unknown" ? s?.state_unknown : s?.problems.find(p => p.key === problem)?.hosts;
   const versionTotal = s?.versions.find(v => v.code === product)?.versions.find(v => v.build === build)?.hosts;
   const clearDetails = () => { setQ(""); setGroup(""); setValues({}); };
   const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone || Object.values(columns).some(Boolean));
@@ -141,7 +140,10 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         {([["problems", "Проблемы и пороги"], ["versions", "Версии продуктов"], ["reasons", "Причины статуса KSC"]] as const).map(([id, label]) =>
           <button key={id} type="button" className="btn mini" aria-expanded={detail === id} aria-controls={detail === id ? "prot-detail" : undefined}
             onClick={() => setDetail(detail === id ? null : id)}>{label}<Icon name={detail === id ? "chevronU" : "chevronD"} size={14} /></button>)}
-        {s && <span className="small muted">Без замечаний <CountButton n={s.ok} label="Показать компьютеры без замечаний" onClick={() => setParams({ problem: "ok" }, true)} /></span>}
+        {s && <span className="row wrap small muted">
+          {!!s.state_unknown && <span>Нет данных о защите <CountButton n={s.state_unknown} label="Показать компьютеры с неизвестным состоянием защиты" onClick={() => setParams({ problem: "unknown" }, true)} /></span>}
+          <span>Без замечаний <CountButton n={s.ok} label="Показать компьютеры без замечаний" onClick={() => setParams({ problem: "ok" }, true)} /></span>
+        </span>}
       </div>
       {detail === "problems" && <div id="prot-detail" className="card flush">
           <div className="card-head"><h2>Проблемы защиты</h2><div className="spacer" />{s && <span className="muted small">из {num(s.hosts)} компьютеров</span>}</div>
@@ -211,7 +213,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Компьютер или IP-адрес", label: "Компьютер" }}
         primary={<>
           <select aria-label="Проблемы" value={problem} onChange={e => setParams({ problem: e.target.value })}>
-            <option value="">Все компьютеры</option><option value="ok">Без замечаний</option><option value="hw">Недостаток аппаратных ресурсов</option>
+            <option value="">Все компьютеры</option><option value="ok">Без замечаний</option><option value="unknown">Состояние защиты неизвестно</option><option value="hw">Недостаток аппаратных ресурсов</option>
             {Object.entries(PROBLEM_SHORT).map(([id, name]) => <option key={id} value={id}>{s?.problems.find(p => p.key === id)?.title ?? name}</option>)}
           </select>
           <ZoneSelect value={zone} onChange={value => setParams({ zone: value })} />
@@ -259,13 +261,13 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                     <td><Link to={`/hosts/${h.host_id}`} className="strong-link">{h.name}</Link><span className="sub mono nowrap">{h.ip}</span>{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} /><UserSub u={h.user} /></td>
                     <td className="nowrap"><OnlineBadge online={h.online} seen={h.last_visible} />{h.online === false && h.last_info_update && <span className="sub">сведения от {fmtDate(h.last_info_update)}</span>}</td>
                     <td>{h.av ? <>{shortProduct(h.av.product)}<span className="sub mono">{h.av.build}</span></> : h.problems.includes("no_av") ? <span className="bad-text">нет</span> : <span className="muted">нет сведений</span>}{h.agent_build && <span className="sub nowrap">Агент <span className="mono">{h.agent_build}</span></span>}</td>
-                    <td className="small hide-sm">{h.av ? (h.problems.includes("rtp_off") ? <span className="bad-text">{h.av.state_label && h.av.state_label !== "запущен" ? `продукт ${h.av.state_label}` : h.rtp_label || "не работает"}</span> : h.rtp_label || h.av.state_label || "—") : "—"}</td>
+                    <td className="small hide-sm">{h.problems.includes("rtp_off") ? <span className="bad-text">{h.rtp_display || "не работает"}</span> : h.rtp_display || (av ? h.rtp_label || av.state_label : "") || "—"}</td>
                     <td className="nowrap">{h.av ? (h.av.bases ? <span className={old ? "warn-text" : ""}>{fmtDate(h.av.bases)}<span className="sub">{b === 0 ? "сегодня" : `${b} сут назад`}</span></span> : <span className="warn-text">нет сведений</span>) : "—"}</td>
                     <td className="nowrap small hide-sm">{h.av ? (h.last_full_scan ? <span className={h.problems.includes("scan_old") ? "warn-text" : ""}>{fmtDate(h.last_full_scan)}</span> : <span className="muted">не выполнялась</span>) : "—"}</td>
                     <td>
-                      {h.state_unknown && <span className="badge warn">Состояние защиты неизвестно</span>}
-                      {h.problems.length ? <ProblemBadges problems={h.problems} /> : h.status_reasons?.length ?
-                        <span className="small">{h.status_reasons.join(" · ")}</span> : !h.state_unknown && <span className="muted small">{h.av ? "Без замечаний" : "Нет сведений"}</span>}
+                      {(h.problems.length > 0 || h.state_unknown) && <ProblemBadges problems={h.problems} unknown={h.state_unknown} />}
+                      {!h.problems.length && (h.status_reasons?.length ?
+                        <span className="small">{h.status_reasons.join(" · ")}</span> : !h.state_unknown && <span className="muted small">{h.av ? "Без замечаний" : "Нет сведений"}</span>)}
                       {h.hw?.problems.map(p => <span key={p.key} className="sub small" title={p.level_ru}>{p.text}</span>)}
                     </td>
                     <td className="nowrap small hide-sm">{fmt(h.last_connected)}</td>
@@ -278,8 +280,8 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                       <XItem label="Базы">{h.av?.bases ? fmt(h.av.bases) : ""}</XItem><XItem label="Полная проверка">{h.av ? (h.last_full_scan ? fmt(h.last_full_scan) : "не выполнялась") : ""}</XItem>
                       <XItem label="Агент администрирования">{h.agent_build}</XItem><XItem label="Статус KSC">{h.ksc_status ?? ""}</XItem><XItem label="Причины статуса KSC" wide>{h.status_reasons?.join(" · ")}</XItem><XItem label="Невылеченных объектов">{h.uncured ? num(h.uncured) : ""}</XItem>
                       <XItem label="Подключение к KSC">{fmt(h.last_connected)} · {h.activity}</XItem><XItem label="Сведения об устройстве обновлены">{h.last_info_update ? fmt(h.last_info_update) : ""}</XItem>
-                      {h.state_unknown && <XItem label="Достоверность" wide>Последний статус мог быть связан с выключением компьютера. Дождитесь связи с KSC.</XItem>}
-                      <XItem label="Проблемы" wide>{h.problems.length ? <ul className="xlist">{h.problems.map((p) => <li key={p}>{(s?.problems.find((x) => x.key === p)?.title ?? PROBLEM_SHORT[p])}</li>)}</ul> : "проблем не найдено"}</XItem>
+                      {h.state_unknown && <XItem label="Достоверность" wide>{h.av ? "Последний статус мог быть связан с выключением компьютера. Дождитесь связи с KSC." : "Агент ещё не передавал сведения о защите в KSC."}</XItem>}
+                      <XItem label="Проблемы" wide>{h.problems.length ? <ul className="xlist">{h.problems.map((p) => <li key={p}>{(s?.problems.find((x) => x.key === p)?.title ?? PROBLEM_SHORT[p])}</li>)}</ul> : h.state_unknown ? "Недостаточно данных" : "проблем не найдено"}</XItem>
                       <XItem label="Ресурсы Linux-сервера" wide>{h.hw?.problems.length ? h.hw.problems.map((p) => p.text).join("; ") : ""}</XItem>
                     </XGrid>
                     <div className="row wrap">

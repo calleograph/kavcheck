@@ -606,15 +606,10 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         if r is None:
             continue
         pr = P.problems(r, ctx.now, bases_days=bases_days, scan_days=scan_days)
-        av = r["av"] or {}
         vc = host_vc.get(hid, Counter())
-        rtp = r["rtp_label"] or av.get("state_label") or "—"
-        prot = {"host_id": hid, "host": r["name"], "problems": "; ".join(P.PROBLEMS[x][0] for x in pr) or "нет замечаний по проверенным правилам", "av": av.get("product") or "нет",
-                "av_build": av.get("build") or "", "rtp": rtp, "bases": av.get("bases"), "last_full_scan": r["last_full_scan"], "agent": r["agent_build"],
-                "ksc_status": r["ksc_status"] or "—", "reasons": "; ".join(P.status_reasons(r["mask"])), "problems_n": len(pr)}
-        prot_rows.append(prot)
-        rows.append({**host_part(r, p, ctx), "ksc_status": r["ksc_status"] or "—", "reasons": prot["reasons"], "problems": prot["problems"], "problems_n": len(pr),
-                     "av": prot["av"], "av_build": prot["av_build"], "rtp": rtp, "bases": av.get("bases"), "last_full_scan": r["last_full_scan"], "agent": r["agent_build"],
+        prot = _protection_fields(r, pr, P.state_unknown(r, ctx.now))
+        prot_rows.append({"host_id": hid, "host": r["name"], **prot})
+        rows.append({**host_part(r, p, ctx), **prot,
                      "software": soft_n.get(hid, 0) if avail["software"] else None,
                      "v_critical": vc["critical"] if avail["vulns"] and not ext_missing else None, "v_high": vc["high"] if avail["vulns"] and not ext_missing else None,
                      "v_warning": vc["warning"] if avail["vulns"] and not ext_missing else None, "v_total": sum(vc.values()) if avail["vulns"] and not ext_missing else None,
@@ -698,6 +693,18 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ состояние защиты
+def _protection_fields(h: dict, problems: list[str], unknown: bool) -> dict:
+    av = h["av"] or {}
+    labels = [P.PROBLEMS[x][0] for x in problems]
+    if unknown:
+        labels.insert(0, "Состояние защиты неизвестно")
+    return {"problems": "; ".join(labels) or "нет замечаний по проверенным правилам", "problems_n": len(problems),
+            "av": av.get("product") or ("нет" if "no_av" in problems else "нет сведений"), "av_build": av.get("build") or "",
+            "rtp": P.rtp_display(h, problems) or "—", "bases": av.get("bases"),
+            "last_full_scan": h["last_full_scan"] if av else None, "agent": h["agent_build"],
+            "ksc_status": h["ksc_status"] or "—", "reasons": "; ".join(P.status_reasons(h["mask"]))}
+
+
 async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.protection_loader:
         base = await ctx.protection_loader()
@@ -710,17 +717,16 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     problem = p.get("problem") or ""
     items = P.pick(hosts, problem=problem, product=p.get("product") or "", build=p.get("build") or "", q=p.get("q") or "", group=p.get("group_contains") or "",
                    host_ids=[int(i) for i in p.get("host_ids") or []], hw_level=p.get("hw_level") or "", columns=p)
-    counts = Counter(x for h in hosts for x in h["problems"])
+    counts = Counter(x for h in items for x in h["problems"])
     rows = []
     ordered = P.sorted_hosts(items, p["protection_sort"], p.get("protection_desc", True)) if p.get("protection_sort") else sorted(
         items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower()))
     for h in ordered:
-        av = h["av"] or {}
-        rows.append({**host_part(h, p, ctx), "problems": "; ".join(P.PROBLEMS[x][0] for x in h["problems"]) or "нет замечаний по проверенным правилам", "problems_n": len(h["problems"]), "av": av.get("product") or "нет",
-                     "av_build": av.get("build") or "", "rtp": h["rtp_label"] or av.get("state_label") or "—", "bases": av.get("bases"), "last_full_scan": h["last_full_scan"], "agent": h["agent_build"],
-                     "ksc_status": h["ksc_status"] or "—", "reasons": "; ".join(P.status_reasons(h["mask"])), "host_id": h["host_id"]})
+        rows.append({**host_part(h, p, ctx), **_protection_fields(h, h["problems"], h["state_unknown"])})
     await _people(ctx, rows, pd=bool(p.get("pd", True)))
-    title = P.PROBLEMS[problem][0] if problem in P.PROBLEMS else "Без проблем" if problem == "ok" else "Состояние защиты"
+    title = P.PROBLEMS[problem][0] if problem in P.PROBLEMS else {
+        "ok": "Без замечаний", "unknown": "Состояние защиты неизвестно", "hw": "Недостаток аппаратных ресурсов",
+    }.get(problem, "Состояние защиты")
     conds = [{"label": "Категория", "text": title if problem else "все компьютеры области"}]
     if p.get("product"):
         conds.append({"label": "Версия продукта", "text": f"{p['product']} {p.get('build') or ''}".strip()})
@@ -735,13 +741,13 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         conds.append({"label": "Выбрано компьютеров", "text": str(len(p["host_ids"]))})
     conds += scope_conditions(p, ctx) + [{"label": "Порог баз / полной проверки", "text": f"{bases_days} / {scan_days} сут"}]
     on, off, nodata = _unique_online(rows)
-    protected = sum(1 for h in hosts if h["av"] and not h.get("state_unknown") and not {"rtp_off", "bases_old", "no_av"} & set(h["problems"]))
+    protected = sum(1 for h in items if P.protected(h))
     metrics = [metric("hosts", "Компьютеров в отчёте", len(rows), f"в области отчёта всего: {len(hosts)}", "danger" if problem not in ("", "ok") and rows else ""),
                metric("online", "Из них в сети сейчас", on, f"не в сети: {off}; нет данных: {nodata}"),
-               metric("protected", "Защищены (область отчёта)", f"{round(protected / len(hosts) * 100) if hosts else 0}%", f"{protected} из {len(hosts)}: антивирус работает, базы свежее {bases_days} сут")]
+               metric("protected", "Защищены в выборке", f"{round(protected / len(items) * 100)}%" if items else "—", f"{protected} из {len(items)}: антивирус работает, базы свежее {bases_days} сут")]
     notes = scope_notes({"hidden_inactive": sc["hidden"], "hidden_offline": sc["offline"], "online_known": sc["online_data"], "online_unavailable": bool(p.get("online_only") and not sc["online_data"])}, p, ctx)
     notes.append("Состояние защиты — по последним отчётам Агентов администрирования в KSC; у устройств, которых нет в сети, оно может быть устаревшим (см. «Подключение к KSC»).")
-    prob_rows = [{"problem": P.PROBLEMS[k][0], "hosts": counts.get(k, 0), "share": f"{round(counts.get(k, 0) / len(hosts) * 100) if hosts else 0}%"} for k in P.PROBLEMS]
+    prob_rows = [{"problem": P.PROBLEMS[k][0], "hosts": counts.get(k, 0), "share": f"{round(counts.get(k, 0) / len(items) * 100) if items else 0}%"} for k in P.PROBLEMS]
     return {"title": f"Состояние защиты: {title}" if problem else "Состояние защиты", "subtitle": "Компьютеры по проблемам защиты Kaspersky", "conditions": conds, "metrics": metrics, "severity": None,
             "notes": notes, "tables": [
                 {"id": "hosts", "title": "Компьютеры", "columns": [col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("owner", "Владелец"), col("owner_src", "Источник сведений о владельце"),
@@ -750,7 +756,7 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                                                   col("av", "Защитный продукт"), col("av_build", "Версия", "mono"), col("rtp", "Постоянная защита"), col("bases", "Базы (UTC)", "date"),
                                                                   col("last_full_scan", "Полная проверка (UTC)", "date"), col("agent", "Агент", "mono"), col("ksc_status", "Статус KSC"),
                                                                   col("reasons", "Причины статуса KSC")], "rows": rows},
-                {"id": "problems", "title": "Проблемы в области отчёта", "columns": [col("problem", "Проблема"), col("hosts", "Компьютеров", "num"), col("share", "Доля")], "rows": prob_rows}]}
+                {"id": "problems", "title": "Проблемы в выборке", "columns": [col("problem", "Проблема"), col("hosts", "Компьютеров", "num"), col("share", "Доля")], "rows": prob_rows}]}
 
 
 async def _people(ctx: Ctx, rows: list[dict], pd: bool = True) -> None:

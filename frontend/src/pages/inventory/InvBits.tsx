@@ -55,12 +55,21 @@ export function PersonPicker({ label, value, name, onChange, error, disabled, co
   error?: string; disabled?: boolean; compact?: boolean }) {
   const { can } = useInv();
   const [q, setQ] = useState(""); const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<Person[]>([]); const [bi, setBi] = useState<BiCandidate[]>([]); const [err, setErr] = useState("");
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    setItems([]); setBi([]); setErr(""); setLoading(open);
     if (!open) return;
-    const t = window.setTimeout(() => inv.people({ q, limit: 12 }).then((r) => { setItems(r.items); setBi(r.bi); setErr(""); }).catch((e) => setErr((e as ApiError).message)), 200);
-    return () => window.clearTimeout(t);
+    let current = true;
+    const t = window.setTimeout(async () => {
+      try {
+        const r = await inv.people({ q, limit: 12 });
+        if (current) { setItems(r.items); setBi(r.bi); }
+      } catch (e) { if (current) setErr((e as ApiError).message); }
+      finally { if (current) setLoading(false); }
+    }, 200);
+    return () => { current = false; window.clearTimeout(t); };
   }, [q, open]);
   useEffect(() => { if (!open) return; const h = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; document.addEventListener("mousedown", h); return () => document.removeEventListener("mousedown", h); }, [open]);
   const pick = (p: Person) => { onChange(p.id, p.name); setOpen(false); setQ(""); };
@@ -81,7 +90,8 @@ export function PersonPicker({ label, value, name, onChange, error, disabled, co
         <ul>
           {items.map((p) => <li key={p.id}><button type="button" role="option" aria-selected={p.id === value} onClick={() => pick(p)}><b>{p.name}</b>{!p.active && <span className="badge">не работает</span>}<span className="sub">{[p.dept, p.email].filter(Boolean).join(" · ")}</span></button></li>)}
           {bi.map((b) => <li key={`bi${b.bi_id}`}><button type="button" role="option" aria-selected={false} onClick={() => void fromBi(b)}><b>{b.name}</b><span className="badge">из BI</span><span className="sub">{[b.dept, b.email].filter(Boolean).join(" · ")}</span></button></li>)}
-          {!items.length && !bi.length && <li className="muted small inv-pop-empty">{q ? "Никого не найдено" : "Начните вводить имя"}</li>}
+          {loading && <li className="muted small inv-pop-empty" role="status">Ищем сотрудников…</li>}
+          {!loading && !err && !items.length && !bi.length && <li className="muted small inv-pop-empty">{q ? "Никого не найдено" : "Начните вводить имя"}</li>}
         </ul>
         {q.trim().length > 2 && (can("people") || can("create") || can("docs")) && <button type="button" className="btn mini" onClick={() => void create()}><Icon name="plus" size={14} />Добавить сотрудника «{q.trim()}»</button>}
       </div>}

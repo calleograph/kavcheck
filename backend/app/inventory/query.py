@@ -70,7 +70,16 @@ def quality_conditions(acc: C.Access) -> dict:
             "duplicate_serial": and_(active, serial.in_(repeats))}
 
 
-class Filters(BaseModel):
+class AssetGroupFilters(BaseModel):
+    """Точное значение группы дополняет исходный отбор по поддереву и сотруднику."""
+    exact_location: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    exact_user: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    exact_owner: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    exact_resp: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    exact_mol: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
+class Filters(AssetGroupFilters):
     """Отбор реестра — общий для списка, группировки, массовых операций и отчётов (тот же набор параметров передаётся в конструктор отчёта)."""
     q: str = Field(default="", max_length=300)
     inv_no_q: str = Field(default="", max_length=120)
@@ -112,11 +121,17 @@ class Filters(BaseModel):
 
 
 
-async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySettings) -> list:
+async def where_of(db: AsyncSession, f: Filters, acc: C.Access, cfg: InventorySettings, *, owner_confirmation: bool = False) -> list:
     """Условия отбора карточек: область учёта пользователя и параметры отбора."""
     w = []
     if (af := acc.asset_filter()) is not None:
         w.append(af)
+    if owner_confirmation:
+        f = f.model_copy(update={"owner_missing": True})
+        w.append(InvAsset.st_cls.in_(M.ST_ACTIVE))
+    for key in AssetGroupFilters.model_fields:
+        if (value := getattr(f, key)) is not None:
+            w.append(getattr(InvAsset, key.removeprefix("exact_") + "_id") == value)
     for word in f.q.split()[:8]:
         if (c := column_like(InvAsset.search, word)) is not None:
             w.append(c)

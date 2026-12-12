@@ -24,6 +24,7 @@ from ..adaudit import query as Q
 from ..adaudit import service as AS
 from ..adaudit.columns import AccountColumns, ChangeColumns, EventColumns, FindingColumns, GroupColumns, LogonColumns, MAX_EXCLUDED_OUS, OuPath, ParallelColumns
 from ..auth.deps import SessionUser, get_db, require_admin, require_security, source_scope
+from ..db import xact_lock
 from ..models import AdAuditAccount as A
 from ..models import AdAuditDecision as D
 from ..models import AdAuditFinding as Fd
@@ -341,7 +342,7 @@ async def ous(run: str | None = None, include_inactive: bool = False, exclude_gr
 
 
 class DecisionBody(BaseModel):
-    keys: list[str] = Field(min_length=1, max_length=2000)
+    keys: list[Annotated[str, Field(max_length=80)]] = Field(min_length=1, max_length=2000)
     state: str = Field(pattern=r"^(open|in_progress|fixed|exception)$")
     comment: str = Field(default="", max_length=4000)
     owner: str = Field(default="", max_length=200)
@@ -353,16 +354,20 @@ async def decide(body: DecisionBody, su: SessionUser = Depends(require_security)
     """Решение по замечаниям (сразу по нескольким): статус, комментарий, ответственный, срок. Прежние значения сохраняются в истории решения."""
     if body.state == "exception" and not body.comment.strip():
         raise HTTPException(status_code=422, detail="Для согласованного исключения укажите основание в комментарии (кем и когда согласовано)")
-    keys = list(dict.fromkeys(k for k in body.keys if ":" in k and len(k) <= 80))
+    keys = list(dict.fromkeys(body.keys))
+    # Решения общие для всех снимков. Два оператора не должны затереть историю друг друга.
+    await xact_lock(db, "adaudit.decisions")
+    logins = dict((await db.execute(select(Fd.key, Fd.login).where(Fd.key.in_(keys)).distinct())).all())
+    if len(logins) != len(keys):
+        raise HTTPException(status_code=422, detail="Часть замечаний не найдена. Обновите список и повторите выбор.")
     now = utcnow()
     have = {d.key: d for d in (await db.execute(select(D).where(D.key.in_(keys)))).scalars().all()}
-    logins = dict((await db.execute(select(Fd.key, Fd.login).where(Fd.key.in_(keys)).distinct())).all())
     for k in keys:
         d = have.get(k)
         entry = {"at": now.isoformat(), "by": su.display_name, "state": body.state, "comment": body.comment, "owner": body.owner, "due": _iso(body.due)}
         if d is None:
             guid, code = k.rsplit(":", 1)
-            db.add(D(key=k, guid=guid, code=code, login=logins.get(k, "")[:256], state=body.state, comment=body.comment, owner=body.owner, due=body.due, by=su.display_name, at=now, history=[entry]))
+            db.add(D(key=k, guid=guid, code=code, login=logins[k], state=body.state, comment=body.comment, owner=body.owner, due=body.due, by=su.display_name, at=now, history=[entry]))
         else:
             d.state, d.comment, d.owner, d.due, d.by, d.at = body.state, body.comment, body.owner, body.due, su.display_name, now
             d.history = [*(d.history or []), entry][-100:]

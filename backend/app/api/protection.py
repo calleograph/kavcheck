@@ -17,7 +17,7 @@ from .schemas import ProtectionColumns
 from .vulns import _ksc, groups_cached, unsupported
 
 router = APIRouter(prefix="/protection", tags=["protection"])
-PROBLEM_RE = "^(|ok|hw|" + "|".join(P.PROBLEMS) + ")$"
+PROBLEM_RE = "^(|ok|unknown|hw|" + "|".join(P.PROBLEMS) + ")$"
 
 
 async def protection_options(request: Request, db: AsyncSession):
@@ -52,10 +52,10 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     if miss:
         return {"items": [], "total": 0, "offset": offset, "limit": limit, "unsupported": miss, "summary": None}
     general = await request.app.state.settings_svc.get(db, "general")
-    rcfg = await request.app.state.settings_svc.get(db, "reports")
-    hw = await request.app.state.settings_svc.get(db, "hardware")
+    options = await protection_options(request, db)
+    _, hw = options
     try:
-        base, at = await protection_base(request, db, src, refresh=refresh)
+        base, at = await protection_base(request, db, src, refresh=refresh, options=options)
     except KscError as exc:
         raise _ksc(exc) from None
     if zone:
@@ -67,6 +67,7 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     hosts, sc = P.scope(base, now=now, activity_days=general.activity_days, include_inactive=all_hosts, online_only=online, bases_days=bases_days, scan_days=scan_days)
     hidden, offline, online_data = sc["hidden"], sc["offline"], sc["online_data"]
     counts = Counter(p for h in hosts for p in h["problems"])
+    levels = Counter(P.hardware_level(h) for h in hosts if h.get("hw"))
     try:
         reason_scope = P.pick(hosts, problem=problem, product=product, build=build, q=q_, group=group, hw_level=hw_level, columns=columns.model_dump(exclude={"status_reason"}))
     except ValueError as exc:
@@ -74,19 +75,19 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     reasons = Counter(b for h in reason_scope for b in P.STATUS_MASK if h["mask"] & b)
     summary = {"hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
                "activity_days": general.activity_days, "bases_days": bases_days, "scan_days": scan_days,
-               "ok": sum(1 for h in hosts if not h["problems"]),
-               "protected": sum(1 for h in hosts if h["av"] and not h["state_unknown"] and not {"rtp_off", "bases_old", "no_av"} & set(h["problems"])),
+               "ok": sum(1 for h in hosts if P.no_issues(h)),
+               "protected": sum(1 for h in hosts if P.protected(h)),
                "state_unknown": sum(1 for h in hosts if h["state_unknown"]),
                "problems": [{"key": k, "title": t, "hint": hint, "hosts": counts.get(k, 0)} for k, (t, hint) in P.PROBLEMS.items()],
-               "hw": {"linux": sum(1 for h in hosts if h.get("platform") == "Linux"), "with_data": sum(1 for h in hosts if h.get("hw")), "critical": sum(1 for h in hosts if any(x["level"] == "critical" for x in ((h.get("hw") or {}).get("problems") or []))),
-                      "warning": sum(1 for h in hosts if (h.get("hw") or {}).get("problems") and not any(x["level"] == "critical" for x in h["hw"]["problems"])), "thresholds": hw.model_dump()},
+               "hw": {"linux": sum(1 for h in hosts if h.get("platform") == "Linux"), "with_data": sum(levels.values()),
+                      "critical": levels["critical"], "warning": levels["warning"], "thresholds": hw.model_dump()},
                "ksc_status": {s: sum(1 for h in hosts if h["ksc_status"] == s) for s in P.KSC_STATUS.values()},
                "reasons": [{"bit": b, "title": P.STATUS_MASK[b], "hosts": n} for b, n in reasons.most_common()],
                "versions": P.versions(hosts), "fetched_at": datetime.fromtimestamp(at, timezone.utc)}
     items = P.with_status_reason(reason_scope, columns.status_reason)
     items = P.sorted_hosts(items, sort, desc)
     page = [{**{k: v for k, v in h.items() if k not in ("mask", "is_slave")},
-             "status_reasons": P.status_reasons(h["mask"])} for h in items[offset:offset + limit]]
+             "rtp_display": P.rtp_display(h, h["problems"]), "status_reasons": P.status_reasons(h["mask"])} for h in items[offset:offset + limit]]
     from .zones import zone_labels  # noqa: PLC0415
 
     await zone_labels(db, src, page)

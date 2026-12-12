@@ -149,12 +149,8 @@ def accounts(run, *, include_inactive=False, q="", category="", view="", bucket=
         stmt = stmt.where(unit)
     if category:
         stmt = stmt.where(A.category == category)
-    if view == "disabled":
-        return stmt.where(A.enabled.is_(False))
-    if view == "locked":
-        return stmt.where(A.locked.is_(True))
-    if view == "expired":
-        return stmt.where(A.expires <= at)
+    if view in ("disabled", "locked", "expired"):
+        return stmt.where(state_condition(A, at, view))
     stmt = stmt.where(account_scope(A, at, include_inactive, view))
     if bucket:
         stmt = stmt.where(A.pwd_bucket == bucket)

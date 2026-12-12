@@ -343,8 +343,8 @@ async def test_active_scope_applies_to_stored_audit_views_and_reports(client, ap
     await _users(client)
     accounts = {
         "active.user": {"pwd_expired": True, "expires": NOW + timedelta(days=1)},
-        "disabled.user": {"enabled": False},
-        "locked.user": {"locked": True},
+        "disabled.user": {"enabled": False, "locked": True, "expires": ago(1)},
+        "locked.user": {"locked": True, "expires": ago(1)},
         "expired.user": {"expires": NOW},
     }
     active = {"active.user"}
@@ -395,6 +395,14 @@ async def test_active_scope_applies_to_stored_audit_views_and_reports(client, ap
     assert (await client.get("/api/v1/adaudit/accounts/locked.user")).status_code == 404
     assert (await get("accounts/locked.user", include_inactive=True))["state"] == "заблокирована"
     assert (await get("accounts/expired.user", include_inactive=True))["state"] == "истёк срок действия"
+    # Один и тот же статус в «Активности», фильтре столбца и отчёте при пересечении флагов.
+    for status in ("disabled", "locked", "expired"):
+        expected = [f"{status}.user"]
+        for field in ("view", "account_state"):
+            result = await get("accounts", include_inactive=True, **{field: status})
+            assert [r["login"] for r in result["items"]] == expected
+        rows = (await report("accounts", True, account_view=status))["items"]
+        assert [r["login"] for r in rows] == expected
 
 
 async def test_without_logs_no_reset_is_claimed_and_failed_directory_is_reported(client, app, monkeypatch, dirfake):

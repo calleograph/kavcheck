@@ -19,7 +19,7 @@ from ..inventory.os_components import ComponentFilters
 from ..inventory.windows_vulns import WindowsVulnFilters
 from ..inventory.os_assessment import PossibleCve
 from ..inventory.geography import GeoFilters, RulePreview
-from ..inventory.query import CountColumns, LicenseColumns, PeopleColumns, Quality
+from ..inventory.query import AssetGroupFilters, CountColumns, LicenseColumns, PeopleColumns, Quality
 from ..pentest.columns import CheckColumns, FindingColumns as PtFindingColumns, HostColumns as PtHostColumns, JobColumns as PtJobColumns
 from ..pentest.service_inventory import ServiceFilters
 from ..services.logq import OutboxColumns
@@ -410,7 +410,7 @@ class ProtectionColumns(BaseModel):
 class QuickProtection(QuickScope, ProtectionColumns):
     protection_sort: Literal["", "risk", "name", "online", "av", "rtp", "last_connected", "bases", "scan"] = ""
     protection_desc: bool = True
-    problem: str = Field(default="", pattern=r"^(|ok|hw|no_av|rtp_off|infected|bases_old|license|scan_old|reboot|hw_cpu|hw_ram)$")
+    problem: str = Field(default="", pattern=r"^(|ok|unknown|hw|no_av|rtp_off|infected|bases_old|license|scan_old|reboot|hw_cpu|hw_ram)$")
     hw_level: Literal["", "critical", "warning"] = ""
     product: str = Field(default="", max_length=64)
     build: str = Field(default="", max_length=64)
@@ -711,7 +711,7 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
     change_kind: str = Field(default="", pattern=r"^(|new|removed|disabled|enabled|category|moved|priv_add|priv_del)$")
 
 
-class QuickInv(Params):
+class QuickInv(Params, AssetGroupFilters):
     """Инвентаризация: вид отчёта и отбор страницы (те же параметры, что у списка оборудования); scope_ids проставляет сервер (область учёта пользователя)."""
     view: str = Field(default="registry", pattern=r"^(overview|registry|computers|card|os_components|windows_vulns|by_person|by_resp|by_location|geography|geography_card|geography_rules|geography_preview|stock|repair|warranty|writtenoff|cost|owner_history|moves|hardware|software|licenses|license_usage|components|docs|people|duplicates|count|count_diff|count_registry|infra_registry|infra_objects|infra_hypervisors|infra_ips|infra_racks|infra_findings|infra_changes|infra_new_gone|infra_sync|infra_decom|infra_asof|infra_review|infra_netscan)$")
     q: str = Field(default="", max_length=300)
@@ -751,6 +751,7 @@ class QuickInv(Params):
     transit: bool = False
     no_owner: bool = False
     owner_missing: bool = False
+    owner_confirmation: bool = False
     quality: Quality = ""
     no_resp: bool = False
     stale: bool = False

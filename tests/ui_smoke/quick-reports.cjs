@@ -22,7 +22,13 @@ const { chromium } = require("playwright");
       if (path.endsWith("/overview/attention")) json = { scope: { ok: 1, sources: 1 }, security: {}, totals: {} };
       if (path.endsWith("/reports")) {
         if (++requests === 1) return route.fulfill({ status: 503, json: { detail: "Повторите позже" } });
-        json = { items: [{ id: "example", title: "Тестовый отчёт", status: "running", created_at: "2026-01-01" }] };
+        const query = new URL(route.request().url()).searchParams;
+        const record = { id: "example", title: "Тестовый отчёт", status: "running", created_at: "2026-01-01", params: {} };
+        if (query.get("attention") === "true") {
+          json = { items: [record], attention: { pending: { count: 2, title: record.title }, failed_day: { count: 1, title: "Сбой формирования" } } };
+        } else {
+          json = { items: [{ ...record, id: "previous", status: "failed", title: "Сбой формирования" }] };
+        }
       }
       await route.fulfill({ json });
     });
@@ -34,6 +40,13 @@ const { chromium } = require("playwright");
     await page.getByText("Отчёты в работе", { exact: false }).waitFor();
     assert.equal(await page.locator('a[href$="/reports/example"]').count(), 2);
     assert.equal(requests, 2);
+    assert.equal(await page.locator(".qa-tile").filter({hasText:"Отчёты в работе"}).locator(".qa-n").innerText(), "2");
+    const opened = page.waitForRequest(r => new URL(r.url()).searchParams.get("status") === "failed_day");
+    await page.getByRole("link", {name:/Отчёты с ошибкой за сутки/}).click();
+    assert.equal(new URL((await opened).url()).searchParams.get("source_only"), "false");
+    await page.getByRole("link", {name:"Сбой формирования"}).waitFor();
+    assert.equal(await page.getByRole("combobox", {name:"Состояние", exact:true}).inputValue(), "failed_day");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

@@ -23,7 +23,8 @@ const job = {id:"example", title:"Пример реестра", status:"done", k
         if (path.endsWith("/checks") && checksFailure) return fail();
         if (path.endsWith("/reports")) {
           if (listFailure) return fail();
-          json = {items:[job]};
+          const second = url.searchParams.get("offset") === "50";
+          json = {items:[second ? {...job, title:"Следующий отчёт"} : job],has_more:!second};
         }
         if (path.endsWith("/reports/example")) {
           if (jobFailure) return fail();
@@ -41,6 +42,20 @@ const job = {id:"example", title:"Пример реестра", status:"done", k
       listFailure = false;
       await retry.click();
       await link.waitFor();
+      await page.getByRole("button", { name: "Следующие" }).click();
+      await page.getByRole("link", { name: "Следующий отчёт" }).waitFor();
+      const sorted = page.waitForRequest(r => new URL(r.url()).searchParams.get("sort") === "rows");
+      await page.getByRole("columnheader", { name: "Строк" }).click();
+      assert.equal(new URL((await sorted).url()).searchParams.get("offset"),"0");
+      await link.waitFor();
+      await page.getByRole("button", {name: /Все фильтры/}).click();
+      const byAuthor = page.waitForRequest(r => new URL(r.url()).searchParams.get("author") === "test*");
+      await page.getByLabel("Автор", {exact:true}).fill("test*");
+      await byAuthor;
+      await page.locator('a[href*="history.csv"][href*="author=test"]').waitFor();
+      const csv = new URL(await page.getByRole("link", { name:"Журнал CSV" }).getAttribute("href"), base);
+      assert.equal(csv.searchParams.get("sort"), "rows");
+      assert(!csv.searchParams.has("offset"));
       listFailure = true;
       await page.getByRole("button",{name:"Обновить историю"}).click();
       await page.getByText(/Показаны ранее полученные данные/).waitFor();

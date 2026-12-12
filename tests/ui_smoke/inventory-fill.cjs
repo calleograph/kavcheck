@@ -9,6 +9,8 @@ const { chromium } = require("playwright");
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       page.setDefaultTimeout(12000);
       const errors = [], changes = [], plans = [];
+      let releaseFirst;
+      const firstSearch = new Promise(resolve => { releaseFirst = resolve; });
       let perms = ["view", "edit", "location", "people"];
       const token = "1".repeat(64);
       const rows = [1, 2, 3].map(id => ({
@@ -25,11 +27,16 @@ const { chromium } = require("playwright");
           csrf_token: "example", site_name: "KAV Checker", activity_days: 30, default_theme: "night",
         };
         if (path.endsWith("/inv/meta")) json = {
-          refs: [], zones: [], perms, props: [], roles: {}, doc_short: {}, settings: { warranty_days: 30 },
+          refs: [], zones: [], perms, props: [], roles: { user: "Пользователь", resp: "Ответственный" }, doc_short: {}, settings: { warranty_days: 30 },
           cls: { workstation: "Рабочая станция", vm: "Виртуальная машина" }, st: { use: "В эксплуатации" },
         };
         if (path.endsWith("/inv/assets")) json = { items: rows, total: rows.length };
-        if (path.endsWith("/inv/people")) json = { items: [{ id: 8, name: "Специалист", active: true }], bi: [] };
+        if (path.endsWith("/inv/assets/groups")) json = { items: [{ id: 8, name: "Специалист", n: 3 }] };
+        if (path.endsWith("/inv/people")) {
+          const first = !new URL(req.url()).searchParams.get("q");
+          if (first) await firstSearch;
+          json = { items: [{ id: first ? 9 : 8, name: first ? "Первый ответ" : "Специалист", active: true }], bi: [] };
+        }
         if (path.endsWith("/inv/assets/2") && req.method() === "PUT") {
           changes.push(req.postDataJSON());
           json = { ...rows[1], version: 4, serial: "INV-002" };
@@ -66,7 +73,15 @@ const { chromium } = require("playwright");
       await first.uncheck();
       await fill.getByRole("button", { name: "Ответственный" }).click();
       assert.ok(await button("Проверить").isDisabled());
+      const initial = page.waitForRequest(r => new URL(r.url()).pathname.endsWith("/inv/people"));
       await dialog.getByRole("button", { name: "не указан" }).click();
+      const request = await initial;
+      await dialog.getByLabel("Поиск сотрудника").fill("Специалист");
+      await dialog.getByRole("option", { name: "Специалист" }).waitFor();
+      releaseFirst();
+      await (await request.response()).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await dialog.getByRole("option", { name: "Первый ответ" }).count(), 0);
       await dialog.getByRole("option", { name: "Специалист" }).click();
       await button("Проверить").click();
       await button("Применить к 2").waitFor();
@@ -95,9 +110,23 @@ const { chromium } = require("playwright");
       assert.equal(plans[2].filters.no_owner, "1");
       assert.equal(plans[2].owner_candidates, true);
       assert.equal(plans[2].dry_run, true);
+      const confirmation = page.waitForRequest(r => r.url().endsWith("/quick/preview"));
+      await dialog.getByRole("button", { name: "Сформировать отчёт" }).click();
+      const selection = (await confirmation).postDataJSON().params;
+      assert.equal(selection.owner_confirmation, true);
+      assert.equal(selection.st, "use");
+      assert.equal(selection.no_owner, "1");
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog", { name: "Подтвердить владельцев" }).waitFor();
       await button("Отмена").click();
       await dialog.waitFor({ state: "hidden" });
 
+      await page.goto(base + "?role=user&person=7&group=resp");
+      await page.locator(".inv-groups button").filter({ hasText: "Специалист" }).click();
+      await page.waitForURL(/exact_resp=8/);
+      const grouped = new URL(page.url()).searchParams;
+      assert.equal(grouped.get("person"), "7");
+      assert.equal(grouped.get("role"), "user");
       perms = ["view"];
       await page.goto(base + incomplete);
       await fill.getByText(/только просмотр/).waitFor();

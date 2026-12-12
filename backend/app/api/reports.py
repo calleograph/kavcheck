@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+from contextlib import aclosing
+from datetime import timedelta
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from html import escape
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import case, select
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import with_expression
 
@@ -22,6 +26,8 @@ from ..inventory.core import Access, access_for
 from ..inventory.query import REPORTS_WITH_DOCUMENT_SCOPE
 from ..ksc import versions
 from ..models import AuditCheck, KscSource, ReportJob, ReportTemplate, utcnow
+from ..reports.export import safe_text
+from ..search import any_of, column_like
 from ..reports import audit, quick, rows as report_rows
 from ..reports.runner import job_dir
 from ..services.audit import write_audit
@@ -185,21 +191,56 @@ def default_title(kind: str, params: dict) -> str:
     return KIND_TITLE.get(kind, kind)
 
 
-async def visible_jobs(request: Request, db: AsyncSession, su: SessionUser, *, offset: int, limit: int,
-                       source_only: bool = False, dashboard_source: uuid.UUID | None = None):
-    """История применяет смещение после прав. Сводке нужен ещё и точный итог по основному источнику."""
-    stmt = select(ReportJob).order_by(ReportJob.created_at.desc(), ReportJob.id.desc())
+class JobFilters(BaseModel):
+    status: Literal["", "pending", "failed_day", "queued", "running", "done", "failed", "cancelled"] = ""
+    q: str = Field("", max_length=200)
+    author: str = Field("", max_length=200)
+    rows_from: int | None = Field(None, ge=0)
+    rows_to: int | None = Field(None, ge=0)
+    created_from: AwareDatetime | None = None
+    created_to: AwareDatetime | None = None
+    sort: Literal["title", "status", "rows", "created_by", "created_at"] = "created_at"
+    desc: bool = True
+
+    def statement(self):
+        j = ReportJob
+        field = getattr(j, self.sort)
+        stmt = select(j).order_by((field.desc() if self.desc else field.asc()).nulls_last(), j.id.desc())
+        if self.status == "pending":
+            stmt = stmt.where(j.status.in_(("queued", "running")))
+        elif self.status == "failed_day":
+            stmt = stmt.where(j.status == "failed", func.coalesce(j.finished_at, j.created_at) >= utcnow() - timedelta(days=1))
+        elif self.status:
+            stmt = stmt.where(j.status == self.status)
+        for condition in (any_of(self.q, j.title, j.source_name), column_like(j.created_by, self.author)):
+            if condition is not None:
+                stmt = stmt.where(condition)
+        if self.rows_from is not None:
+            stmt = stmt.where(j.rows >= self.rows_from)
+        if self.rows_to is not None:
+            stmt = stmt.where(j.rows <= self.rows_to)
+        if self.created_from:
+            stmt = stmt.where(j.created_at >= self.created_from)
+        if self.created_to:
+            stmt = stmt.where(j.created_at < self.created_to)
+        return stmt
+
+
+async def _visible_jobs(request, db, su, filters, source_only=False, dashboard_source=None, *, compact=False, source=None):
+    """Единый отбор по правам до подсчёта, разбивки на страницы и выгрузки."""
+    stmt = filters.statement()
     if su.is_zone:
         stmt = stmt.where(ReportJob.kind == "quick_zone", ReportJob.created_by_id == su.user_id)
     elif not su.is_analyst:
         stmt = stmt.where(ReportJob.kind.not_in(ANALYST_KINDS))
     if dashboard_source:
-        stmt = stmt.where(ReportJob.source_id == dashboard_source).options(
+        stmt = stmt.where(ReportJob.source_id == dashboard_source)
+    if dashboard_source or compact:
+        stmt = stmt.options(
             with_expression(ReportJob.summary, case((ReportJob.kind == "quick_protection", ReportJob.summary))))
-    cur = _page_source(request, su) if source_only and not su.is_zone else None
+    cur = (source or _page_source(request, su)) if source_only and not su.is_zone else None
     hier = await _hier_cfg(request, db)
     employee = inventory = None
-    out, total = [], 0
     rows = await db.stream_scalars(stmt.execution_options(yield_per=100))
     try:
         async for j in rows:
@@ -211,21 +252,60 @@ async def visible_jobs(request: Request, db: AsyncSession, su: SessionUser, *, o
                 inventory = await _inventory_access(request, db, su)
             if not can_see(su, j, hier, employee, inventory):
                 continue
+            yield j
+    finally:
+        await rows.close()
+
+
+async def visible_jobs(request: Request, db: AsyncSession, su: SessionUser, *, offset: int, limit: int,
+                       source_only: bool = False, dashboard_source: uuid.UUID | None = None, filters=None, count_all=False):
+    out, total = [], 0
+    async with aclosing(_visible_jobs(request, db, su, filters or JobFilters(), source_only, dashboard_source, compact=count_all)) as jobs:
+        async for j in jobs:
             total += 1
             if total > offset and len(out) < limit:
                 out.append(j)
-                if not dashboard_source and len(out) == limit:
-                    break
-    finally:
-        await rows.close()
+            if not dashboard_source and not count_all and total > offset + limit:
+                break
     return out, total
 
 
 @router.get("")
-async def list_jobs(request: Request, source_only: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user),
-                    db: AsyncSession = Depends(get_db)):
-    rows, _ = await visible_jobs(request, db, su, offset=offset, limit=limit, source_only=source_only)
-    return {"items": [job_out(j) for j in rows]}
+async def list_jobs(request: Request, source_only: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                    attention: bool = False, filters: JobFilters = Depends(), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    rows, seen = await visible_jobs(request, db, su, offset=offset, limit=limit, source_only=source_only, filters=filters)
+    result = {"items": [job_out(j) for j in rows], "has_more": seen > offset + limit}
+    if attention:
+        result["attention"] = {}
+        for status in ("pending", "failed_day"):
+            hits, count = await visible_jobs(request, db, su, offset=0, limit=1, source_only=source_only, filters=JobFilters(status=status), count_all=True)
+            result["attention"][status] = {"count": count, "title": hits[0].title if hits else None}
+    return result
+
+
+@router.get("/history.csv")
+async def history_csv(request: Request, source: uuid.UUID | None = None, filters: JobFilters = Depends(), su: SessionUser = Depends(require_analyst)):
+    """Выгрузка метаданных по всем доступным строкам журнала, без параметров и содержимого отчётов."""
+    filters.statement()  # Проверка масок до отправки заголовков.
+    labels = {"queued": "В очереди", "running": "Формируется", "done": "Готов", "failed": "Ошибка", "cancelled": "Отменён"}
+
+    async def stream():
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")
+        buf.write("﻿")
+        writer.writerow(["Отчёт", "Источник", "Состояние", "Строк", "Автор", "Создан (UTC)", "Завершён (UTC)", "Ошибка"])
+        async with request.app.state.session_maker() as db:
+            async with aclosing(_visible_jobs(request, db, su, filters, source_only=source is not None, source=source, compact=True)) as jobs:
+                async for j in jobs:
+                    writer.writerow([safe_text(j.title), safe_text(j.source_name), labels.get(j.status, j.status), j.rows,
+                                     safe_text(j.created_by or ""), j.created_at.isoformat(), j.finished_at.isoformat() if j.finished_at else "", safe_text(j.error or "")])
+                    if buf.tell() >= 65536:
+                        yield buf.getvalue()
+                        buf.seek(0)
+                        buf.truncate()
+        yield buf.getvalue()
+
+    return StreamingResponse(stream(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=report-history.csv", "Cache-Control": "no-store"})
 
 
 def _page_source(request: Request, su: SessionUser) -> uuid.UUID | None:
