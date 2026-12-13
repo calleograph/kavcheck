@@ -416,8 +416,8 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
         <tbody>{candidates.items.map((u, i) => <tr key={`${u.source}:${u.catalog_key}:${i}`}><td><Link className="strong-link" to={`/software/p/${encodeURIComponent(u.catalog_key)}${u.source_id ? `?source=${u.source_id}` : ""}`}>{u.name}</Link>
             <span className="sub mono small">{u.version || u.catalog_key}</span></td>
           <td className="small hide-sm">{u.publisher || "—"}</td><td className="num">{u.hosts > 0 && u.source_id ? <Link className="strong-link" aria-label={`${u.hosts} · Устройства с ${u.name}`}
-            to={`/software?${new URLSearchParams({ source: u.source_id, hosts_source: u.source_id, hosts: u.catalog_key, hn: u.version ? `${u.name} · ${u.version}` : u.name,
-              hosts_active: "1", hosts_version: u.version ?? "" })}`}>{num(u.hosts)}</Link> : <span className="muted">{num(u.hosts)}</span>}</td><td className="small hide-sm">{u.source}</td>
+            to={`/software/p/${encodeURIComponent(u.catalog_key)}?${new URLSearchParams({ source: u.source_id,
+              ...(u.version === undefined ? { all: "1" } : { v: u.version }) })}`}>{num(u.hosts)}</Link> : <span className="muted">{num(u.hosts)}</span>}</td><td className="small hide-sm">{u.source}</td>
           {view === "ambiguous" && <td className="small">{u.reason}</td>}
           <td className="actions">{canEdit && <><button type="button" className="btn mini" onClick={() => setPick({ key: u.catalog_key, name: u.name })}>Сопоставить</button> <button type="button" className="btn mini ghost" onClick={() => void exclude(u.catalog_key)}>Не проверять</button></>}</td></tr>)}
           {!candidates.initial && !candidates.items.length && <tr><td colSpan={view === "ambiguous" ? 6 : 5} className="muted">Программ по этим условиям нет.</td></tr>}</tbody></table></div>
