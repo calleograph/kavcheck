@@ -115,3 +115,16 @@ async def test_host_vulnerabilities_grouped_by_product_with_paginated_items(clie
     latest = (await client.get("/api/v1/hosts/21/vulnerabilities/items", params={"product": "Google Chrome", "version": chrome["version"],
                                                                               "limit": 1, "sort": "key", "desc": "true"})).json()
     assert latest["total"] == 60 and latest["items"][0]["keys"] == ["CVE-2026-0059"]
+    # Поиск идентификатора за пределами трёх подписей в сводке находит ровно одно обнаружение.
+    params = {"q": "CVE-2026-0059", "verdict": "confirmed_ksc"}
+    selected = (await client.get("/api/v1/hosts/21/vulnerabilities", params={"group": "product", **params})).json()
+    assert selected["groups_total"] == 1 and selected["groups"][0]["cves"] == 1
+    assert selected["groups"][0]["severity"] == "high"
+    params.update(product=chrome["product"], version=chrome["version"], severity="high")
+    detail = (await client.get("/api/v1/hosts/21/vulnerabilities/items", params=params)).json()
+    assert detail["total"] == 1 and detail["items"][0]["keys"] == ["CVE-2026-0059"]
+    assert detail["items"][0]["ksc"]["severity"] == "high"
+    from app.api.schemas import QuickHosts
+
+    report_filters = QuickHosts(host_ids=[21], sections=["vulns"], host_vuln_filters=params).model_dump()["host_vuln_filters"]
+    assert [r["keys"][0] for r in HV.filter_rows(HV.merge(await on_host(None, 21), []), **report_filters)] == ["CVE-2026-0059"]

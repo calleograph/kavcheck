@@ -283,6 +283,20 @@ async def test_overview_hosts_panel_matches_counts_and_paginates(client, app, mo
     assert (await client.get("/api/v1/overview/hosts", params={"metric": "nope"})).status_code == 422
 
 
+async def test_overview_period_counts_use_the_same_hosts_and_report(client, app, monkeypatch):
+    (source,) = await _setup(client, app, monkeypatch)
+    overview = (await client.get("/api/v1/overview", params={"days": 30})).json()
+    period = next(p for p in overview["periods"] if p["days"] == 7)
+    for metric, count in (("visible", period["visible"]), ("av_running", period["av_running"]),
+                          ("agent_installed", overview["extra"]["agent_installed"]), ("av_any", overview["extra"]["av_any"])):
+        params = {"metric": metric, "days": 7}
+        hosts = (await client.get("/api/v1/overview/hosts", params=params, headers={"X-Source-Id": source})).json()
+        assert hosts["total"] == count > 0
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_overview", "source_ids": [source], "params": params})
+        assert report.status_code == 200 and report.json()["total"] == count, report.text
+        assert [row["name"] for row in report.json()["items"]] == [row["name"] for row in hosts["items"]]
+
+
 async def test_all_sources_exclude_duplicate_connection(client, app, monkeypatch):
     await login(client, "admin", "Admin-Passw0rd-123")
     for n in ("A", "B"):                                                              # одинаковые сервер, порт и база — повторное подключение одного KSC

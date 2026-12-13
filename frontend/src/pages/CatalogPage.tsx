@@ -114,6 +114,8 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
   const canEdit = ctx.me.user.role !== "viewer";
   const hostsKey = sp.get("hosts");
   const hostsSource = sp.get("hosts_source") ?? (sid === "all" ? ctx.current?.id : sid);
+  const hostsAll = sp.has("hosts_active") ? false : all;
+  const hostsVersion = sp.get("hosts_version") || undefined;
   const openHosts = (p: CatalogItem) => setSp((x) => { x.set("hosts", p.key); x.set("hn", p.name); x.set("hosts_source", p.source_id ?? sid); return x; });
   const pick = (p: CatalogItem) => ({ key: p.key, name: p.name, latest_version: p.latest_version });
   const toggleFamily = async (p: CatalogItem) => {
@@ -201,11 +203,11 @@ export function CatalogView({ ctx }: { ctx: Ctx }) {
             </table>)}
         </div>)}
       <ListFoot list={list} />
-      {hostsKey && <HostsDrawer title={`Компьютеры: ${sp.get("hn") ?? hostsKey}`} lede={all ? "Все устройства, включая давно не подключавшиеся" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}
-        listKey={`catalog-hosts:${hostsSource}:${hostsKey}`} deps={[hostsKey, all]} activityDays={ctx.me.activity_days}
-        sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(hostsKey, { all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, hostsSource).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: hostsSource })) })) as unknown as Promise<Chunk<DrawerHost>>}
-        report={canEdit ? { onClick: (order) => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setReportIds(hostsSource ? [hostsSource] : scopedIds); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: "any" as const, exclude: [], branches: [] }], include_inactive: all, active_days: null, group_contains: null, install_host_sort: order.sort, install_host_desc: order.desc }); } } : null}
-        onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); x.delete("hosts_source"); return x; })} />}
+      {hostsKey && <HostsDrawer title={`Компьютеры: ${sp.get("hn") ?? hostsKey}`} lede={hostsAll ? "Все устройства, включая давно не подключавшиеся" : `Компьютеры, подключавшиеся к KSC за ${ctx.me.activity_days} сут`}
+        listKey={`catalog-hosts:${hostsSource}:${hostsKey}`} deps={[hostsKey, hostsAll, hostsVersion]} activityDays={ctx.me.activity_days}
+        sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(hostsKey, { version: hostsVersion, all_hosts: hostsAll, sort: order.sort, desc: order.desc, offset, limit }, hostsSource).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: hostsSource })) })) as unknown as Promise<Chunk<DrawerHost>>}
+        report={canEdit ? { onClick: (order) => { setAuditTitle(`Установки: ${sp.get("hn") ?? hostsKey}`); setReportIds(hostsSource ? [hostsSource] : scopedIds); setAuditReport({ items: [{ kind: "product" as const, product_key: hostsKey, product_keys: [], product_name: sp.get("hn") ?? hostsKey, op: hostsVersion ? "eq" as const : "any" as const, value: hostsVersion || null, exclude: [], branches: [] }], include_inactive: hostsAll, active_days: null, group_contains: null, install_host_sort: order.sort, install_host_desc: order.desc }); } } : null}
+        onClose={() => setSp((x) => { x.delete("hosts"); x.delete("hn"); x.delete("hosts_source"); x.delete("hosts_active"); x.delete("hosts_version"); return x; })} />}
       {sel.count > 0 && <SelectionDock sel={sel} canEdit={canEdit} onCheck={() => navigate(`/reports?sel=1&source=${encodeURIComponent(sid)}`)} onReport={report} />}
       {catalogReport && <QuickReportPanel kind="quick_catalog" title="Каталог программ" options={{ scope: false }} canReport={canEdit}
         params={{ ...filters, view: "products", catalog_sort: sort, catalog_desc: desc }} sourceIds={scopedIds} activityDays={ctx.me.activity_days} onClose={() => setCatalogReport(false)} />}

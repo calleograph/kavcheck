@@ -429,3 +429,30 @@ async def test_ksc_users_filter_aggregates_and_bi_before_pagination(client, app)
         assert order == names
         preview = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {"view": "users", "table_sort": sort, "table_desc": desc}})
         assert preview.status_code == 200 and [row["login"] for row in preview.json()["items"]] == names, preview.text
+
+async def test_ksc_user_devices_match_exact_account_in_list_and_report(client, app):
+    from app.models import DeviceUser
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    source = await _src(app)
+    await _zone_data(app, source, [(1, "desk-1", 1, "Windows 11", True, "z1"),
+                                   (2, "desk-2", 6, "Windows 11", False, "z1"),
+                                   (3, "desk-3", 1, "Linux", True, "z1")])
+    now = datetime.now(timezone.utc)
+    async with app.state.session_maker() as db:
+        db.add_all(DeviceUser(source_id=source.id, host_id=hid, user_key=key, login="sample.user", domain=domain, last_seen_at=now)
+                   for hid, key, domain in ((1, "a-1", "one.example"), (1, "a-2", "ONE.EXAMPLE"),
+                                            (2, "a-1", "one.example"), (2, "b-1", "two.example"), (3, "a-1", "one.example")))
+        await db.commit()
+    headers = {"X-Source-Id": str(source.id)}
+    data = (await client.get("/api/v1/bi/ksc-users", headers=headers)).json()
+    assert {u["domain"]: u["hosts"] for u in data["items"]} == {"one.example": 2, "two.example": 1}
+    query = {"login": "sample.user", "domain": "one.example", "q": "desk-2"}
+    page = await client.get("/api/v1/bi/ksc-user-hosts", params=query, headers=headers)
+    assert page.status_code == 200 and [x["host_id"] for x in page.json()["items"]] == [2], page.text
+    report = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {
+        "ksc_login": query["login"], "ksc_domain": query["domain"], "ksc_q": query["q"], "include_inactive": True,
+    }})
+    assert report.status_code == 200 and [x["host_id"] for x in report.json()["items"]] == [2], report.text
+    card = await client.post("/api/v1/quick/preview", headers=headers, json={"kind": "quick_devices", "params": {"host_id": 1, "include_inactive": True}})
+    assert card.status_code == 200 and [x["host_id"] for x in card.json()["items"]] == [1], card.text

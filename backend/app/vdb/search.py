@@ -96,7 +96,8 @@ def catalog_query(source_id, f: CatalogFilters, *, keys=()):
         stmt = stmt.where(F.vuln_key.is_not(None))
     if f.new_only:
         stmt = stmt.where(F.vuln_key.is_not(None), F.seen_at.is_(None))
-    if f.finding:
+    product_status = f.findings_order and f.product_key and f.finding != "not_found"
+    if f.finding and not product_status:
         stmt = stmt.where(F.vuln_key.is_(None) if f.finding == "not_found" else F.status == f.finding)
     if f.installs_min is not None:
         stmt = stmt.where(F.installs >= f.installs_min)
@@ -108,6 +109,8 @@ def catalog_query(source_id, f: CatalogFilters, *, keys=()):
             by_product = by_product.where(FP.category == f.category)
         if f.product_key:
             by_product = by_product.where(FP.product_key == f.product_key)
+        if product_status and f.finding:
+            by_product = by_product.where(FP.status == f.finding)
         if (software := any_of(f.affected_software, FP.name, FP.product_key)) is not None:
             by_product = by_product.where(software)
         if f.eol:
@@ -128,6 +131,13 @@ def catalog_query(source_id, f: CatalogFilters, *, keys=()):
         order.append(F.first_seen_at.desc())
     return stmt.order_by(*order, V.vuln_key)
 
+
+
+async def product_findings(db, source_id, product_key, keys):
+    if not product_key or not keys:
+        return {}
+    stmt = select(FP).where(FP.source_id == source_id, FP.product_key == product_key, FP.vuln_key.in_(keys))
+    return {f.vuln_key: f for f in await db.scalars(stmt)}
 
 async def version_matches(db, stmt, q: str, version: str):
     if not any(c.isdigit() for c in version):

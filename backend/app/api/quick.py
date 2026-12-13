@@ -140,6 +140,12 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             out.update(total=total, preview_rows=20)
             out["doc"]["tables"][0]["n"] = total
         return out
+    if body.kind == "quick_extvulns" and body.params.get("source_keys") is not None:
+        from .reports import validate_params
+
+        params = validate_params(body.kind, body.params)
+        ctx = quick.Ctx(source_name="База уязвимостей", activity_days=0, sm=request.app.state.session_maker)
+        return _answer(await quick.build(body.kind, None, params, ctx), ctx.now)
     if body.kind == "quick_catalog":
         from uuid import UUID
         from ..auth.deps import source_scope
@@ -232,7 +238,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         out.update(total=total, preview_rows=len(out["items"]))
         out["doc"]["tables"][0]["n"] = total
         return out
-    if body.kind in ("quick_hosts", "quick_events", "quick_devices", "quick_sessions") and body.source_ids:
+    if body.kind in ("quick_hosts", "quick_events", "quick_devices", "quick_sessions", "quick_extvulns") and body.source_ids:
         from uuid import UUID
         from .reports import _sources
 
@@ -317,7 +323,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
                 srcs, _duplicates = deduplicate_sources(srcs)
         ids = [s.id for s in srcs]
         general = await request.app.state.settings_svc.get(db, "general")
-        ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=src.id, source_ids=ids, light=bool(params.get("catalog_view")))
+        ctx = quick.Ctx(source_name=", ".join(s.name for s in srcs), activity_days=int(general.activity_days), sm=request.app.state.session_maker, source_id=ids[0] if ids else None, source_ids=ids, light=bool(params.get("catalog_view") or params.get("host_bucket") or params.get("product_hosts")))
         try:
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]
         except KscError as exc:

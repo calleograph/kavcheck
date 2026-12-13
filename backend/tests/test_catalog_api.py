@@ -200,3 +200,34 @@ async def test_failed_refresh_of_ready_catalog_waits_before_retry(app):
         st.started_at, st.requested_at = now, now + timedelta(seconds=1)
         await db.commit()
         assert await sch.due(db, src, 30, rev) == "запрошено пользователем"
+
+
+async def test_catalog_device_selection_and_report_use_exact_catalog_version(client, app, monkeypatch):
+    from app.api.schemas import AuditItem
+    from app.services.catalog import resolve_items
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    sid = (await _source(client))["id"]
+    await _seed_catalog(app, sid)
+    async with app.state.session_maker() as db:
+        product = await db.get(CatalogProduct, (uuid.UUID(sid), "google-chrome"))
+        product.versions = [*product.versions, {**product.versions[0], "version": "", "product_ids": [3]}]
+        await db.commit()
+
+    captured = []
+
+    async def installed(request, db, src, items, **kwargs):
+        captured.extend(items[0]["product_ids"])
+        return [], {"hidden_inactive_hosts": 0, "fetched_at": utcnow()}
+
+    monkeypatch.setattr("app.api.catalog.run_one", installed)
+    path = "/api/v1/catalog/products/google-chrome/hosts"
+    headers = {"X-Source-Id": sid}
+    for filter_, version, ids in (({"missing_version": True}, "", [3]), ({"version": "120.0"}, "120.0", [1, 2])):
+        captured.clear()
+        hosts = await client.get(path, headers=headers, params=filter_)
+        assert hosts.status_code == 200 and captured == ids
+        item = AuditItem(product_key="google-chrome", op="any", catalog_version=version)
+        async with app.state.session_maker() as db:
+            result, _ = await resolve_items(db, uuid.UUID(sid), [item.model_dump()])
+        assert result[0]["product_ids"] == ids

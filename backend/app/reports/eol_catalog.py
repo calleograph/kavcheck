@@ -19,6 +19,18 @@ async def build_catalog(p: dict, ctx: Ctx, sids: list) -> dict:
                                     sort=p["catalog_sort"], desc=p["catalog_desc"], cols=E.ProductFilters.model_validate(p), limit=limit)
             cols = [col("label", "Продукт"), col("name", "Идентификатор"), col("category", "Категория"), col("releases", "Веток", "num"),
                     col("supported", "Поддерживается", "num"), col("installed_hosts", "Устройств в EOL-срезе", "num"), col("link", "Ссылка")]
+        elif view == "releases":
+            product = await E.product_card(db, sids, p["product"])
+            if product is None:
+                raise KscError("params", "Продукт не найден в базе EOL")
+            title = f"Ветки продукта · {product['label']}"
+            releases = product["releases"]
+            if key := p.get("release_sort"):
+                releases = sorted(releases, key=lambda row: (row[key] is not None, row[key]), reverse=p.get("release_desc", False))
+            data = {"items": releases[:limit], "total": len(releases)}
+            cols = [col("name", "Ветка"), col("status_ru", "Состояние"), col("eol_from", "Стандартная поддержка до", "date"),
+                    col("eoes_from", "Расширенная поддержка до", "date"), col("latest", "Последняя версия", "mono"),
+                    col("installed_hosts", "Устройств в EOL-срезе", "num"), col("condition", "Основание")]
         elif view == "mappings":
             title = "Решения по сопоставлению EOL"
             data = await E.mappings(db, cols=E.MappingFilters.model_validate(p), limit=limit,
@@ -39,7 +51,7 @@ async def build_catalog(p: dict, ctx: Ctx, sids: list) -> dict:
     if not ctx.light and data["total"] > limit:
         raise KscError("params", f"В выборке больше {limit} строк. Уточните фильтры.")
     return {"title": title, "subtitle": "Справочник жизненного цикла endoflife.date", "severity": None,
-            "notes": ["EOL-срез включает программы и ОС с завершённой, расширенной или заканчивающейся поддержкой. Устройства считаются по строкам подготовленного среза."] if view == "products" else [],
+            "notes": ["EOL-срез включает программы и ОС с завершённой, расширенной или заканчивающейся поддержкой. Устройство учитывается один раз на продукт."] if view == "products" else [],
             "conditions": [{"label": "Поиск", "text": p["q"]}] if p["q"] else [],
             "metrics": [metric("rows", "Записей", data["total"])], "selection_total": data["total"],
             "tables": [{"id": "rows", "title": title, "columns": cols, "rows": data["items"]}]}

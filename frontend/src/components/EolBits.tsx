@@ -38,16 +38,16 @@ export function DeviceLink({ sourceId, hostId, name }: { sourceId: string; hostI
 }
 
 /** Вкладка «EOL» карточки компьютера: программы и ОС без поддержки производителя (готовые результаты EOL, KSC не опрашивается). */
-export function EolTable({ items, err }: { items: EolFinding[] | null; err?: string }) {
+export function EolTable({ items, err, onSelect, report }: { items: EolFinding[] | null; err?: string; onSelect: (f: EolFinding) => void; report?: React.ReactNode }) {
   if (err) return <div className="alert error" role="alert"><div className="alert-body">{err}</div></div>;
   if (items === null) return <div className="card"><span className="spin sm" role="status" aria-label="Загрузка" /></div>;
   if (!items.length) return <div className="card"><Empty icon="clock" title="Нет программ и ОС с окончанием поддержки">Все известные программы и ОС компьютера ещё поддерживаются, либо расчёт EOL для источника не выполнялся (Администрирование → EOL и пользователи).</Empty></div>;
   return (
     <div className="card flush">
-      <div className="card-head"><h2>Поддержка закончилась или заканчивается</h2><Link className="small" to="/eol">Раздел EOL</Link></div>
+      <div className="card-head"><h2>Поддержка закончилась или заканчивается</h2><span className="row wrap"><Link className="small" to="/eol">Раздел EOL</Link>{report}</span></div>
       <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
-        <tbody>{items.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td data-sort={SEVERITY_RANK[f.severity]}><EolSev f={f} /></td><td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.kind_ru}</span></td>
-          <td data-sort={f.eoes_from ?? f.eol_from}><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></StaticTable></div>
+        <tbody>{items.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td data-sort={SEVERITY_RANK[f.severity]}><button type="button" className="link-btn" aria-label={`Основание оценки · ${f.title}`} onClick={() => onSelect(f)}><EolSev f={f} /></button></td><td><button type="button" className="link-btn strong-link" onClick={() => onSelect(f)}>{f.title}</button>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.kind_ru}</span></td>
+          <td data-sort={f.eoes_from ?? f.eol_from}><button type="button" className="link-btn" onClick={() => onSelect(f)}><EolBadge s={f.status} short /></button><EolDates f={f} /></td></tr>)}</tbody></StaticTable></div>
     </div>
   );
 }

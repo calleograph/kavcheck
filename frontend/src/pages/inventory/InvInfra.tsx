@@ -75,7 +75,7 @@ export default function InvInfra() {
       {tab === "findings" && <Findings show={show} rep={rep.open} />}
       {tab === "objects" && <Objects show={show} rep={rep.open} />}
       {tab === "ips" && <Ips rep={rep.open} />}
-      {tab === "racks" && <Racks />}
+      {tab === "racks" && <Racks rep={rep.open} />}
       {tab === "netscan" && <Netscan show={show} report={(params) => rep.open(["infra_netscan"], params)} />}
       {rep.node}{toast}
     </div>
@@ -309,7 +309,8 @@ function Ips({ rep }: { rep: OpenReport }) {
   );
 }
 
-function Racks() {
+function Racks({ rep }: { rep: OpenReport }) {
+  const { role } = useInv();
   const [d, setD] = useState<Rack[] | null>(null);
   useEffect(() => { void inv.infraRacks().then((r) => setD(r.items)); }, []);
   if (!d) return <div className="card"><SkelRows rows={4} cols={3} /></div>;
@@ -318,10 +319,15 @@ function Racks() {
     <div className="inv-racks">{d.map((r) => {
       const slots: (Rack["items"][number] | null | "cont")[] = Array.from({ length: r.units }, () => null);
       for (const it of r.items) if (it.unit) for (let k = 0; k < (it.units || 1); k++) { const idx = it.unit - 1 + k; if (idx < r.units) slots[idx] = k === 0 ? it : "cont"; }
-      return <div key={r.id} className="card inv-rack"><div className="card-head"><div><h2>{r.name}</h2><span className="muted small">{r.path}</span></div><div className="spacer" /><span className="badge">свободно {r.free} из {r.units}</span></div>
+      const equipment = `/inventory/assets?exact_location=${r.id}&st=active`;
+      return <div key={r.id} className="card inv-rack"><div className="card-head row wrap"><div><h2><Link to={equipment}>{r.name}</Link></h2><span className="muted small">{r.path}</span></div>
+        <div className="spacer" /><Link to={equipment} className="count-btn" aria-label={`Оборудование в стойке ${r.name}`}>{num(r.items.length)}</Link><span className="badge">свободно {r.free} из {r.units}</span>
+        {role !== "viewer" && <ReportButton onClick={() => rep(["infra_racks"], { infra_rack_id: r.id })} title={`Отчёт по стойке ${r.name}`} />}</div>
         <ol className="inv-rack-units" reversed>{slots.map((s, i) => s === "cont" ? null : <li key={i} className={s ? `busy c-${s.cls}` : "free"} style={s ? { gridRow: `span ${s.units || 1}` } : undefined}>
           <span className="u">{s && s.units > 1 ? `${i + 1}–${i + s.units}` : i + 1}</span>{s ? <Link to={`/inventory/assets/${s.id}`}><b>{s.name}</b><span className="mono small">{s.inv_no}</span></Link> : <span className="muted small">свободно</span>}</li>).reverse()}</ol>
-        {r.unplaced.length > 0 && <p className="muted small">Без указания юнита: {r.unplaced.length} ({r.unplaced.slice(0, 5).map((x) => x.inv_no).join(", ")}{r.unplaced.length > 5 ? "…" : ""}) — <Link to={`/inventory/assets?location=${r.id}`}>список</Link>. Юнит и высота задаются в карточке.</p>}</div>;
+        {r.unplaced.length > 0 && <details className="disclosure"><summary>Без указания юнита ({r.unplaced.length})</summary>
+          <ul className="small">{r.unplaced.map((asset) => <li key={asset.id}><Link to={`/inventory/assets/${asset.id}`}>{asset.inv_no} · {asset.name}</Link></li>)}</ul>
+        </details>}</div>;
     })}</div>
   );
 }

@@ -1,10 +1,10 @@
 import { StaticTable } from "../components/TableSort";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, isSecurity, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview } from "../api";
+import { api, isSecurity, type ApiError, type Job, type OvLicenseGroup, type OvMetric, type Overview, type OvSource } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { HBars, Trend } from "../components/Charts";
-import { ReportButton } from "../components/FilterBar";
+import { CountButton, ReportButton } from "../components/FilterBar";
 import { HostsDrawer, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { usePanel, type Chunk } from "../components/Infinite";
@@ -69,21 +69,23 @@ function KesPatchHelp() {
   </details>;
 }
 
-export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClose, onReport }: {
-  ctx: Ctx; days: number; metric: OvMetric; title: string; canReport: boolean; onClose: () => void; onReport?: (q: PanelQuery) => void;
+export function OverviewHostsDrawer({ ctx, source, days, metric, title, canReport, onClose }: {
+  ctx: Ctx; source?: OvSource; days: number; metric: OvMetric; title: string; canReport: boolean; onClose: () => void;
 }) {
   const [report, setReport] = useState<PanelQuery | null>(null);
-  const scope = ctx.all ? "all" : ctx.current?.id;
-  const sourceIds = ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : [];
+  const multiSource = !source && ctx.all;
+  const scope = source?.id ?? (multiSource ? "all" : ctx.current?.id);
+  const sourceIds = multiSource ? ctx.sources.map((s) => s.id) : scope ? [scope] : [];
   const scopeKey = sourceIds.join(",");
   if (!scope) return null;
   return <>
-    <HostsDrawer title={title} lede={[ctx.all ? "Все источники" : ctx.current?.name, metric === "total" || metric === "never" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
-      listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={ctx.all} activityDays={days}
+    <HostsDrawer title={title} lede={[source?.name ?? (multiSource ? "Все источники" : ctx.current?.name), metric === "total" || metric === "never" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
+      foot={source?.snapshot ? `Число в таблице источников сохранено по состоянию на ${fmt(source.synced_at)}. Здесь показана актуальная выборка этого источника.` : undefined}
+      listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={multiSource} activityDays={days}
       sortKeys={{ name: "name", os: "os", group: "group", online: "online", source: "source", last_connected: "last_connected" }}
       fetchPage={async (offset, limit, q) => {
         const r = await api.overviewHosts(metric, days, offset, limit, q.q, q.sort, q.desc, scope);
-        return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: ctx.all ? h.source_id : undefined,
+        return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: multiSource || (source && source.id !== ctx.current?.id) ? h.source_id : undefined,
           days_since_connection: h.days_since_connection ?? undefined,
           hostNote: h.patch_issue && <span className="sub" title={h.patch_issue.evidence}>
             {h.patch_issue.classification === "confirmed" ? "Конфликт с Defender" : "Причина требует проверки"}
@@ -91,7 +93,7 @@ export function OverviewHostsDrawer({ ctx, days, metric, title, canReport, onClo
           </span> })), total: r.total,
           sourceErrors: r.errors?.map(({ name, error }) => error ? `${name} — ${error}` : name) } as Chunk<DrawerHost>;
       }}
-      report={canReport ? { onClick: onReport ?? setReport } : null} onClose={onClose} />
+      report={canReport ? { onClick: setReport } : null} onClose={onClose} />
     {report && <QuickReportPanel kind="quick_overview" title={`Сводка: ${title}`} options={{ scope: false }}
       params={{ days, metric, q: report.q, host_sort: report.sort, host_desc: report.desc }} sourceIds={sourceIds} activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
   </>;
@@ -129,8 +131,8 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const d = answer?.key === scopeKey && answer?.days === days ? answer.data : null;
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string }>("overview");
-  const [report, setReport] = useState<{ metric?: OvMetric; title?: string; q?: string; sort?: string; desc?: boolean } | null>(null);
+  const [panel, setPanel] = usePanel<{ metric: OvMetric; title: string; days?: number; source?: OvSource }>("overview");
+  const [report, setReport] = useState(false);
   const [recent, setRecent] = useState<Job[]>([]);
   const [domainRefresh, setDomainRefresh] = useState(0);
   const krbtgt = useKrbtgtSignal(isSecurity(ctx.me.user.role) ? ctx.me.user.id : null, domainRefresh);
@@ -152,7 +154,9 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   useEffect(() => { void load(); return () => { request.current += 1; }; }, [load]);
   useEffect(() => { api.reports.list(!ctx.all).then((r) => setRecent(r.items.slice(0, 4))).catch(() => setRecent([])); }, [ctx.all]);
   const pick = (v: number) => { setDays(v); try { localStorage.setItem("kc:ov-days", String(v)); } catch { /* не запомнится */ } };
-  const open = useCallback((metric: OvMetric, title: string) => setPanel({ metric, title }), []);
+  const open = useCallback((metric: OvMetric, title: string, days?: number, source?: OvSource) => setPanel({ metric, title, days, source }), [setPanel]);
+  const count = (value: number | undefined, metric: OvMetric, label: string, days?: number, source?: OvSource) =>
+    value == null ? num(null) : <CountButton n={value} onClick={() => open(metric, label, days, source)} label={source ? `${source.name} · ${label}` : label} />;
   const multi = ctx.all;
   const t = d?.totals ?? null;
   const sec = d?.security;
@@ -218,7 +222,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
       <PageHead title="Обзор" lede={lede}>
         <Segmented<string> label="Период активности" value={String(days)} onChange={(v) => pick(Number(v))} options={PERIODS.map((p) => [String(p), `${p} дн.`, `Активные за ${p} суток`] as [string, string, string])} />
         <button className="btn" onClick={() => { void load(true); setDomainRefresh((n) => n + 1); }} disabled={busy} aria-busy={busy}><Icon name="refresh" /><span>Обновить</span></button>
-        {canReport && <ReportButton onClick={() => setReport({})} title="Сформировать отчёт «Сводка инфраструктуры» с текущим периодом и источниками" />}
+        {canReport && <ReportButton onClick={() => setReport(true)} title="Сформировать отчёт «Сводка инфраструктуры» с текущим периодом и источниками" />}
       </PageHead>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}{d ? " Показаны данные последней успешной загрузки." : " Нажмите «Обновить», чтобы повторить запрос."}</div></div>}
       {d && d.scope.ok === 0 && <div className="alert warn" role="status"><Icon name="alert" /><div className="alert-body">Данные источников сейчас недоступны{d.sources[0]?.error ? `: ${d.sources[0].error}` : ""}. Показатели, которым нужен KSC, не рассчитаны.</div></div>}
@@ -229,7 +233,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
         <KpiCard title="Инфраструктура" sub={multi ? "все источники" : undefined} rows={infra} onOpen={open} big loading={!d && !err}>
           {t && t.total > 0 && <div className="ov-composition">
             <Spectrum label="Структура объектов KSC" segs={segments} onToggle={(k) => open(k as OvMetric, d?.labels[k] ?? structure.find(s => s.key === k)?.label ?? k)} legend={false} />
-            {d?.extra && <p className="ov-foot">Из {num(t.total)} объектов агент установлен на <b>{num(d.extra.agent_installed)}</b>, защита — на <b>{num(d.extra.av_any)}</b>.</p>}
+            {d?.extra && <p className="ov-foot">Из {num(t.total)} объектов агент установлен на {count(d.extra.agent_installed, "agent_installed", "Компьютеры с установленным Агентом администрирования")}, защита — на {count(d.extra.av_any, "av_any", "Компьютеры с установленной защитой среди всех объектов")}.</p>}
           </div>}
         </KpiCard>
         <KpiCard title="Антивирусная защита" sub={`за ${days} сут`} rows={prot.map(r => ({ ...r, base: t?.active }))} onOpen={open} big loading={!d && !err} />
@@ -251,8 +255,8 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
           {selectedPeriod && <div className="ov-period-detail" title="Видимость измеряется отдельно от подключения агента. Для показателя «Защищены» нужны также актуальные базы.">
             <p className="ov-foot">За {days} сут · без учёта давности баз</p>
             <dl>
-              <div><dt>Видны в сети</dt><dd>{num(selectedPeriod.visible)}</dd></div>
-              <div><dt>Защита работает</dt><dd>{num(selectedPeriod.av_running)}</dd></div>
+              <div><dt>Видны в сети</dt><dd>{count(selectedPeriod.visible, "visible", `Видны в сети за ${days} сут`, days)}</dd></div>
+              <div><dt>Защита работает</dt><dd>{count(selectedPeriod.av_running, "av_running", `Защита работает среди активных за ${days} сут`, days)}</dd></div>
             </dl>
           </div>}
 
@@ -305,7 +309,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
               <p><b>Связь и защита</b> — независимые признаки. «Нет связи» — активные за период компьютеры, которых KSC сейчас не видит; это не значит, что защита остановлена. «Защита не работает» — KSC сообщает остановку, приостановку или сбой (у компьютера не на связи учитываются только приостановка и сбой). Если отчёт компьютера без связи похож на остановку — это «Состояние неизвестно»: так выглядит и обычное выключение. «Устаревшие базы» считаются по фактической дате баз. «Без защиты» — KSC сообщает отсутствие антивируса.</p>
               <p><b>Лицензии</b>: ключи не хранятся; один ключ на нескольких KSC (общий пул) считается один раз — лимит общий, использование суммируется. «Лимит действующих лицензий» — только лицензии, действующие сегодня (включая бессрочные); истёкшие остаются в списке, но в сумму не входят, лицензии без указанного срока показаны отдельно. «Свободно» считается, только если использование известно по всем действующим. Объединить лицензии вручную может администратор.</p>
               {d && <StaticTable className="table compact"><caption className="sr-only">Признаки по периодам</caption><thead><tr><th>Период</th><th className="num">Подключались</th><th className="num">Видны в сети</th><th className="num">Защита установлена</th><th className="num">Защита работает</th></tr></thead>
-                <tbody>{d.periods.map((p) => <tr key={p.days}><td>{p.days} сут</td><td className="num">{num(p.connected)}</td><td className="num">{num(p.visible)}</td><td className="num">{num(p.av_installed)}</td><td className="num">{num(p.av_running)}</td></tr>)}</tbody></StaticTable>}
+                <tbody>{d.periods.map((p) => <tr key={p.days}><td>{p.days} сут</td><td className="num">{count(p.connected, "active", `Подключались за ${p.days} сут`, p.days)}</td><td className="num">{count(p.visible, "visible", `Видны в сети за ${p.days} сут`, p.days)}</td><td className="num">{count(p.av_installed, "av_installed", `Защита установлена среди активных за ${p.days} сут`, p.days)}</td><td className="num">{count(p.av_running, "av_running", `Защита работает среди активных за ${p.days} сут`, p.days)}</td></tr>)}</tbody></StaticTable>}
             </div>
           </details>
         </header>
@@ -313,12 +317,13 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
           <thead><tr><th>Источник</th><th className="num">Всего</th><th className="num">Активные</th><th className="num">Серверы</th><th className="num">Станции</th><th className="num">Защищены</th><th className="num">Без защиты</th><th>Лицензии</th><th>Синхронизация</th></tr></thead>
           <tbody>{!d ? <tr><td colSpan={9}>{err ? NO_DATA : <span className="skel skel-text" style={{ width: "60%" }} />}</td></tr> : d.sources.map((s) => {
             const l = s.license;
+            const sourceCount = (metric: OvMetric, label: string) => count(s[metric], metric, label, days, s);
             return (
               <tr key={s.id} className={s.duplicate_of ? "muted" : ""}>
                 <td>{s.duplicate_of ? <b>{s.name}</b> : <button type="button" className="link-btn strong-link" onClick={() => ctx.setScope(s.id)} title="Показать главную для этого источника">{s.name}</button>}{s.ksc_version && <span className="sub">KSC {s.ksc_version}</span>}{s.duplicate_of && <span className="sub">повторное подключение «{s.duplicate_of}»: в итоги не входит</span>}</td>
                 {s.error || s.duplicate_of ? <td colSpan={6} className={s.error ? "bad-text small" : "small"}>{s.error ? `Нет данных: ${s.error}` : ""}</td> : (<>
-                  <td className="num">{num(s.total ?? null)}</td><td className="num"><b>{num(s.active ?? null)}</b></td><td className="num">{num(s.servers ?? null)}</td><td className="num">{num(s.workstations ?? null)}</td>
-                  <td className="num">{num(s.protected ?? null)}</td><td className={`num ${s.no_av ? "bad-text" : ""}`}>{num(s.no_av ?? null)}</td></>)}
+                  <td className="num">{sourceCount("total", "Всего объектов")}</td><td className="num">{sourceCount("active", "Активные компьютеры")}</td><td className="num">{sourceCount("servers", "Активные серверы")}</td><td className="num">{sourceCount("workstations", "Активные станции")}</td>
+                  <td className="num">{sourceCount("protected", "Защищены")}</td><td className={`num ${s.no_av ? "bad-text" : ""}`}>{sourceCount("no_av", "Без защиты")}</td></>)}
                 <td className="small">{l && l.limit !== null ? <>{l.used === null ? "—" : num(l.used)} / {num(l.limit)}{l.free !== null && <span className="sub">свободно {num(l.free)}</span>}</> : <span className="muted">нет данных</span>}</td>
                 <td className="small nowrap">{s.synced_at ? fmt(s.synced_at) : <span className="muted">—</span>}{s.snapshot && <span className="sub">срез, источник вне выбора</span>}</td>
               </tr>); })}</tbody>
@@ -331,12 +336,12 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
           {recent.map((r) => { const [l, c] = JOB_STATUS[r.status] ?? [r.status, ""]; return <Link key={r.id} to={`/reports/${r.id}`} className="ov-rep" title={`${l}, ${fmt(r.created_at)}`}><span className={`dot ${c === "ok" ? "ok" : c === "err" ? "bad" : "off"}`} aria-hidden />{r.title}</Link>; })}
           <Link className="small" to="/reports">Все отчёты</Link></nav>)}
 
-      {panel && <OverviewHostsDrawer key={`${scopeKey}:${panel.metric}`} ctx={ctx} days={days} metric={panel.metric} title={panel.title}
-        canReport={canReport} onReport={(query) => setReport({ metric: panel.metric, title: panel.title, ...query })} onClose={() => setPanel(null)} />}
-      {report && <QuickReportPanel kind="quick_overview" title={report.title ? `Сводка: ${report.title}` : "Сводка инфраструктуры"}
+      {panel && <OverviewHostsDrawer key={`${panel.source?.id ?? scopeKey}:${panel.metric}:${panel.days ?? days}`} ctx={ctx} source={panel.source} days={panel.days ?? days} metric={panel.metric} title={panel.title}
+        canReport={canReport} onClose={() => setPanel(null)} />}
+      {report && <QuickReportPanel kind="quick_overview" title="Сводка инфраструктуры"
         lede="Активные компьютеры, серверы и станции, защита, лицензии и источники данных — с условиями главной страницы" options={{ scope: false }}
-        params={{ days, metric: report.metric, q: report.q, host_sort: report.sort, host_desc: report.desc }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
-        activityDays={days} canReport={canReport} onClose={() => setReport(null)} />}
+        params={{ days }} sourceIds={multi ? ctx.sources.map((s) => s.id) : [ctx.current.id]}
+        activityDays={days} canReport={canReport} onClose={() => setReport(false)} />}
       <p className="sr-only" role="status">{d ? `Активных компьютеров за ${days} суток: ${d.totals?.active ?? "нет данных"}` : busy ? "Загрузка" : ""}</p>
     </section>
   );

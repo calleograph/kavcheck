@@ -84,8 +84,11 @@ export function OperatingSystemsView({ ctx, scope }: { ctx: Ctx; scope: string }
         <thead><tr>{HEADERS.map(([key, label]) => <SortTh key={key} k={key} label={label} sort={sort} desc={desc}
           className={key === "computers" ? "num" : undefined} onSort={() => setSort({ sort: key, desc: sort === key ? !desc : key === "computers" })} />)}</tr></thead>
         <tbody><VirtualRows list={list} colSpan={HEADERS.length} row={(row) => <tr>
-          <td><strong>{row.name || "ОС не указана"}</strong></td>
-          <td className="mono">{row.version || "—"}</td><td className="mono">{row.build || "—"}</td>
+          <td><button type="button" className="link-btn strong-link" onClick={() => setRelease(row)}>{row.name || "ОС не указана"}</button></td>
+          <td className="mono">{row.version ? <button type="button" className="link-btn mono" onClick={() => setRelease(row)}
+            aria-label={`Компьютеры с ОС ${releaseLabel(row)}`}>{row.version}</button> : "—"}</td>
+          <td className="mono">{row.build ? <button type="button" className="link-btn mono" onClick={() => setRelease(row)}
+            aria-label={`Компьютеры со сборкой ${row.build} · ${row.name || "ОС не указана"}`}>{row.build}</button> : "—"}</td>
           <td>{PLATFORMS.find(([key]) => key === row.platform)?.[1] ?? "—"}</td>
           <td className="num"><CountButton n={row.computers} onClick={() => setRelease(row)} label={`Компьютеры с ОС ${releaseLabel(row)}`} /></td>
         </tr>} /></tbody>

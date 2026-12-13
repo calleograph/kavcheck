@@ -8,7 +8,7 @@ import { type Chunk } from "../components/Infinite";
 import { ConfirmDialog, Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
 import { ProductPicker, type PickedProduct } from "../components/ProductPicker";
-import { ReportButton } from "../components/FilterBar";
+import { CountButton, ReportButton } from "../components/FilterBar";
 import { QuickReportPanel } from "../components/QuickReport";
 import { StaticTable } from "../components/TableSort";
 import { useToast } from "../components/Toast";
@@ -63,7 +63,7 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
         <ReportButton onClick={() => installs(`Установки: ${p.name}`)} title="Отчёт об установках этой программы (все версии) с вашими фильтрами в конструкторе" />
       </PageHead>
       <div className="meters">
-        <div className="meter"><span className="l">Компьютеров</span><span className="v">{num(p.hosts)}</span><span className="t">{all ? "все устройства" : `активные за ${ctx.me.activity_days} сут`}</span></div>
+        <div className="meter"><span className="l">Компьютеров</span><span className="v"><CountButton n={p.hosts} label="Компьютеры с установленным продуктом" onClick={() => setSp(x => { x.delete("v"); x.delete("b"); x.set("all", "1"); return x; })} /></span><span className="t">{all ? "все устройства" : `активные за ${ctx.me.activity_days} сут`}</span></div>
         <div className="meter"><span className="l">Версий</span><span className="v">{num(p.versions.length)}</span><span className="t">новейшая <span className="mono">{p.latest_version || "—"}</span></span></div>
         <div className="meter"><span className="l">Веток</span><span className="v">{num(p.branches.filter((b) => b.branch).length)}</span><span className="t">{p.branches.some((b) => !b.branch) ? "есть записи без ветки" : "по основной версии"}</span></div>
         <div className="meter"><span className="l">Записей реестра KSC</span><span className="v">{num(p.versions.reduce((a, v) => a + v.records, 0))}</span><span className="t">{num(p.names.length)} вариант. названия</span></div>
@@ -86,11 +86,11 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
               const on = sel?.version === v.version;
               return (
                 <tr key={`${v.version}|${v.scheme}`} className={`${on ? "sel" : ""} ${hover && (v.branch || "∅") === hover ? "hot" : ""}`}>
-                  <td className="mono" data-sort={v.version_order ?? v.version}><b>{v.version || "—"}</b>{v.raw[0] && v.raw[0] !== v.version && <span className="sub mono" title={v.raw.join(", ")}>{v.raw[0]}{v.raw.length > 1 ? ` и ещё ${v.raw.length - 1}` : ""}</span>}</td>
+                  <td className="mono" data-sort={v.version_order ?? v.version}><button type="button" className="link-btn strong-link mono" onClick={() => setSel({ version: v.version })}>{v.version || "Без версии"}</button>{v.raw[0] && v.raw[0] !== v.version && <span className="sub mono" title={v.raw.join(", ")}>{v.raw[0]}{v.raw.length > 1 ? ` и ещё ${v.raw.length - 1}` : ""}</span>}</td>
                   <td className="mono" data-sort={v.branch_order ?? v.branch}>{v.branch || <span className="muted">—</span>}</td>
                   <td className="small" data-sort={v.platform.join(", ")}><CompactList items={v.platform} label="платформы" /></td>
                   <td className="small" data-sort={v.names.join("; ")}><CompactList items={v.names} sep="; " label="названия записей" /></td>
-                  <td className="num">{num(v.hosts)}</td>
+                  <td className="num" data-sort={v.hosts}><CountButton n={v.hosts} label={`Компьютеры с версией ${v.version || "без номера"}`} onClick={() => setSel({ version: v.version })} /></td>
                   <td className="actions">
                     <button className={`btn mini ${on ? "primary" : "ghost row-act"}`} onClick={() => setSel(on ? null : { version: v.version })} aria-pressed={on}><Icon name="monitor" size={15} />Компьютеры</button>
                     {canEdit && <Link className="btn mini ghost row-act" to={checkHref(`&value=${encodeURIComponent(v.version)}&op=le`)} title={`Найти компьютеры с версией ${v.version} и ниже`}><Icon name="target" size={15} />Эта и ниже</Link>}
@@ -106,12 +106,12 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
         listKey={`product-hosts:${sid}:${p.key}:all`} deps={[p.key, all]} activityDays={ctx.me.activity_days}
         sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(p.key, { all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
         report={canEdit ? { onClick: (order) => installs(`Установки: ${p.name}`, {}, order) } : null} onClose={() => setSel(null)} />}
-      {sel && <HostsDrawer title={sel.version !== undefined ? `${p.name} ${sel.version}` : `${p.name}: ветка ${sel.branch || "не определена"}`}
+      {sel && <HostsDrawer title={sel.version !== undefined ? `${p.name} · ${sel.version || "Без версии"}` : `${p.name}: ветка ${sel.branch || "не определена"}`}
         lede={<>Компьютеры с {sel.version !== undefined ? "этой версией" : "этой веткой"}; {all ? "все устройства" : `подключавшиеся к KSC за ${ctx.me.activity_days} сут`}.
           {canEdit && sel.version && <> <Link to={checkHref(`&value=${encodeURIComponent(sel.version)}&op=le`)}>Проверить эту версию и ниже</Link></>}</>}
         listKey={`product-hosts:${sid}:${p.key}:${sel.version ?? ""}:${sel.branch ?? ""}`} deps={[p.key, sel.version, sel.branch, all]} activityDays={ctx.me.activity_days}
         sortKeys={INSTALL_HOST_SORT_KEYS} fetchPage={(offset, limit, order) => api.catalog.productHosts(p.key, { version: sel.version, branch: sel.branch, all_hosts: all, sort: order.sort, desc: order.desc, offset, limit }, sid).then((r) => ({ ...r, items: r.items.map((h) => ({ ...h, source_id: sid })) })) as unknown as Promise<Chunk<DrawerHost>>}
-        report={canEdit ? { onClick: (order) => (sel.version !== undefined ? installs(`${p.name} ${sel.version}`, { op: "eq", value: sel.version }, order) : installs(`${p.name}: ветка ${sel.branch || "не определена"}`, { branches: [sel.branch ?? ""] }, order)) } : null}
+        report={canEdit ? { onClick: (order) => (sel.version !== undefined ? installs(`${p.name} · ${sel.version || "Без версии"}`, { catalog_version: sel.version }, order) : installs(`${p.name}: ветка ${sel.branch || "не определена"}`, { branches: [sel.branch ?? ""] }, order)) } : null}
         onClose={() => setSel(null)} />}
       {inst && <QuickReportPanel kind="version_audit" title={inst.title} lede="Компьютеры, где установлена программа (с учётом версии или ветки, если выбраны)" params={inst.params} sourceIds={[sid]} options={{ scope: true }}
         activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setInst(null)} />}

@@ -1,16 +1,17 @@
-import { StaticTable } from "../components/TableSort";
+import { sortLocalRows, useTableOrder } from "../components/TableSort";
 import { Fragment, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, isSecurity, type ApiError, type EolFinding, type EolMapping, type EolProductCard, type EolProductRow, type EolSummary } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Modal } from "../components/Dialogs";
-import { EOL_STATUS_TEXT, EolBadge, EolDates, EolSev } from "../components/EolBits";
+import { EolBadge, EolDates, EolSev } from "../components/EolBits";
 import { Icon } from "../components/Icons";
-import { ListFoot, useInfinite, useKept, usePanel, type Chunk } from "../components/Infinite";
+import { ListFoot, useInfinite, useKept, usePanel } from "../components/Infinite";
 import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters";
-import { CountButton, FilterBar, FilterRange, type FilterChip } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange, ReportButton, type FilterChip } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
-import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
+import { HostsDrawer, type PanelQuery } from "../components/HostsDrawer";
+import { EolFindingDrawer } from "../components/EolFindingDrawer";
 import { QuickReportPanel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
 import { ZoneField } from "../components/ZoneBits";
@@ -19,16 +20,50 @@ import { fmt, fmtDate, num, plural } from "../util";
 
 type Tab = "infra" | "products" | "mappings";
 type Kind = "" | "app" | "os";
-type St = "" | "eol" | "extended" | "upcoming" | "undetermined";
+type St = "" | "problems" | "eol" | "extended" | "upcoming" | "undetermined";
+
+type Bucket = "eol" | "extended" | "upcoming" | "undetermined";
+type Affected = { title: string; bucket?: Bucket; product?: string; release?: string; zone?: string };
+
+function eolSources(ctx: Ctx) {
+  return ctx.all ? ctx.sources.filter((s) => s.is_active).map((s) => s.id) : ctx.current ? [ctx.current.id] : [];
+}
+
+function AffectedDrawer({ ctx, selection, onClose }: { ctx: Ctx; selection: Affected; onClose: () => void }) {
+  const [report, setReport] = useState<PanelQuery | null>(null);
+  const { title, bucket, product, release, zone } = selection;
+  const sourceIds = eolSources(ctx);
+  return <>
+    <HostsDrawer title={title} lede={bucket && bucket !== "undetermined" ? "Устройства со связью за период. Для каждого показано наихудшее состояние поддержки." : "Устройства со связью за период активности."}
+      listKey={`eol-affected:${JSON.stringify(selection)}:${sourceIds.join(",")}`} deps={[]} activityDays={ctx.me.activity_days}
+      search="Имя устройства или IP" sortKeys={{ name: "name", os: "os", group: "group", online: "online", last_connected: "last_connected" }}
+      multiSource={ctx.all} fetchPage={async (offset, limit, query) => {
+        const r = await api.eol.affected({ bucket, product, release, zone, ...query, offset, limit });
+        return { total: r.total, items: r.items.map((h) => ({ ...h, active: h.active ?? undefined })) };
+      }}
+      report={ctx.me.user.role !== "viewer" ? { onClick: setReport } : null} onClose={onClose} />
+    {report && <QuickReportPanel kind="quick_eol" title={title} options={{ scope: false }} canReport
+      params={{ host_bucket: bucket, product_hosts: !!product, product, release, zone, host_q: report.q, host_sort: report.sort, host_desc: report.desc }}
+      sourceIds={sourceIds} activityDays={ctx.me.activity_days} onClose={() => setReport(null)} />}
+  </>;
+}
 
 /** Раздел «EOL»: жизненный цикл программ и ОС по данным endoflife.date и что из этого есть в инфраструктуре. */
 export default function EolPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const tab = (["infra", "products", "mappings"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "infra") as Tab;
   const [sum, setSum] = useState<EolSummary | null>(null);
-  const [zone, setZone] = useKept("eol.zone", "");
+  const [savedZone, setSavedZone] = useKept("eol.zone", "");
+  const zone = sp.get("zone") ?? savedZone;
+  const setZone = (z: string) => { setSavedZone(z); setSp((p) => { p.set("zone", z); return p; }, { replace: true }); };
   const [rev, setRev] = useState(0);
-  useEffect(() => { if (ctx.current) api.eol.summary(zone).then(setSum).catch(() => setSum(null)); }, [ctx.current, ctx.all, zone, rev]);
+  const [affected, setAffected] = usePanel<Affected>("eol-summary-hosts");
+  useEffect(() => {
+    let current = true;
+    setSum(null);
+    if (ctx.current) api.eol.summary(zone).then((value) => { if (current) setSum(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [ctx.current, ctx.all, zone, rev]);
   if (!ctx.current) return <NoSource ctx={ctx} />;
   const f = sum?.findings;
   const states = sum ? Object.entries(sum.sources) : [];
@@ -37,6 +72,10 @@ export default function EolPage({ ctx }: { ctx: Ctx }) {
   const failed = states.filter(([, s]) => s.state === "error" || s.state === "deferred" || s.state === "retrying");
   const stale = states.filter(([, s]) => s.state === "stale");
   const none = states.filter(([, s]) => s.state === "none" || s.state === "waiting" || s.state === "interrupted");
+  const openFindings = (bucket: Bucket) => setSp((p) => { p.set("tab", "infra"); p.set("status", bucket); p.set("summary", "1"); return p; });
+  const titleOf = (bucket: Bucket) => ({ eol: "Поддержка закончилась", extended: "Только расширенная поддержка", upcoming: "Поддержка скоро закончится", undetermined: "EOL операционной системы не определён" })[bucket];
+  const openDevices = (bucket: Bucket) => setAffected({ title: `Устройства · ${titleOf(bucket)}`, bucket, zone });
+  const devicesLabel = (bucket: Bucket, n: number) => <><CountButton n={n} onClick={() => openDevices(bucket)} label={`Устройства · ${titleOf(bucket)}`} /> {plural(n, "устройство", "устройства", "устройств")}</>;
   return (
     <section>
       <PageHead title="EOL: жизненный цикл ПО и ОС"
@@ -51,23 +90,28 @@ export default function EolPage({ ctx }: { ctx: Ctx }) {
       {failed.length > 0 && <div className={`alert ${noResult ? "error" : "warn"}`}><Icon name="alert" /><div className="alert-body">{failed.map(([k, s]) => <p key={k}><b>{s.state_ru}</b> — источник «{s.source}»: {s.error}{s.error_at ? ` (${fmt(s.error_at)}${s.attempt_at && s.attempt_at !== s.error_at ? `, последняя попытка ${fmt(s.attempt_at)}` : ""})` : ""} {s.computed_at ? `Показаны данные последнего успешного расчёта от ${fmt(s.computed_at)}.` : "Результата нет: нули ниже не означают, что EOL нет."}{ctx.me.user.is_admin && s.error_detail && <span className="sub small mono">для администратора: {s.error_detail}</span>}</p>)}{ctx.me.user.is_admin && <p className="small">Повторная попытка выполняется автоматически через 15 минут; сразу — «Пересчитать» на вкладке «EOL в инфраструктуре».</p>}</div></div>}
       {stale.length > 0 && <div className="alert info"><Icon name="info" /><div className="alert-body"><b>Данные устарели:</b> {stale.map(([, s]) => `${s.source} (расчёт от ${fmt(s.computed_at)})`).join(", ")}. Исходные данные (база EOL, каталог, решения) изменились — пересчёт запустится автоматически.</div></div>}
       <div className="meters">
-        <div className="meter"><span className="l">EOL: поддержка закончилась</span><span className={`v ${f?.eol ? "bad-text" : ""}`}>{noResult ? "—" : f ? num(f.eol) : "…"}</span><span className="t">{noResult ? "расчёта ещё нет" : sum ? `${num(sum.devices.eol)} ${plural(sum.devices.eol, "устройство", "устройства", "устройств")}` : ""}</span></div>
-        <div className="meter"><span className="l">Только расширенная поддержка</span><span className={`v ${f?.extended ? "warn-text" : ""}`}>{noResult ? "—" : f ? num(f.extended) : "…"}</span><span className="t">платная или по договору — не подтверждена</span></div>
-        <div className="meter"><span className="l">Скоро закончится</span><span className="v">{noResult ? "—" : f ? num(f.upcoming) : "…"}</span><span className="t">в ближайшие {sum?.base.soon_days ?? 180} сут</span></div>
-        {!!sum?.os_undetermined?.items && <div className="meter"><span className="l">ОС: EOL не определён</span><span className="v warn-text">{num(sum.os_undetermined.devices)}</span><span className="t">{plural(sum.os_undetermined.devices, "устройство", "устройства", "устройств")} без сведений о выпуске ОС — <button type="button" className="link-btn" onClick={() => setSp((p) => { p.set("tab", "infra"); p.set("kind", "os"); p.set("status", "undetermined"); return p; })}>показать</button></span></div>}
-        <div className="meter"><span className="l">База endoflife.date</span><span className="v">{sum ? num(sum.base.products) : "…"}</span><span className="t">продуктов{sum?.base.last_ok_at ? `, обновлена ${fmt(sum.base.last_ok_at)}` : ""}</span></div>
+        {(["eol", "extended", "upcoming"] as const).map((bucket) => <div className="meter" key={bucket}>
+          <span className="l">{titleOf(bucket)}</span>
+          <span className={`v ${bucket === "eol" && f?.eol ? "bad-text" : ""}`}>{noResult ? "—" : f ? <CountButton n={f[bucket]} label={`Находки · ${titleOf(bucket)}`} onClick={() => openFindings(bucket)} /> : "…"}</span>
+          <span className="t">{noResult ? "расчёта ещё нет" : sum ? devicesLabel(bucket, sum.devices[bucket]) : ""}</span>
+        </div>)}
+        {!!sum?.os_undetermined?.items && <div className="meter"><span className="l">ОС · EOL не определён</span>
+          <span className="v warn-text"><CountButton n={sum.os_undetermined.devices} label="Устройства с неопределённым EOL ОС" onClick={() => openDevices("undetermined")} /></span>
+          <span className="t"><button type="button" className="link-btn" onClick={() => openFindings("undetermined")}>Выпуски ОС без сведений</button></span></div>}
+        <div className="meter"><span className="l">База endoflife.date</span><span className="v">{sum ? <CountButton n={sum.base.products} label="Продукты базы EOL" onClick={() => setSp((p) => { p.set("tab", "products"); p.delete("p"); return p; })} /> : "…"}</span><span className="t">продуктов{sum?.base.last_ok_at ? `, обновлена ${fmt(sum.base.last_ok_at)}` : ""}</span></div>
       </div>
       <Tabs label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); p.delete("p"); return p; })}
         items={[{ id: "infra", label: "EOL в инфраструктуре", count: sum ? f!.eol + f!.extended + f!.upcoming + (sum.os_undetermined?.items ?? 0) || undefined : undefined }, { id: "products", label: "Все продукты" }, { id: "mappings", label: "Соответствия", count: sum?.ambiguous || undefined }]} />
       {tab === "infra" && <InfraView ctx={ctx} sum={sum} zone={zone} setZone={setZone} onRecalc={() => setRev((r) => r + 1)} />}
       {tab === "products" && <ProductsView ctx={ctx} />}
       {tab === "mappings" && <MappingsView ctx={ctx} onChanged={() => setRev((r) => r + 1)} />}
+      {affected && <AffectedDrawer ctx={ctx} selection={affected} onClose={() => setAffected(null)} />}
     </section>
   );
 }
 
 const KIND_RU: Record<string, string> = { app: "Программы", os: "Операционные системы" };
-const STATUS_RU: Record<string, string> = { eol: "EOL", extended: "Расширенная поддержка", upcoming: "Скоро EOL", undetermined: "Не определён" };
+const STATUS_RU: Record<string, string> = { problems: "С проблемой поддержки", eol: "EOL", extended: "Расширенная поддержка", upcoming: "Скоро EOL", undetermined: "Не определён" };
 const SEV_RU: Record<string, string> = { critical: "Критическая", high: "Высокая", warning: "Предупреждение" };
 const FINDING_COLUMNS: Record<string, string> = { title_text: "Программа или ОС", product_text: "Продукт EOL или ветка",
   eol_from: "Окончание стандартной поддержки с", eol_to: "Окончание стандартной поддержки по", hosts_min: "Устройств от", hosts_max: "Устройств до" };
@@ -86,9 +130,12 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
   useEffect(() => {                                                    // переход из сводки («показать» у ОС с неопределённым EOL) задаёт тип и состояние
     const k = sp.get("kind"), st = sp.get("status");
     if (!k && !st) return;
+    if (sp.has("summary")) {
+      setQ(""); setApplied(""); setKind(""); setSev(""); setPub(""); setValues({}); setColumns({}); setSrcId(""); setAll(false);
+    }
     if (k === "app" || k === "os") setKind(k);
-    if (st === "eol" || st === "extended" || st === "upcoming" || st === "undetermined") setStatus(st);
-    setSp((p) => { p.delete("kind"); p.delete("status"); return p; }, { replace: true });
+    if (st === "problems" || st === "eol" || st === "extended" || st === "upcoming" || st === "undetermined") setStatus(st);
+    setSp((p) => { p.delete("kind"); p.delete("status"); p.delete("summary"); return p; }, { replace: true });
   }, [sp, setSp, setKind, setStatus]);
   useEffect(() => {
     const timer = window.setTimeout(() => { setApplied(q); setColumns(values); }, 350);
@@ -117,7 +164,7 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
   const reportParams = (): Record<string, unknown> => ({ ...columns, zone, q: applied || undefined, publisher: pub || undefined, severity: sev || undefined,
     include_inactive: all || undefined, hosts_min: columns.hosts_min || undefined, hosts_max: columns.hosts_max || undefined,
     finding_sort: sort, finding_desc: desc,
-    kinds: kind ? [kind] : undefined, statuses: status ? [status] : ["eol", "extended", "upcoming", "undetermined"] });
+    kinds: kind ? [kind] : undefined, statuses: status === "problems" ? ["eol", "extended", "upcoming"] : status ? [status] : ["eol", "extended", "upcoming", "undetermined"] });
   const hostsOf = (f: EolFinding) => (all ? f.hosts : f.hosts_active);
   return (
     <>
@@ -126,7 +173,7 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
           <Segmented<Kind> label="Тип" value={kind} onChange={setKind} options={[["", "Всё"], ["app", "Программы"], ["os", "Операционные системы"]]} />
           <select value={status} onChange={(e) => setStatus(e.target.value as St)} aria-label="Состояние поддержки">
             <option value="">Все состояния{extra?.by_status ? ` · ${Object.values(extra.by_status).reduce((a, b) => a + b, 0)}` : ""}</option>
-            <option value="eol">EOL{extra?.by_status?.eol ? ` · ${extra.by_status.eol}` : ""}</option><option value="extended">Расширенная поддержка{extra?.by_status?.extended ? ` · ${extra.by_status.extended}` : ""}</option>
+            <option value="problems">С проблемой поддержки</option><option value="eol">EOL{extra?.by_status?.eol ? ` · ${extra.by_status.eol}` : ""}</option><option value="extended">Расширенная поддержка{extra?.by_status?.extended ? ` · ${extra.by_status.extended}` : ""}</option>
             <option value="upcoming">Скоро EOL{extra?.by_status?.upcoming ? ` · ${extra.by_status.upcoming}` : ""}</option>
             {(extra?.by_status?.undetermined || status === "undetermined") && <option value="undetermined">Не определён · {extra?.by_status?.undetermined ?? 0}</option>}
           </select>
@@ -165,11 +212,11 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
                   <Fragment key={k}>
                   <tr className={panel && keyOf(panel) === k ? "sel" : ""}>
                     <ExpandCell id={`e${k}`} open={ex.has(k)} onToggle={() => ex.toggle(k)} label={f.title} />
-                    <td><EolSev f={f} />{!f.confirmed && f.status !== "undetermined" && <span className="sub small" title={f.condition}>не подтверждено</span>}</td>
-                    <td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{[f.publisher, f.kind_ru.toLowerCase()].filter(Boolean).join(" · ")}</span></td>
+                    <td>{f.severity ? <button type="button" className="link-btn" aria-label={`Основание оценки · ${f.title} · ${f.severity_ru}`} onClick={() => setPanel(f)}><EolSev f={f} /></button> : <EolSev f={f} />}{!f.confirmed && f.status !== "undetermined" && <span className="sub small" title={f.condition}>не подтверждено</span>}</td>
+                    <td><button type="button" className="link-btn strong-link" onClick={() => setPanel(f)}>{f.title}</button>{f.version && <span className="sub"><button type="button" className="link-btn mono small" aria-label={`${f.title} · версия ${f.version}`} onClick={() => setPanel(f)}>{f.version}</button></span>}<span className="sub small">{[f.publisher, f.kind_ru.toLowerCase()].filter(Boolean).join(" · ")}</span></td>
                     <td className="hide-sm">{f.eol_product ? <><a href={`https://endoflife.date/${f.eol_product}`} target="_blank" rel="noopener noreferrer">{f.eol_label}</a>{f.eol_release && <span className="sub mono small">ветка {f.eol_release}</span>}</> : <span className="muted">нет в базе</span>}
                       {f.confidence !== "high" && f.status !== "undetermined" && <span className="sub small muted">{f.confidence_ru}</span>}</td>
-                    <td><EolBadge s={f.status} /><EolDates f={f} />{f.condition && f.status !== "eol" && <span className="sub small">{f.condition}</span>}</td>
+                    <td><button type="button" className="link-btn" onClick={() => setPanel(f)}><EolBadge s={f.status} /></button><EolDates f={f} />{f.condition && f.status !== "eol" && <span className="sub small">{f.condition}</span>}</td>
                     <td className="num"><CountButton n={hostsOf(f)} onClick={() => setPanel(f)} label="Показать устройства" />
                       {!all && f.hosts > f.hosts_active && <span className="sub small muted">всего {num(f.hosts)}</span>}</td>
                     {multi && <td className="hide-sm small">{f.source}</td>}
@@ -195,17 +242,9 @@ function InfraView({ ctx, sum, zone, setZone, onRecalc }: { ctx: Ctx; sum: EolSu
       </div>
       <ListFoot list={list} />
       {toast}
-      {panel && <HostsDrawer title={panel.title} lede={<>{EOL_STATUS_TEXT[panel.status]}{panel.kind === "app" ? ` · версия ${panel.version}` : ""}{multi ? ` · ${panel.source}` : ""}. {panel.condition}</>}
-        listKey={`eolhosts:${keyOf(panel)}`} deps={[zone, all]} search="Имя устройства" sortKeys={{ name: "name", os: "os", group: "group", online: "online", last_connected: "last_connected" }} activityDays={ctx.me.activity_days} multiSource={multi}
-        fetchPage={async (offset, limit, qy) => {
-          const r = await api.eol.hosts({ source_id: panel.source_id, kind: panel.kind, subject: panel.subject, version: panel.version, zone, all_hosts: all || undefined, q: qy.q, sort: qy.sort, desc: qy.desc || undefined, offset, limit });
-          return { items: r.items.map((h) => ({ ...h, source_id: panel.source_id, source: panel.source, group: h.group ?? "", days_since_connection: undefined })), total: r.total } as unknown as Chunk<DrawerHost>;
-        }}
-        report={canReport ? { onClick: ({ q, sort, desc }) => setReport({ title: `EOL: ${panel.title}`, sourceIds: [panel.source_id], params: { finding: { source_id: panel.source_id, kind: panel.kind, subject: panel.subject, version: panel.version },
-          statuses: [panel.status], include_inactive: all || undefined, zone, host_q: q, host_sort: sort, host_desc: desc } }) } : null}
-        onClose={() => setPanel(null)} />}
+      {panel && <EolFindingDrawer key={keyOf(panel)} ctx={ctx} finding={panel} zone={zone} all={all} multiSource={multi} onClose={() => setPanel(null)} />}
       {report && <QuickReportPanel kind="quick_eol" title={report.title} lede="Программы и ОС с закончившейся или приближающейся датой окончания поддержки и устройства, на которых они найдены" options={{ scope: false, eol: true, zoneFilter: true }}
-        params={report.params} sourceIds={report.sourceIds ?? (ctx.all ? ctx.sources.filter((s) => s.is_active).map((s) => s.id) : [])} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
+        params={report.params} sourceIds={report.sourceIds ?? eolSources(ctx)} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
     </>
   );
 }
@@ -223,6 +262,7 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams(); const open = sp.get("p");
   const columns = useColumnFilters("eol_products", EOL_PRODUCT_COLUMNS);
   const [report, setReport] = useState(false);
+  const [affected, setAffected] = usePanel<Affected>("eol-product-hosts");
   const filters = { ...columns.values, q: applied, category: cat, vendor, state };
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
   const list = useInfinite<EolProductRow>(`eolp:${ctx.all}`, [applied, cat, vendor, state, sort, desc, columns.key, ctx.current?.id], (offset, limit) => api.eol.products({ ...filters, sort, desc, offset, limit }), 50);
@@ -249,24 +289,33 @@ function ProductsView({ ctx }: { ctx: Ctx }) {
           <table className="table"><thead><tr><SortTh k="name" label="Продукт" sort={sort} desc={desc} onSort={onSort} /><SortTh k="category" label="Категория" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
             <SortTh k="releases" label="Ветки" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="supported" label="Поддерживается" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><SortTh k="installed" label="В EOL-срезе" sort={sort} desc={desc} onSort={onSort} className="num" /></tr></thead>
             <tbody>{list.items.map((p) => (
-              <tr key={p.name} className="clickable" onClick={() => setSp((s) => { s.set("p", p.name); return s; })}>
+              <tr key={p.name} >
                 <td><button type="button" className="link-btn strong-link" onClick={() => setSp((s) => { s.set("p", p.name); return s; })}>{p.label}</button><span className="sub mono small">{p.name}</span></td>
                 <td className="hide-sm small">{p.category || "—"}</td><td className="num">{num(p.releases)}</td><td className="num hide-sm">{num(p.supported)}</td>
-                <td className="num">{p.installed_hosts ? <><b>{num(p.installed_hosts)}</b><span className="sub small muted">устройств</span></> : <span className="muted">—</span>}</td></tr>))}
+                <td className="num">{p.installed_hosts ? <><CountButton n={p.installed_hosts} label={`Устройства с ${p.label} в EOL-срезе`} onClick={() => setAffected({ title: p.label, product: p.name })} /><span className="sub small muted">устройств</span></> : <span className="muted">—</span>}</td></tr>))}
               {!list.items.length && !list.loading && <tr><td colSpan={5}><Empty icon="search" title="Продукты не найдены">Измените запрос или фильтры.</Empty></td></tr>}</tbody></table>)}
       </div>
       <ListFoot list={list} />
       {report && <QuickReportPanel kind="quick_eol" title="Продукты базы EOL" options={{ scope: false }} canReport
-        params={{ ...filters, catalog_view: "products", catalog_sort: sort, catalog_desc: desc }} activityDays={ctx.me.activity_days} onClose={() => setReport(false)} />}
-      {open && <ProductModal name={open} onClose={() => setSp((s) => { s.delete("p"); return s; })} />}
+        params={{ ...filters, catalog_view: "products", catalog_sort: sort, catalog_desc: desc }} sourceIds={eolSources(ctx)} activityDays={ctx.me.activity_days} onClose={() => setReport(false)} />}
+      {open && <ProductModal key={open} ctx={ctx} name={open} onHosts={setAffected} onClose={() => setSp((s) => { s.delete("p"); return s; })} />}
+      {affected && <AffectedDrawer ctx={ctx} selection={affected} onClose={() => setAffected(null)} />}
     </>
   );
 }
 
-function ProductModal({ name, onClose }: { name: string; onClose: () => void }) {
+function ProductModal({ ctx, name, onClose, onHosts }: { ctx: Ctx; name: string; onClose: () => void; onHosts: (selection: Affected) => void }) {
   const [d, setD] = useState<EolProductCard | null>(null); const [err, setErr] = useState("");
+  const [report, setReport] = useState(false);
+  const [release, setRelease] = useState("");
+  const order = useTableOrder("");
+  const columns = [["name", "Ветка", ""], ["status_ru", "Состояние", ""], ["eol_from", "Стандартная поддержка до", ""],
+    ["eoes_from", "Расширенная до", "hide-sm"], ["latest", "Последняя версия", "hide-sm"], ["installed_hosts", "У нас", "num"]] as const;
+  const releases = order.sort ? sortLocalRows(d?.releases ?? [], (r) => r[order.sort as typeof columns[number][0]], order.desc) : d?.releases ?? [];
   useEffect(() => { api.eol.product(name).then(setD).catch((e) => setErr((e as ApiError).message)); }, [name]);
+  const selected = releases.find((r) => r.name === release);
   return (
+    <>
     <Modal side wide title={d?.label ?? name} onClose={onClose} lede={d ? `${d.category || "Продукт"} · обновлено ${fmt(d.updated_at)}` : undefined}>
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!d && !err && <span className="spin accent" role="status" aria-label="Загрузка" />}
@@ -274,15 +323,30 @@ function ProductModal({ name, onClose }: { name: string; onClose: () => void }) 
         <p className="small"><a href={d.links.html || `https://endoflife.date/${d.name}`} target="_blank" rel="noopener noreferrer">endoflife.date/{d.name}<Icon name="external" size={12} /></a>
           {d.links.releasePolicy && <> · <a href={d.links.releasePolicy} target="_blank" rel="noopener noreferrer">политика поддержки производителя<Icon name="external" size={12} /></a></>}</p>
         {Object.values(d.labels).some(Boolean) && <p className="muted small">Как производитель называет этапы: {Object.entries(d.labels).filter(([, v]) => v).map(([k, v]) => `${({ eoas: "конец активной поддержки", eol: "конец стандартной", eoes: "конец расширенной", discontinued: "снят с продажи" } as Record<string, string>)[k] ?? k} — «${v}»`).join("; ")}.</p>}
-        <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Ветка</th><th>Состояние</th><th>Стандартная поддержка до</th><th className="hide-sm">Расширенная до</th><th className="hide-sm">Последняя версия</th><th className="num">У нас</th></tr></thead>
-          <tbody>{d.releases.map((r) => (
-            <tr key={r.name}><td data-sort={r.name}><b className="mono">{r.name}</b>{r.label && r.label !== r.name && <span className="sub small">{r.label}</span>}{r.lts && <span className="badge accent">LTS</span>}</td>
-              <td>{r.status === "supported" ? <span className="badge ok">Поддерживается</span> : <EolBadge s={(r.status as "eol") || "unknown"} short />}{r.condition && r.status !== "eol" && r.status !== "supported" && <span className="sub small">{r.condition}</span>}</td>
-              <td className="nowrap small">{r.eol_from ? fmtDate(r.eol_from) : "—"}</td><td className="nowrap small hide-sm">{r.eoes_from ? fmtDate(r.eoes_from) : "—"}</td><td className="small mono hide-sm">{r.latest ?? "—"}</td>
-              <td className="num" data-sort={r.installed_hosts}>{r.installed_hosts ? <b>{num(r.installed_hosts)}</b> : <span className="muted">—</span>}</td></tr>))}</tbody></StaticTable></div>
+        {ctx.me.user.role !== "viewer" && <div className="row wrap"><ReportButton onClick={() => setReport(true)} title="Отчёт по веткам продукта" /></div>}
+        <div className="table-scroll"><table className="table compact"><thead><tr>{columns.map(([key, title, cls]) =>
+          <SortTh key={key} k={key} label={title} className={cls} {...order} />)}</tr></thead>
+          <tbody>{releases.map((r) => (
+            <tr key={r.name}><td><button className="link-btn strong-link mono" type="button" onClick={() => setRelease(r.name)}>{r.name}</button>{r.label && r.label !== r.name && <span className="sub small">{r.label}</span>}{r.lts && <span className="badge accent">LTS</span>}</td>
+              <td><button type="button" className="link-btn" onClick={() => setRelease(r.name)}>{r.status === "supported" ? <span className="badge ok">Поддерживается</span> : <EolBadge s={(r.status as "eol") || "unknown"} short />}</button>
+                {r.condition && r.status !== "eol" && r.status !== "supported" && <span className="sub small">{r.condition}</span>}</td>
+              <td className="nowrap small">{r.eol_from ? fmtDate(r.eol_from) : "—"}</td><td className="nowrap small hide-sm">{r.eoes_from ? fmtDate(r.eoes_from) : "—"}</td>
+              <td className="small mono hide-sm">{r.latest ? <button className="link-btn" type="button" onClick={() => setRelease(r.name)}>{r.latest}</button> : "—"}</td>
+              <td className="num"><CountButton n={r.installed_hosts} label={`Устройства с ${d.label} · ветка ${r.name}`}
+                onClick={() => onHosts({ title: `${d.label} · ${r.name}`, product: d.name, release: r.name })} /></td></tr>))}</tbody></table></div>
         <p className="muted small">«EOL» присваивается, только когда закончилась стандартная поддержка безопасности. Расширенная поддержка (платная или по договору) показывается отдельно и не считается подтверждённой.</p>
       </>}
     </Modal>
+    {selected && d && <Modal title={`${d.label} · ${selected.name}`} onClose={() => setRelease("")}>
+      <p>{selected.status_ru}</p>
+      {selected.condition && <p>{selected.condition}</p>}
+      <EolDates f={{ ...selected, status: selected.status as "eol", days_left: null }} />
+      <p>Последняя версия · {selected.latest ?? "нет сведений"}</p>
+    </Modal>}
+    {report && <QuickReportPanel kind="quick_eol" title={`Ветки продукта · ${d?.label || name}`} options={{ scope: false }} canReport
+      params={{ catalog_view: "releases", product: name, release_sort: order.sort, release_desc: order.desc }} sourceIds={eolSources(ctx)}
+      activityDays={ctx.me.activity_days} onClose={() => setReport(false)} />}
+    </>
   );
 }
 
@@ -335,8 +399,8 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
         report={canEdit ? { disabled: maps.initial || maps.refreshing || mapCols.editing, onClick: () => setReport("mappings") } : null} />
       <div className="table-scroll"><table className="table compact"><thead><tr>{mappingHead("name", "Программа каталога")}{mappingHead("action", "Решение")}
         {mappingHead("created_at", "Кто и когда", "hide-sm")}<th><span className="sr-only">Действия</span></th></tr></thead>
-        <tbody>{maps.items.map((m) => <tr key={m.id}><td><strong>{m.catalog_name}</strong><span className="sub mono small">{m.catalog_key}</span></td>
-          <td>{m.action === "exclude" ? <span className="badge">Не проверять EOL</span> : <>соответствует <b>{m.eol_label || m.eol_product}</b></>}{m.note && <span className="sub small">{m.note}</span>}</td>
+        <tbody>{maps.items.map((m) => <tr key={m.id}><td><Link className="strong-link" to={`/software/p/${encodeURIComponent(m.catalog_key)}`}>{m.catalog_name}</Link><span className="sub mono small">{m.catalog_key}</span></td>
+          <td>{m.action === "exclude" ? <span className="badge">Не проверять EOL</span> : <>соответствует <Link to={`/eol?tab=products&p=${encodeURIComponent(m.eol_product ?? "")}`}>{m.eol_label || m.eol_product}</Link></>}{m.note && <span className="sub small">{m.note}</span>}</td>
           <td className="small hide-sm">{m.created_by} · {fmtDate(m.created_at)}</td><td className="actions">{canEdit && <button type="button" className="btn mini ghost" onClick={() => void del(m)}>Удалить</button>}</td></tr>)}
           {!maps.initial && !maps.items.length && <tr><td colSpan={4} className="muted">Решений по этим условиям нет.</td></tr>}</tbody></table></div>
       <ListFoot list={maps} />
@@ -349,8 +413,11 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
       <div className="table-scroll"><table className="table compact"><thead><tr>{candidateHead("name", "Программа")}{candidateHead("publisher", "Производитель", "hide-sm")}
         {candidateHead("hosts", "Устройств", "num")}{candidateHead("source", "Источник", "hide-sm")}
         {view === "ambiguous" && candidateHead("reason", "Причина")}<th><span className="sr-only">Действия</span></th></tr></thead>
-        <tbody>{candidates.items.map((u, i) => <tr key={`${u.source}:${u.catalog_key}:${i}`}><td><strong>{u.name}</strong><span className="sub mono small">{u.catalog_key}</span></td>
-          <td className="small hide-sm">{u.publisher || "—"}</td><td className="num">{num(u.hosts)}</td><td className="small hide-sm">{u.source}</td>
+        <tbody>{candidates.items.map((u, i) => <tr key={`${u.source}:${u.catalog_key}:${i}`}><td><Link className="strong-link" to={`/software/p/${encodeURIComponent(u.catalog_key)}${u.source_id ? `?source=${u.source_id}` : ""}`}>{u.name}</Link>
+            <span className="sub mono small">{u.version || u.catalog_key}</span></td>
+          <td className="small hide-sm">{u.publisher || "—"}</td><td className="num">{u.hosts > 0 && u.source_id ? <Link className="strong-link" aria-label={`${u.hosts} · Устройства с ${u.name}`}
+            to={`/software?${new URLSearchParams({ source: u.source_id, hosts_source: u.source_id, hosts: u.catalog_key, hn: u.version ? `${u.name} · ${u.version}` : u.name,
+              hosts_active: "1", hosts_version: u.version ?? "" })}`}>{num(u.hosts)}</Link> : <span className="muted">{num(u.hosts)}</span>}</td><td className="small hide-sm">{u.source}</td>
           {view === "ambiguous" && <td className="small">{u.reason}</td>}
           <td className="actions">{canEdit && <><button type="button" className="btn mini" onClick={() => setPick({ key: u.catalog_key, name: u.name })}>Сопоставить</button> <button type="button" className="btn mini ghost" onClick={() => void exclude(u.catalog_key)}>Не проверять</button></>}</td></tr>)}
           {!candidates.initial && !candidates.items.length && <tr><td colSpan={view === "ambiguous" ? 6 : 5} className="muted">Программ по этим условиям нет.</td></tr>}</tbody></table></div>
@@ -359,7 +426,7 @@ function MappingsView({ ctx, onChanged }: { ctx: Ctx; onChanged: () => void }) {
       {report && <QuickReportPanel kind="quick_eol" title={report === "mappings" ? "Решения по сопоставлению EOL" : report === "ambiguous" ? "Спорные соответствия EOL" : "Программы без соответствия EOL"}
         options={{ scope: false }} params={{ ...(report === "mappings" ? { ...mapCols.values, mapping_sort: mapOrder.sort, mapping_desc: mapOrder.desc }
           : { ...matchCols.values, q: applied, candidate_sort: candidateOrder.sort, candidate_desc: candidateOrder.desc }), catalog_view: report }}
-        activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setReport(null)} />}
+        sourceIds={eolSources(ctx)} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setReport(null)} />}
       {toast}
     </>
   );

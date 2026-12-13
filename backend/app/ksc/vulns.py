@@ -72,8 +72,9 @@ async def products_aggregate(client: SourceClient, *, active_days: int | None, e
 HOST_VULNS_CAP = 20_000      # уязвимостей KSC на компьютер; выдача ровно такой длины — «показаны не все» (вызывающий пишет примечание)
 
 
-async def on_host(client: SourceClient, host_id: int) -> list[dict]:
-    rows = await client.run(q.VULNS_ON_HOST, {"host": int(host_id), "top": HOST_VULNS_CAP}, max_rows=HOST_VULNS_CAP)
+async def on_host(client: SourceClient, host_id: int, **filters) -> list[dict]:
+    where, params = vuln_where(**filters)
+    rows = await client.run(q.VULNS_ON_HOST_FILTERED.format(where=where), {**params, "host": int(host_id), "top": HOST_VULNS_CAP}, max_rows=HOST_VULNS_CAP)
     ids = sorted({int(r["descr_id"]) for r in rows})
     names: dict[int, dict[str, list[str]]] = {}
     for k in range(0, len(ids), 500):

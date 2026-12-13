@@ -100,6 +100,19 @@ async def test_group_and_ou_exclusions_apply_in_all_audit_views_and_reports(clie
     assert (await client.get(f"{base}/accounts/first.user", params=scope)).status_code == 404
     assert (await get("accounts", run=current_id))["total"] == 3
 
+    exact = {"run": current_id, "ou": "Office/Service", "ou_exact": True}
+    rows = (await get("ous", run=current_id))["items"]
+    ou_row = next(row for row in rows if row["ou"] == exact["ou"])
+    for path, opts, report_opts, count in (
+        ("findings", {"decision": "unresolved", "severity": "high_or_critical"}, {}, ou_row["high"]),
+        ("accounts", {"view": "with_unresolved"}, {"account_view": "with_unresolved"}, ou_row["with_findings"]),
+    ):
+        requested = await get(path, **exact, **opts)
+        assert requested["total"] == count == 1
+        assert requested["items"][0]["login"] == "first.user"
+        exported = await report(path, **exact, **(report_opts if path == "accounts" else opts))
+        assert [item["login"] for item in exported["items"]] == ["first.user"]
+
     old_key = "name:Служебные"
     old = await get("group-options", run=legacy_id, key=first)
     assert old["membership"] == "legacy" and old["items"][0]["key"] == old_key and old["selected"][0]["missing"]

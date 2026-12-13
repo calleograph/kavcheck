@@ -524,7 +524,10 @@ async def resolve_items(db: AsyncSession, source_id: uuid.UUID, items: list[dict
         if (it.get("kind") or "product") == "product":
             keys = list(dict.fromkeys([k for k in [it.get("product_key"), *(it.get("product_keys") or [])] if k]))
             rows = [r for r in [await db.get(CatalogProduct, (source_id, k)) for k in keys] if r is not None]
-            it["pid_product"] = {int(pid): r.name for r in rows for v in r.versions for pid in v.get("product_ids", [])}
+            version = it.get("catalog_version")
+            it["pid_product"] = {int(pid): r.name for r in rows for v in r.versions
+                                 if version is None or v["version"] == version
+                                 for pid in v.get("product_ids", [])}
             it["product_ids"] = sorted(it["pid_product"])
             if not rows:
                 missing.append(it.get("product_name") or it.get("product_key") or "?")

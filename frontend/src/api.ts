@@ -44,7 +44,7 @@ export interface VulnSummary { hosts: number; hidden_hosts: number; total: numbe
 export interface VulnProduct extends ScopedSource { product_id: number | null; name: string; hosts: number; vulns: number; critical: number; high: number; warning: number; total: number; patchable: number; last_detected: string | null }
 export interface HostVulnRow { id: string; keys: string[]; kla_id: string; title: string; severity: "critical" | "high" | "warning"; severity_ru: string; product: string; version: string; detected_by: ("ksc" | "external")[];
   verdict: "confirmed_ksc" | "confirmed_ext" | "potential"; verdict_ru: string; basis: string; exploited: boolean; sources: string[];
-  ksc: { url: string; patches_available: boolean; kb: string[]; detected: string | null } | null; external: { key: string; status: string; status_ru: string; basis: string; databases: string[] } | null }
+  ksc: { url: string; patches_available: boolean; kb: string[]; detected: string | null; severity?: string } | null; external: { key: string; status: string; status_ru: string; basis: string; databases: string[]; severity?: string } | null }
 export interface HostVulnGroup { gid: string; product: string; version: string; severity: "critical" | "high" | "warning"; severity_ru: string; cves: number; kev: number; sample: string[]; more: number; rows: number; confirmed_ksc: number; external_only: number; detected_by: string[]; eol: { status: string; status_ru: string; severity: string } | null }
 export interface ExtState { state: "none" | "updating" | "stalled" | "stale" | "fresh"; built_at: string | null; error: string; truncated: boolean }
 export interface OvalFeedInfo { id: string; group: string; name: string; url: string; size: number; current: boolean; selected: boolean }
@@ -99,7 +99,7 @@ export interface SessionsNow { items: SessionRow[]; total: number; more: boolean
   choices: { id: string; name: string }[] }
 export type QuickKind = "quick_catalog" | "quick_triage" | "quick_sessions" | "quick_zone" | "quick_vulns" | "quick_hosts" | "quick_protection" | "quick_events" | "quick_extvulns" | "quick_eol" | "quick_devices" | "quick_overview" | "quick_pentest" | "quick_hunt" | "quick_bi" | "quick_hier" | "quick_ad" | "quick_adaudit" | "quick_admin" | "quick_inv" | "quick_employee_protection" | "quick_detections";
 
-export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps" | "kes_patch";
+export type OvMetric = "total" | "active" | "inactive" | "never" | "servers" | "workstations" | "other_os" | "visible" | "agent_installed" | "av_any" | "av_running" | "av_installed" | "no_av" | "rtp_off" | "offline" | "unknown" | "bases_old" | "stale_info" | "protected" | "license_expired" | "crit_vuln" | "eol_os" | "eol_apps" | "kes_patch";
 export interface OvPeriod { days: number; connected: number; visible: number; av_installed: number; av_running: number; servers: number; workstations: number }
 export interface OvLicenseGroup { key: string; product: string; kind: string; limit: number | null; used: number | null; free: number | null; over: boolean; expires_at: string | null; state: "active" | "expiring" | "expired" | "unknown" | "perpetual"; shared: boolean; basis: string; pool: string; notes: string[]; origin: string[];
   sources: { id: string; name: string; lic_key: string; limit: number | null; used: number | null; origin: string; updated_at: string | null }[] }
@@ -635,7 +635,7 @@ export const api = {
     rebuild: (scope?: string) => req<CatalogState>("POST", "/catalog/rebuild", undefined, { sourceId: scope }),
     search: (q: string, sourceIds: string[]) => req<{ items: { key: string; name: string; publisher: string; hosts: number; hosts_all: number; latest_version: string; component: boolean }[] }>("GET", `/catalog/search${qs({ q, source_ids: sourceIds.join(",") })}`),
     product: (key: string, allHosts = false, scope?: string) => req<CatalogProductFull>("GET", `/catalog/products/${encodeURIComponent(key)}${qs({ all_hosts: allHosts })}`, undefined, { sourceId: scope }),
-    productHosts: (key: string, p: { version?: string; branch?: string | null; all_hosts?: boolean; sort?: string; desc?: boolean; offset?: number; limit?: number }, scope?: string) => req<Page<ProductHost> & { hidden_hosts: number; fetched_at: string }>("GET", `/catalog/products/${encodeURIComponent(key)}/hosts${qs(p)}`, undefined, { sourceId: scope }),
+    productHosts: (key: string, p: { version?: string; branch?: string | null; all_hosts?: boolean; sort?: string; desc?: boolean; offset?: number; limit?: number }, scope?: string) => req<Page<ProductHost> & { hidden_hosts: number; fetched_at: string }>("GET", `/catalog/products/${encodeURIComponent(key)}/hosts${qs({ ...p, missing_version: p.version === "" || undefined })}`, undefined, { sourceId: scope }),
     overrides: () => req<{ items: CatalogOverride[] }>("GET", "/catalog/overrides"),
     addOverride: (body: { kind: CatalogOverride["kind"]; from_key?: string | null; match_names?: string[]; to_key?: string | null; to_name?: string | null; to_publisher?: string | null; note?: string | null }) => req<{ items: CatalogOverride[] }>("POST", "/catalog/overrides", body),
     deleteOverride: (id: string) => req<void>("DELETE", `/catalog/overrides/${id}`),
@@ -654,7 +654,7 @@ export const api = {
     hosts: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnHost> & { summary: VulnSummary | null; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/hosts${qs(p)}`, undefined, { sourceId: scope }),
     products: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnProduct> & { fetched_at?: string; activity_days?: number; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/products${qs(p)}`, undefined, { sourceId: scope }),
     list: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VulnDescr> & { summary?: VulnListSummary; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/list${qs(p)}`, undefined, { sourceId: scope }),
-    host: (id: number, scope?: string) => req<{ host: Host; items: HostVuln[]; counts: Record<"critical" | "high" | "warning", number>; total: number; fetched_at: string; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/hosts/${id}`, undefined, { sourceId: scope }),
+    host: (id: number, scope?: string, filters?: Record<string, string>) => req<{ host: Host; items: HostVuln[]; counts: Record<"critical" | "high" | "warning", number>; total: number; truncated?: boolean; fetched_at: string; unsupported?: string[]; source_errors?: ScopedSourceError[] }>("GET", `/vulnerabilities/hosts/${id}${qs(filters ?? {})}`, undefined, { sourceId: scope }),
   },
   protection: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<ProtHost> & { summary: ProtSummary | null; unsupported?: string[] }>("GET", `/protection${qs(p)}`),
   events: {
@@ -667,23 +667,24 @@ export const api = {
   },
   hosts: {
     hardware: (id: number, scope?: string) => req<HostHardware>("GET", `/hosts/${id}/hardware`, undefined, { sourceId: scope }),
-    vulns: (id: number, external = true, offset = 0, scope?: string, selection?: { q: string; verdict: string; sort: string; desc: boolean }) =>
+    vulns: (id: number, external = true, offset = 0, scope?: string, selection?: Record<string, string | boolean>) =>
       req<HostVulnsAll>("GET", `/hosts/${id}/vulnerabilities${qs({ group: "product", limit: 100, offset, external, ...selection })}`, undefined, { sourceId: scope }),
-    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean, scope?: string, sort = "", desc = false) =>
-      req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external, sort, desc })}`, undefined, { sourceId: scope }),
+    vulnItems: (id: number, product: string, version: string, offset: number, external: boolean, scope?: string, sort = "", desc = false, filters?: Record<string, string | boolean>) =>
+      req<{ items: HostVulnRow[]; total: number; offset: number }>("GET", `/hosts/${id}/vulnerabilities/items${qs({ product, version, offset, limit: 25, external, sort, desc, ...filters })}`, undefined, { sourceId: scope }),
     list: (p: Record<string, string | number | boolean | undefined>, scope?: string) => req<Page<Host> & { hidden: number; activity_days: number; fetched_at: string | null; snapshot?: string; not_ready?: string[]; stale_sources?: string[] }>("GET", `/hosts${qs(p)}`, undefined, { sourceId: scope }),
     one: (id: number, scope?: string) => req<{ host: Host; activity_days: number; fetched_at: string; software: { install_id: number; product_id: number; name: string; version: string; publisher: string; install_date: string | null }[]; kaspersky: { product_code: string; product: string; build: string; state: string; av_bases_date: string | null; is_av: boolean; has_rtp: boolean }[] }>("GET", `/hosts/${id}`, undefined, { sourceId: scope }),
   },
   eol: {
     summary: (zone = "", sourceId = "") => req<EolSummary>("GET", `/eol/summary${qs({ zone, source_id: sourceId })}`),
     infra: (p: Record<string, string | number | boolean | undefined | null>) => req<EolInfra>("GET", `/eol/infra${qs(p)}`),
-    hosts: (p: Record<string, string | number | boolean | undefined | null>) => req<{ total: number; items: EolHostRow[] }>("GET", `/eol/infra/hosts${qs(p)}`),
+    hosts: (p: Record<string, string | number | boolean | undefined | null>) => req<{ total: number; items: EolHostRow[] }>("GET", `/eol/infra/hosts${qs(p)}`, undefined, { sourceId: typeof p.source_id === "string" ? p.source_id : undefined }),
+    affected: (p: Record<string, QueryValue>) => req<{ total: number; items: (EolHostRow & { source_id: string; source: string })[] }>("GET", `/eol/infra/affected${qs(p)}`),
     products: (p: Record<string, string | number | boolean | undefined | null>) => req<{ total: number; categories: string[]; items: EolProductRow[] }>("GET", `/eol/products${qs(p)}`),
     product: (name: string) => req<EolProductCard>("GET", `/eol/products/${encodeURIComponent(name)}`),
     mappings: (p: Record<string, QueryValue> = {}) => req<{ items: EolMapping[]; total: number }>("GET", `/eol/mappings${qs(p)}`),
     setMapping: (b: { catalog_key: string; eol_product?: string | null; action: "map" | "exclude"; note?: string }) => req<{ id: string }>("POST", "/eol/mappings", b),
     delMapping: (id: string) => req<void>("DELETE", `/eol/mappings/${id}`),
-    unmatched: (p: Record<string, QueryValue>) => req<{ total: number; items: { catalog_key: string; name: string; publisher: string; hosts: number; reason?: string; source: string }[] }>("GET", `/eol/unmatched${qs(p)}`),
+    unmatched: (p: Record<string, QueryValue>) => req<{ total: number; items: { catalog_key: string; name: string; publisher: string; hosts: number; reason?: string; version?: string; source_id?: string; source: string }[] }>("GET", `/eol/unmatched${qs(p)}`),
     recalc: () => req<{ queued: number }>("POST", "/eol/recalc"),
     host: (sid: string, hid: number) => req<{ items: EolFinding[] }>("GET", `/eol/hosts/${sid}/${hid}`, undefined, { sourceId: sid }),
   },
@@ -736,6 +737,8 @@ export const api = {
     decide: (b: { device_id: number; ksc_source_id: string; host_id: number; decision: "confirm" | "reject" | "reset"; note?: string }) => req<{ ok: boolean; level: string; level_ru: string }>("POST", "/bi/matches/decide", b),
     bulk: (b: { action: "confirm" | "reject" | "reset"; scope: "exact" | "ids"; ids?: number[]; source_id?: string; preview: boolean }) => req<BiBulkPlan>("POST", "/bi/matches/bulk", b),
     bulkStatus: (op: string) => req<BiBulkOp>("GET", `/bi/matches/bulk/${op}`),
+    kscUserHosts: (p: Record<string, QueryValue>, scope?: string) =>
+      req<{ items: DeviceRow[]; total: number }>("GET", `/bi/ksc-user-hosts${qs(p)}`, undefined, { sourceId: scope }),
     kscUsers: (p: Record<string, string | number | boolean | undefined | null>) => req<BiPage<KscUserRow, { note: string }>>("GET", `/bi/ksc-users${qs(p)}`),
   },
   devices: {
@@ -799,9 +802,9 @@ export const api = {
       if (!r.ok) { let m = `Ошибка ${r.status}`; try { const d = await r.json(); if (typeof d.detail === "string") m = d.detail; } catch { /* текст по умолчанию */ } throw new ApiError(r.status, m); }
       return r.json() as Promise<{ requested: boolean; bytes: number }>;
     },
-    list: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VdbVulnRow>>("GET", `/vdb/vulns${qs(p)}`),
-    card: (key: string) => req<VdbCard>("GET", `/vdb/vulns/${encodeURIComponent(key)}`),
-    lookup: (id: string, live = false) => req<VdbLookup>("GET", `/vdb/lookup${qs({ id, live: live || undefined })}`),
+    list: (p: Record<string, string | number | boolean | undefined | null>, scope?: string) => req<Page<VdbVulnRow>>("GET", `/vdb/vulns${qs(p)}`, undefined, { sourceId: scope }),
+    card: (key: string, scope?: string) => req<VdbCard>("GET", `/vdb/vulns/${encodeURIComponent(key)}`, undefined, { sourceId: scope }),
+    lookup: (id: string, live = false, scope?: string) => req<VdbLookup>("GET", `/vdb/lookup${qs({ id, live: live || undefined })}`, undefined, { sourceId: scope }),
     findings: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VdbVulnRow> & { summary: VdbCounts }>("GET", `/vdb/findings${qs(p)}`),
     summary: () => req<VdbCounts>("GET", "/vdb/findings/summary"),
     plan: (p: Record<string, string | number | boolean | undefined | null>) => req<Page<VdbPlanRow> & { summary: { products: number; vulns: number; plan_ready: boolean } }>("GET", `/vdb/plan${qs(p)}`),

@@ -146,6 +146,28 @@ async def test_hosts_page_filters_sort_and_pagination_in_sql(app):
         assert [h["host_id"] for h in parts[0]["hosts"]] == [7]
 
 
+async def test_zone_summary_links_keep_overlapping_problems_and_eol_device_status(app):
+    from app.models import EolHostStat
+
+    await seed(app)
+    async with app.state.session_maker() as db:
+        db.add_all([EolHostStat(source_id=SID, host_id=i, w=w, active=active) for i, w, active in ((1, 3, True), (2, 1, True), (3, 3, False))])
+        await db.commit()
+        stats = (await ZR.group_stats(db, zone_id="z1"))["z1"]
+        assert stats["protection"] > stats["state"]["protection"]
+        for filters, count in (({"issues": "protection"}, stats["protection"]),
+                               ({"issues": "any"}, stats["active"] - stats["ok"]),
+                               ({"activity": "all", "eol_status": "eol"}, 1),
+                               ({"activity": "all", "eol_status": "any"}, 2)):
+            total, hosts = await ZR.hosts_page(db, "z1", [SID], bd=3, sd=30, ext=True,
+                                               default_days=30, zone_days={}, limit=500, **filters)
+            assert total == len(hosts) == count
+            report_filters = ZR.host_conditions(ZR.X(), [SID], **filters)
+            parts = await ZR.parts_for_zones(db, ["z1"], {}, [SID], activity_days=30, zone_activity={},
+                                             want_ext=True, include_inactive=True, online_only=False, host_filters=tuple(report_filters))
+            assert {h["host_id"] for h in parts[0]["hosts"]} == {h["host_id"] for h in hosts}
+
+
 async def test_dashboards_are_replaced_atomically_and_kept_when_not_recomputed(app):
     await seed(app, n=30)
     await ZR.refresh_dashboards(app.state.session_maker, ["z1"], default_days=30, data_at=NOW)

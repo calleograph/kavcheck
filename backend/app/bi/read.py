@@ -13,7 +13,7 @@ from datetime import datetime
 
 import re
 
-from sqlalchemy import String, and_, case, cast, exists, false, func, or_, select
+from sqlalchemy import String, and_, case, cast, exists, false, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..ksc.hosts import connected_bounds
@@ -491,21 +491,32 @@ async def match_list(db: AsyncSession, *, level: str = "", q: str = "", source_i
     return {"total": total, "items": items, "counts": counts}
 
 
-async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all_os: bool = False, offset: int = 0, limit: int = 50, names_max: int | None = 3,
-                    host_q: str = "", person_q: str = "", hosts_min: int | None = None, hosts_max: int | None = None,
-                    session_from: str | None = None, session_to: str | None = None, in_session: bool | None = None, sort: str = "login", desc: bool = False) -> dict:
-    """Пользователи KSC: учётные записи из списков вошедших (накопленные наблюдения), с числом компьютеров. По умолчанию — только Windows-компьютеры:
-    для Linux KSC обычно не передаёт пользователей, фиктивные записи не создаются."""
+def ksc_user_host_rows(sids, *, q="", all_os=False, login="", domain=""):
+    """Ровно одна строка на учётную запись и компьютер. Домен входит в идентификатор."""
     U, H = DeviceUser, ZcHost
-    j = U.__table__.join(ZcSource.__table__, ZcSource.source_id == U.source_id).join(H.__table__, and_(H.source_id == U.source_id, H.host_id == U.host_id, H.gen == ZcSource.gen))
+    identity = func.lower(U.login)
+    realm = func.lower(func.coalesce(U.domain, ""))
+    j = U.__table__.join(ZcSource.__table__, ZcSource.source_id == U.source_id).join(
+        H.__table__, and_(H.source_id == U.source_id, H.host_id == U.host_id, H.gen == ZcSource.gen))
     w = [U.source_id.in_(sids), U.kind == "user", U.resolved.is_(True)]
     if not all_os:
         w.append(func.lower(H.os).like("%windows%"))
     if (c := any_of(q, U.login, U.domain, H.name)) is not None:
         w.append(c)
-    key = func.lower(U.login)
-    g = select(key.label("login"), func.max(U.domain).label("domain"), func.count().label("hosts"),            # запись dev_users уникальна по (источник, компьютер, логин): число строк = число компьютеров
-               func.max(U.last_session_at).label("last_session_at"), func.max(case((U.session_now.is_(True), 1), else_=0)).label("now")).select_from(j).where(*w).group_by(key)
+    if login:
+        w.extend((identity == login.lower(), realm == domain.lower()))
+    return (select(identity.label("login"), realm.label("domain"), H.source_id, H.host_id, H.name,
+                   func.max(U.last_session_at).label("last_session_at"), func.max(case((U.session_now.is_(True), 1), else_=0)).label("now"))
+            .select_from(j).where(*w).group_by(identity, realm, H.source_id, H.host_id, H.name)).subquery()
+
+
+async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all_os: bool = False, offset: int = 0, limit: int = 50, names_max: int | None = 3,
+                    host_q: str = "", person_q: str = "", hosts_min: int | None = None, hosts_max: int | None = None,
+                    session_from: str | None = None, session_to: str | None = None, in_session: bool | None = None, sort: str = "login", desc: bool = False) -> dict:
+    """Учётные записи из списков вошедших KSC и число устройств каждой записи."""
+    H = ksc_user_host_rows(sids, q=q, all_os=all_os).c
+    g = (select(H.login, H.domain, func.count().label("hosts"), func.max(H.last_session_at).label("last_session_at"),
+                func.max(H.now).label("now")).group_by(H.login, H.domain))
     if sort == "host_names":
         g = g.add_columns(func.min(func.lower(H.name)).label("host_names"))
     if (host_match := column_like(H.name, host_q)) is not None:
@@ -513,12 +524,12 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
     first, stop = connected_bounds(session_from, session_to)
     for value, expr in ((hosts_min, func.count() >= hosts_min if hosts_min is not None else None),
                         (hosts_max, func.count() <= hosts_max if hosts_max is not None else None),
-                        (first, func.max(U.last_session_at) >= first if first is not None else None),
-                        (stop, func.max(U.last_session_at) < stop if stop is not None else None)):
+                        (first, func.max(H.last_session_at) >= first if first is not None else None),
+                        (stop, func.max(H.last_session_at) < stop if stop is not None else None)):
         if value is not None:
             g = g.having(expr)
     if in_session is not None:
-        g = g.having(func.max(case((U.session_now.is_(True), 1), else_=0)) == int(in_session))
+        g = g.having(func.max(H.now) == int(in_session))
     grouped = g.subquery()
     statement = select(grouped)
     person_match = any_of(person_q, BiPerson.full_name, BiPerson.department)
@@ -533,19 +544,21 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
         if sort == "bi":
             order = select(func.lower(BiPerson.full_name)).where(BiPerson.id == person_id).scalar_subquery()
     total = int((await db.execute(select(func.count()).select_from(statement.subquery()))).scalar_one())
-    rows = (await db.execute(statement.order_by((order.desc() if desc else order.asc()).nulls_last(), grouped.c.login).offset(offset).limit(limit))).all()
+    rows = (await db.execute(statement.order_by((order.desc() if desc else order.asc()).nulls_last(), grouped.c.login, grouped.c.domain).offset(offset).limit(limit))).all()
     names = defaultdict(list)
     if rows:
-        logins = [r.login for r in rows]
-        host_order = func.lower(H.name) if sort == "host_names" else U.last_session_at.desc().nulls_last()
-        hq = select(func.lower(U.login), H.name).select_from(j).where(*w, func.lower(U.login).in_(logins)).order_by(host_order, H.name)
-        for login, hn in (await db.execute(hq)).all():
-            if (names_max is None or len(names[login]) < names_max) and hn not in names[login]:          # отчёт — полный список компьютеров
-                names[login].append(hn)
+        accounts = [(r.login, r.domain) for r in rows]
+        host_order = func.lower(H.name) if sort == "host_names" else H.last_session_at.desc().nulls_last()
+        hq = (select(H.login, H.domain, H.name).where(tuple_(H.login, H.domain).in_(accounts))
+              .order_by(host_order, H.name, H.source_id, H.host_id))
+        for login, domain, name in (await db.execute(hq)).all():
+            group = names[(login, domain)]
+            if names_max is None or len(group) < names_max:
+                group.append(name)                 # совпадающее имя не объединяет устройства разных источников
     bi_by = {}
     if rows:
         for p in (await db.execute(select(BiPerson).where(or_(*(func.lower(BiPerson.email).like(re.sub(r"[\\\\%_]", lambda m: "\\" + m.group(), r.login) + "@%", escape="\\") for r in rows))).order_by(BiPerson.id))).scalars():
             bi_by.setdefault(p.email.split("@", 1)[0].lower(), p)
-    return {"total": total, "items": [{"login": r.login, "domain": r.domain, "hosts": int(r.hosts), "host_names": names[r.login], "last_session_at": r.last_session_at, "now": bool(r.now),
+    return {"total": total, "items": [{"login": r.login, "domain": r.domain, "hosts": int(r.hosts), "host_names": names[(r.login, r.domain)], "last_session_at": r.last_session_at, "now": bool(r.now),
                                        "bi_person": ({"id": bi_by[r.login].id, "name": bi_by[r.login].full_name, "department": bi_by[r.login].department} if r.login in bi_by else None)} for r in rows],
             "note": "Учётные записи из списков вошедших KSC (по наблюдениям KAV Checker). " + ("Показаны все ОС." if all_os else "Только Windows-компьютеры: для Linux KSC обычно не передаёт пользователей.")}

@@ -36,7 +36,7 @@ from ..services.audit import write_audit
 from ..services.sources import deduplicate_sources
 
 log = logging.getLogger("app.bi")
-from .schemas import CalendarDate, KscUserSort
+from .schemas import CalendarDate, DeviceSort, KscUserSort
 
 router = APIRouter(prefix="/bi", tags=["bi"])
 SAMPLE_ROWS = 5
@@ -636,6 +636,20 @@ async def ksc_users(q: str = Query("", max_length=200), all_os: bool = False, so
         for it in out["items"]:
             it["bi_person"] = None
     return out
+
+
+@router.get("/ksc-user-hosts")
+async def ksc_user_hosts(login: str = Query(..., min_length=1, max_length=200), domain: str = Query("", max_length=200),
+                         q: str = Query("", max_length=200), all_os: bool = False, offset: int = Query(0, ge=0),
+                         limit: int = Query(50, ge=1, le=500), sort: DeviceSort = "name", desc: bool = False,
+                         su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+    """Компьютеры конкретной учётной записи в области источников списка KSC."""
+    from ..devices.read import list_devices
+
+    names = {source.id: source.name for source in deduplicate_sources(srcs)[0]}
+    rows = R.ksc_user_host_rows(list(names), q=q, all_os=all_os, login=login, domain=domain).c
+    return await list_devices(db, list(names), names, all_hosts=True, offset=offset, limit=limit, sort=sort, desc=desc,
+                              host_matches=select(rows.source_id, rows.host_id), history_limit=0)
 
 
 @router.get("/stats")

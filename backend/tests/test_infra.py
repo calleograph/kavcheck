@@ -63,6 +63,40 @@ async def test_infrastructure_column_filters_match_reports(client, app):
         assert [row[field] for row in report.json()["items"]] == expected
 
 
+async def test_rack_report_has_exact_active_equipment_list(client, app):
+    from app.models import InvLocation
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    async with app.state.session_maker() as db:
+        rack = InvLocation(kind="rack", name="Стойка A", path="Стойка A", data={"units": 12})
+        other = InvLocation(kind="rack", name="Стойка B", path="Стойка B")
+        db.add_all([rack, other])
+        await db.flush()
+        db.add_all([
+            InvAsset(inv_no="EX-01", name="Сервер A", cls="server", location_id=rack.id, st_cls="use", rack_unit=3, rack_units=2),
+            InvAsset(inv_no="EX-02", name="Сервер B", cls="server", location_id=rack.id, st_cls="writeoff", rack_unit=1),
+            InvAsset(inv_no="EX-03", name="Сервер C", cls="server", location_id=rack.id, st_cls="repair"),
+            InvAsset(inv_no="EX-04", name="Сервер D", cls="server", location_id=other.id, st_cls="use", rack_unit=1),
+        ])
+        await db.commit()
+        rid = rack.id
+    racks = await client.get(f"{API}/infra/racks")
+    row = next(item for item in racks.json()["items"] if item["id"] == rid)
+    assert row["free"] == 10 and [asset["inv_no"] for asset in row["unplaced"]] == ["EX-03"]
+    report = await client.post("/api/v1/quick/preview", json={"kind": "quick_inv", "params": {"view": "infra_racks", "infra_rack_id": rid}})
+    assert report.status_code == 200, report.text
+    summary = report.json()["items"]
+    assert summary[0]["free"] == row["free"] and len(summary) == 1
+    assert summary[0]["items"] == len(row["items"]) == 2
+
+    from app.reports.quick import Ctx, build
+
+    doc = await build("quick_inv", None, {"view": "infra_racks", "infra_rack_id": rid},
+                      Ctx(source_name="KAV Checker", activity_days=30, sm=app.state.session_maker))
+    assert [asset["inv_no"] for asset in doc["tables"][1]["rows"]] == [asset["inv_no"] for asset in row["items"]]
+
+
+
 def test_uuid_byte_order_variants_match():
     win = "B6D43842-9000-753E-9406-B310EAFA2B1E"                                   # так видит Windows внутри гостя VMware
     assert K.uuid_variants(UUID_VMX) & K.uuid_variants(win)

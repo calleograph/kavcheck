@@ -207,7 +207,7 @@ async def changes(run: str | None = None, include_inactive: bool = False, exclud
 @router.get("/policies")
 async def policies(su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Политика, по которой выполнена каждая успешная проверка (история изменений сроков и порогов)."""
-    rows = (await db.execute(select(AdAuditRun).where(AdAuditRun.status == "ok").order_by(AdAuditRun.started_at.desc()).limit(120))).scalars().all()
+    rows, _ = await Q.run_history(db, successful=True)
     return {"items": [{"id": str(r.id), "started_at": _iso(r.started_at), "kind_ru": AS.KIND_RU.get(r.kind, r.kind), "by": r.by, "policy": r.policy} for r in rows]}
 
 
@@ -225,8 +225,7 @@ async def run_now(body: RunBody, request: Request, su: SessionUser = Depends(req
 
 @router.get("/runs")
 async def runs(include_inactive: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(select(AdAuditRun).order_by(AdAuditRun.started_at.desc()).limit(120))).scalars().all()
-    counts = await Q.totals(db, [r for r in rows if r.status == "ok"]) if not include_inactive else {}
+    rows, counts = await Q.run_history(db, include_inactive=include_inactive)
     return {"items": [{k: v for k, v in _run_out(r, counts.get(r.id)).items() if k not in ("notes", "coverage")} for r in rows]}
 
 
@@ -240,14 +239,14 @@ def _acc_out(a: A, at: datetime) -> dict:
 
 @router.get("/accounts")
 async def accounts(run: str | None = None, q: str = Query("", max_length=200), category: str = Query("", pattern=r"^(|user|admin|service|temp|contractor|undefined)$"),
-                   view: str = Query("", pattern=r"^(|" + "|".join(Q.ACCOUNT_VIEWS) + ")$"), include_inactive: bool = False, bucket: str = Query("", pattern=r"^(|le30|le90|le180|gt180|unknown)$"), ou: str = Query("", max_length=200),
+                   view: str = Query("", pattern=r"^(|" + "|".join(Q.ACCOUNT_VIEWS) + ")$"), include_inactive: bool = False, bucket: str = Query("", pattern=r"^(|le30|le90|le180|gt180|unknown)$"), ou: str = Query("", max_length=200), ou_exact: bool = False,
                    sort: str = Query("risk", pattern=r"^(" + "|".join(Q.ACCOUNT_SORTS) + ")$"), desc: bool = True, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
                    exclude_group: GroupFilters = None, exclude_ou: OUFilters = None, cols: AccountColumns = Depends(), su: SessionUser = Depends(require_security),
                    db: AsyncSession = Depends(get_db)):
     r = await _run(db, run)
     if r is None:
         return {"items": [], "total": 0, "offset": offset, "limit": limit, "run": None}
-    stmt = Q.accounts(r, include_inactive=include_inactive, q=q, category=category, view=view, bucket=bucket, ou=ou, exclude_group=exclude_group or (), exclude_ou=exclude_ou or (), cols=cols)
+    stmt = Q.accounts(r, include_inactive=include_inactive, q=q, category=category, view=view, bucket=bucket, ou=ou, ou_exact=ou_exact, exclude_group=exclude_group or (), exclude_ou=exclude_ou or (), cols=cols)
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     order = Q.account_order(r.started_at, sort, desc)
     rows = (await db.execute(stmt.order_by(*order).offset(offset).limit(limit))).scalars().all()
@@ -293,7 +292,7 @@ def _find_out(f: Fd, ou: str | None, enabled: bool | None, acc_state: str) -> di
 async def findings(run: str | None = None, q: str = Query("", max_length=200), code: str = Query("", max_length=24), severity: str = Query("", pattern=r"^(|critical|high|medium|low|high_or_critical)$"),
                    status: str = Query("", pattern=r"^(|violation|review)$"), category: str = Query("", pattern=r"^(|user|admin|service|temp|contractor|undefined)$"),
                    decision: str = Query("", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$"), carried: bool = False, fresh: bool = False, reopened: bool = False, gone: bool = False,
-                   ou: str = Query("", max_length=200), state: str = Query("", pattern=r"^(|enabled|disabled)$"), include_inactive: bool = False,
+                   ou: str = Query("", max_length=200), ou_exact: bool = False, state: str = Query("", pattern=r"^(|enabled|disabled)$"), include_inactive: bool = False,
                    sort: str = Query("", pattern=r"^(|" + "|".join(Q.FINDING_SORTS) + ")$"), desc: bool = True,
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), exclude_group: GroupFilters = None, exclude_ou: OUFilters = None, cols: FindingColumns = Depends(),
                    su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
@@ -306,11 +305,11 @@ async def findings(run: str | None = None, q: str = Query("", max_length=200), c
     snapshot = await DF.prev_run(db, r) if gone else r
     if snapshot is None or (gone and (fresh or reopened)):
         return {"items": [], "total": 0, "offset": offset, "limit": limit}
-    stmt = Q.findings(snapshot, include_inactive=include_inactive, q=q, ou=ou, code=code, severity=severity, status=status,
+    stmt = Q.findings(snapshot, include_inactive=include_inactive, q=q, ou=ou, ou_exact=ou_exact, code=code, severity=severity, status=status,
                       category=category, decision=decision, carried=carried, fresh=fresh, reopened=reopened, state=state, exclude_group=exclude_group or (), exclude_ou=exclude_ou or (), cols=cols)
     if gone:
         stmt = Q.resolved(stmt, r, include_inactive=include_inactive, state=state, exclude_group=exclude_group or (), exclude_ou=exclude_ou or ())
-    domain = None if gone else await KR.finding(db, snapshot, q=q, ou=ou, code=code, severity=severity, status=status,
+    domain = None if gone or ou_exact else await KR.finding(db, snapshot, q=q, ou=ou, code=code, severity=severity, status=status,
                                                 category=category, decision=decision, carried=carried, fresh=fresh, reopened=reopened, state=state, cols=cols)
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one() + int(domain is not None)
     domain_index = await Q.domain_finding_index(db, stmt, domain, sort, desc) if domain is not None else -1

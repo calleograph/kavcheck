@@ -14,6 +14,7 @@ from .search import PROBLEM_EOL, SEV_RANK
 
 
 class PlanFilters(BaseModel):
+    product_key: str = Field(default="", max_length=160)
     new_only: bool = False
     min_severity: Literal["", "critical", "high", "medium", "low"] = ""
     exploited: bool = False
@@ -40,6 +41,8 @@ EOL_NAMES = {"eol": "EOL", "extended": "Расширенная поддержк�
 
 def _findings(sid, f: PlanFilters):
     cond = [FP.source_id == sid]
+    if f.product_key:
+        cond.append(FP.product_key == f.product_key)
     if f.category:
         cond.append(FP.category == f.category)
     if f.min_severity:

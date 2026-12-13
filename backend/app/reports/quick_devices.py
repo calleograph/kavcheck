@@ -10,6 +10,7 @@ from collections import Counter
 from ..devices import read as D
 from ..ksc.driver import KscError, SourceClient
 from ..models import KscSource
+from ..services.sources import deduplicate_sources
 from sqlalchemy import select
 from .quick import Ctx, col, metric
 
@@ -81,10 +82,19 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         except ValueError:
             raise KscError("params", "Неверный источник") from None
         sids = [one] if one in sids else sids
-    if p.get("view") == "users":
+    host_matches = None
+    if p.get("view") == "users" or p.get("ksc_login"):
+        from ..bi.read import ksc_user_host_rows
+
         async with ctx.sm() as db:
-            names = {s.id: s.name for s in (await db.execute(select(KscSource).where(KscSource.id.in_(sids)))).scalars()}
-        return await _users(sids, names, p, ctx)
+            scope = (await db.scalars(select(KscSource).where(KscSource.id.in_(sids)).order_by(KscSource.position, KscSource.name))).all()
+            names = {source.id: source.name for source in deduplicate_sources(scope)[0]}
+        sids = list(names)
+        if p.get("view") == "users":
+            return await _users(sids, names, p, ctx)
+        match = ksc_user_host_rows(sids, q=p.get("ksc_q") or "", all_os=bool(p.get("all_os")),
+                                   login=p["ksc_login"], domain=p.get("ksc_domain") or "").c
+        host_matches = select(match.source_id, match.host_id)
     rows: list[dict] = []
     async with ctx.sm() as db:
         names = {s.id: s.name for s in (await db.execute(select(KscSource).where(KscSource.id.in_(sids)))).scalars()}
@@ -92,9 +102,9 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         scope = None
         while True:
             page = await D.list_devices(db, sids, names, q=p.get("q") or "", zone=p.get("zone") or "", os_q=p.get("os") or "", user_q=p.get("user") or "", eol=p.get("eol") or "",
-                                        all_hosts=bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None, now=ctx.now,
+                                        all_hosts=host_matches is not None or bool(p.get("include_inactive")), show_service=bool(p.get("show_service")), offset=offset, limit=PAGE, history_limit=None, now=ctx.now,
                                         group_q=p.get("ksc_group") or "", ip=p.get("ip") or "", connected_from=p.get("connected_from"), connected_to=p.get("connected_to"),
-                                        week_min=p.get("week_min"), week_max=p.get("week_max"), critical_min=p.get("critical_min"), critical_max=p.get("critical_max"),
+                                        week_min=p.get("week_min"), week_max=p.get("week_max"), critical_min=p.get("critical_min"), critical_max=p.get("critical_max"), host_id=p.get("host_id"), host_matches=host_matches,
                                         sort=p.get("table_sort") or "name", desc=bool(p.get("table_desc")))
             if scope is None:
                 scope = page
@@ -118,11 +128,15 @@ async def build_devices(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                metric("eol", "С проблемами поддержки (EOL)", sum(1 for r in rows if r["eol"]), "", "danger" if any(r["eol"] for r in rows) else "ok"),
                metric("eol_crit", "Из них с критической", sum(1 for r in rows if r["eol_crit"]))]
     cond = [{"label": "Источники", "text": ", ".join(names.get(s, "?") for s in sids)}]
-    for label, key in (("Поиск", "q"), ("ОС", "os"), ("Пользователь", "user"), ("Группа", "ksc_group"), ("IP-адрес", "ip"), ("Подключение с (UTC)", "connected_from"),
+    for label, key in (("Идентификатор устройства KSC", "host_id"), ("Поиск", "q"), ("ОС", "os"), ("Пользователь", "user"), ("Группа", "ksc_group"), ("IP-адрес", "ip"), ("Подключение с (UTC)", "connected_from"),
                        ("Подключение по (UTC)", "connected_to"), ("Пользователей за 7 суток от", "week_min"), ("Пользователей за 7 суток до", "week_max"),
                        ("Критических EOL от", "critical_min"), ("Критических EOL до", "critical_max")):
         if p.get(key) not in (None, ""):
             cond.append({"label": label, "text": f"«{p[key]}»"})
+    if p.get("ksc_login"):
+        cond.append({"label": "Учётная запись KSC", "text": "\\".join(filter(None, (p.get("ksc_domain"), p["ksc_login"])))})
+        if p.get("ksc_q"):
+            cond.append({"label": "Исходный поиск", "text": p["ksc_q"]})
     if p.get("zone"):
         cond.append({"label": "Зона ответственности", "text": "Без ответственного" if p["zone"] == "none" else p["zone"]})
     if p.get("eol"):

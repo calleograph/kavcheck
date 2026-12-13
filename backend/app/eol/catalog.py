@@ -10,6 +10,7 @@ from ..search import any_field, any_of, matcher
 from ..vdb.match import Matcher
 from . import compute as C
 from . import read as R
+from .classify import classify
 
 Text = Annotated[str, Field(max_length=200)]
 Count = Annotated[int, Field(ge=0, le=2_147_483_647)]
@@ -63,13 +64,15 @@ async def products(db, sids, *, q="", category="", vendor="", state="", sort="na
     if vendor:
         v = vendor.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         cond.append(P.search.like(f"%:{v}:%", escape="\\"))
-    inst = (select(F.eol_product.label("p"), func.count().label("cnt"), func.coalesce(func.sum(F.hosts_active), 0).label("hosts"))
+    counts = R.product_device_keys(sids).subquery()
+    hosts = select(counts.c.p, func.count().label("hosts")).group_by(counts.c.p).subquery()
+    inst = (select(F.eol_product.label("p"), func.count().label("cnt"))
             .where(F.source_id.in_(sids), F.eol_product != "", F.status.in_(R.PROBLEM_STATUSES)).group_by(F.eol_product).subquery())
     sup = (select(L.product.label("p"), func.sum(case((func.coalesce(L.eol_from, date(9999, 1, 1)) > date.today(), 1), else_=0)).label("supported"))
            .group_by(L.product).subquery())
-    j = P.__table__.outerjoin(inst, inst.c.p == P.name).outerjoin(sup, sup.c.p == P.name)
+    j = P.__table__.outerjoin(inst, inst.c.p == P.name).outerjoin(sup, sup.c.p == P.name).outerjoin(hosts, hosts.c.p == P.name)
     supported = func.coalesce(sup.c.supported, 0)
-    installed = func.coalesce(inst.c.hosts, 0)
+    installed = func.coalesce(hosts.c.hosts, 0)
     if state:
         cond.append({"installed": inst.c.cnt > 0, "supported": supported > 0, "eol": supported == 0}[state])
     for column, low, high in ((P.releases_n, cols.releases_min, cols.releases_max), (supported, cols.supported_min, cols.supported_max),
@@ -124,7 +127,7 @@ async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0,
                  "source": select(func.lower(KscSource.name)).where(KscSource.id == F.source_id).scalar_subquery()}[sort]
         stmt = select(F).where(*cond).order_by(order.desc() if desc else order.asc(), F.source_id, F.subject, F.version).offset(offset).limit(limit)
         return {"total": total, "items": [{"catalog_key": f.subject, "name": f.title, "publisher": f.publisher, "hosts": f.hosts_active,
-                                           "reason": f.condition, "source": names.get(f.source_id, "")} for f in (await db.scalars(stmt)).all()]}
+                                           "reason": f.condition, "version": f.version, "source_id": str(f.source_id), "source": names.get(f.source_id, "")} for f in (await db.scalars(stmt)).all()]}
 
     if matcher(cols.candidate_reason):
         return {"total": 0, "items": []}
@@ -149,7 +152,28 @@ async def candidates(db, sources, *, q="", cols=None, ambiguous=False, offset=0,
                 continue
             prev = rows.get(p.key)
             if prev is None or p.hosts_active > prev["hosts"]:
-                rows[p.key] = {"catalog_key": p.key, "name": p.name, "publisher": p.publisher, "hosts": p.hosts_active, "source": src.name}
+                rows[p.key] = {"catalog_key": p.key, "name": p.name, "publisher": p.publisher, "hosts": p.hosts_active, "source_id": str(src.id), "source": src.name}
     ordered = sorted(rows.values(), key=lambda r: (r["source"], r["catalog_key"]))
     ordered.sort(key=lambda r: r["hosts"] if sort == "hosts" else r.get(sort, "").casefold(), reverse=desc)
     return {"total": len(ordered), "items": ordered[offset:offset + limit]}
+
+
+async def product_card(db, sids, name):
+    p = await db.get(EolProduct, name)
+    if p is None:
+        return None
+    today = date.today()
+    rels = (await db.execute(select(EolRelease).where(EolRelease.product == name).order_by(EolRelease.position))).scalars().all()
+    found = dict((await db.execute(select(EolFinding.eol_release, func.count()).where(
+        EolFinding.source_id.in_(sids), EolFinding.eol_product == name, EolFinding.status.in_(R.PROBLEM_STATUSES))
+        .group_by(EolFinding.eol_release))).all())
+    keys = R.product_device_keys(sids, product=name, by_release=True).subquery()
+    counts = dict((await db.execute(select(keys.c.release, func.count()).group_by(keys.c.release))).all())
+    out = []
+    for r in rels:
+        lc = classify(r, p.labels, today)
+        out.append({"name": r.name, "label": r.label, "codename": r.codename, "release_date": r.release_date, "lts": r.is_lts, "eoas_from": r.eoas_from, "eol_from": r.eol_from, "eoes_from": r.eoes_from,
+                    "discontinued_from": r.discontinued_from, "latest": r.latest_name, "status": lc.status, "status_ru": R.STATUS_RU.get(lc.status, lc.status), "severity": lc.severity, "condition": lc.condition,
+                    "installed_hosts": counts.get(r.name, 0), "installed_items": found.get(r.name, 0)})
+    return {"name": p.name, "label": p.label or p.name, "category": p.category, "tags": p.tags, "labels": p.labels, "links": p.links, "identifiers": p.identifiers, "aliases": p.aliases, "releases": out,
+            "updated_at": p.updated_at}

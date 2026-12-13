@@ -187,12 +187,13 @@ VULN_PRODUCTS_AGG = f"""SELECT COALESCE(vp.nId, 0) AS vp_id, COALESCE(vp.wstrNam
 JOIN dbo.v_akpub_host h ON h.nId = o.nHostId
 WHERE {{where}}
 GROUP BY COALESCE(vp.nId, 0), COALESCE(vp.wstrName, p.wstrDisplayName, N'')"""
-VULNS_ON_HOST = f"""SELECT TOP (%(top)s) o.nId AS occurrence_id, d.nId AS descr_id, d.wstrPrimaryName AS kla_id, d.nKlSeverity AS severity, d.wstrDescriptionURL AS url,
+VULNS_ON_HOST_FILTERED = f"""SELECT TOP (%(top)s) o.nId AS occurrence_id, d.nId AS descr_id, d.wstrPrimaryName AS kla_id, d.nKlSeverity AS severity, d.wstrDescriptionURL AS url,
        vp.nId AS vp_id, vp.wstrName AS product, ev.strProductDisplVersion AS product_version, p.wstrDisplayName AS app_name, p.wstrDisplayVersion AS app_version,
        p.wstrPublisher AS publisher, o.tmDetectTime AS detected, o.bPatchesAvailable AS patches_available
 {VULN_FROM}
-WHERE {VULNS_WHERE} AND o.nHostId = %(host)s
+WHERE {{where}} AND o.nHostId = %(host)s
 ORDER BY d.nKlSeverity DESC, o.tmDetectTime DESC"""
+VULNS_ON_HOST = VULNS_ON_HOST_FILTERED.format(where=VULNS_WHERE)
 # Быстрые отчёты: действующие обнаружения целиком (уязвимость × компьютер × программа) с данными компьютера; keyset по o.nId, выбор — в {extra}
 VULN_DETAIL = f"""SELECT TOP ({{top}}) o.nId AS occurrence_id, d.nId AS descr_id, d.wstrPrimaryName AS kla_id, d.nKlSeverity AS severity, d.wstrDescriptionURL AS url,
        vp.nId AS vp_id, vp.wstrName AS product, ev.strProductDisplVersion AS product_version, p.wstrDisplayName AS app_name, p.wstrDisplayVersion AS app_version,
@@ -280,6 +281,14 @@ WHERE {where} ORDER BY {order}, e.nId DESC OFFSET %(offset)s ROWS FETCH NEXT %(l
 # Все события выборки одним запросом (отчёты): без OFFSET и повторного COUNT на каждой порции; TOP ограничивает чтение пределом отчёта
 EVENTS_ALL = EVENTS_PAGE.replace("SELECT e.nId AS event_id", "SELECT TOP (%(cap)s) e.nId AS event_id", 1).split(" OFFSET ")[0]
 EVENTS_COUNT = "SELECT COUNT(*) AS n FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId WHERE {where}"
+EVENTS_HOSTS_PAGE = """SELECT e.nHostId AS host_id, h.wstrDisplayName AS name, h.nIp AS ip_int,
+       h.wstrOSName AS os, h.nGroup AS group_id, h.tmLastNagentConnected AS last_connected, h.nStatus AS status_bits,
+       COUNT(*) AS events, COUNT(*) OVER() AS total
+FROM dbo.v_akpub_ev_event e LEFT JOIN dbo.v_akpub_host h ON h.nId = e.nHostId
+WHERE {where} AND e.nHostId IS NOT NULL
+GROUP BY e.nHostId, h.wstrDisplayName, h.nIp, h.wstrOSName, h.nGroup, h.tmLastNagentConnected, h.nStatus
+ORDER BY {order}, e.nHostId OFFSET %(offset)s ROWS FETCH NEXT %(limit)s ROWS ONLY"""
+
 
 # KES for Windows, Patch installation failed (KSC event type 00000869).
 KES_PATCH_PAGE = """SELECT TOP (%(limit)s) e.nId AS event_id, e.tmRiseTime AS at, e.nHostId AS host_id,

@@ -465,3 +465,61 @@ async def test_two_concurrent_calculations_of_one_source_do_not_conflict(app):
     async with sm() as db:
         n = len((await db.execute(select(EolFinding).where(EolFinding.source_id == sid))).scalars().all())
     assert n == results[0]["items"] == 3
+
+
+async def test_clicked_eol_count_matches_devices_and_export(client, app):
+    from app.models import ZcHost, ZcSource
+    from app.reports.runner import Runner
+    from tests.test_audit_e2e import _run
+
+    await login(client, "admin", "Admin-Passw0rd-123")
+    sid = await seed(app)
+    sm = app.state.session_maker
+    headers = {"X-Source-Id": str(sid)}
+    async with sm() as db:
+        src = await db.get(KscSource, sid)
+        await db.delete(await db.get(CatalogProduct, (sid, "php")))
+        await db.flush()
+        db.add(cat(sid, "php", "PHP", "The PHP Group", [("7.4.16", [11]), ("7.4.17", [12])]))
+        db.add(ZcSource(source_id=sid, gen=1, status="ready"))
+        for hid in (1, 5):
+            db.add(ZcHost(source_id=sid, host_id=hid, gen=1, name=f"srv-{hid}", active=True,
+                          os="Windows", data={"ip": f"192.0.2.{hid}"}))
+        await db.commit()
+    await C.compute_source(sm, FakeKsc({11: [(1, 1)], 12: [(1, 1), (5, 1)]}, hosts()), src, activity_days=30, today=TODAY)
+
+    async def get(path, **filters):
+        response = await client.get(f"/api/v1/eol/{path}", headers=headers, params=filters)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def preview(**params):
+        body = {"kind": "quick_eol", "source_ids": [str(sid)], "params": params}
+        response = await client.post("/api/v1/quick/preview", headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert (await get("infra", status="problems"))["total"] == 3
+    assert (await get("summary"))["devices"]["eol"] == 2
+    assert (await get("infra/affected", bucket="eol", limit=1))["total"] == 2
+    assert (await get("infra/affected", bucket="undetermined"))["items"][0]["host_id"] == 4
+    product = (await get("products", q="php"))["items"][0]
+    assert product["installed_hosts"] == 2
+    releases = (await get("products/php"))["releases"]
+    assert next(r for r in releases if r["name"] == "7.4")["installed_hosts"] == 2
+    assert (await preview(catalog_view="releases", product="php", release_sort="installed_hosts", release_desc=True))["items"][0]["name"] == "7.4"
+
+    device_filter = {"product": "php", "release": "7.4", "q": "srv-1"}
+    assert [r["name"] for r in (await get("infra/affected", **device_filter))["items"]] == ["srv-1"]
+    params = {"product": "php", "release": "7.4", "host_q": "srv-1", "product_hosts": True}
+    assert [r["name"] for r in (await preview(**params))["items"]] == ["srv-1"]
+    assert (await preview(host_bucket="eol"))["total"] == 2
+    host_report = await preview(host_id=5, include_inactive=True)
+    assert [r["version"] for r in host_report["items"]] == ["7.4.17"]
+    queued = await client.post("/api/v1/reports", headers=headers,
+                               json={"kind": "quick_eol", "source_ids": [str(sid)], "params": params})
+    assert queued.status_code == 201, queued.text
+    job_id = queued.json()["id"]
+    await _run(app, Runner(app.state.session_maker, app.state.settings, app.state.settings_svc, app.state.journal), job_id)
+    csv = await client.get(f"/api/v1/reports/{job_id}/download/csv")
+    assert csv.status_code == 200 and "srv-1" in csv.text and "srv-5" not in csv.text

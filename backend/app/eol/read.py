@@ -86,7 +86,9 @@ def _filters(sids, *, q, kind, product, publisher, severity, status, columns=Non
     c.extend(finding_text_conditions(q, product, publisher, severity, columns or {}))
     if kind:
         c.append(EolFinding.kind == kind)
-    if status:
+    if status == "problems":
+        c.append(EolFinding.status.in_(PROBLEM_STATUSES))
+    elif status:
         c.append(EolFinding.status == status)
     else:
         c.append(or_(EolFinding.status.in_(PROBLEM_STATUSES), and_(EolFinding.kind == "os", EolFinding.status == UNDETERMINED)))
@@ -138,7 +140,7 @@ async def _list_zone(db, sids, src_names, zone, *, q, kind, product, publisher, 
     by_status: dict[str, int] = {}
     for f, _n, _na in got:
         by_status[f.status] = by_status.get(f.status, 0) + 1
-    sel = [x for x in got if not status or x[0].status == status]
+    sel = [x for x in got if not status or x[0].status == status or (status == "problems" and x[0].status in PROBLEM_STATUSES)]
     key = (lambda f, n: src_names.get(f.source_id, "").lower()) if sort == "source" else SORTS.get(sort, SORTS["hosts"])
     sel.sort(key=lambda x: (key(x[0], x[1] if all_hosts else x[2]), x[0].title.lower()), reverse=desc)
     page = sel[offset:offset + limit]
@@ -197,6 +199,65 @@ async def finding_hosts(db: AsyncSession, sid: uuid.UUID, kind: str, subject: st
         items.append({"host_id": hid, "name": r.name if r is not None else f"#{hid}", "ip": d.get("ip", ""), "os": (r.os if r is not None else "") or "", "last_connected": r.last_connected if r is not None else None,
                       "active": r.active if r is not None else None, "online": r.online if r is not None else None, "group": d.get("group", ""), "zones": d.get("zones") or []})
     return {"total": total, "items": items}
+
+
+HostBucket = Literal["", "eol", "extended", "upcoming", "undetermined"]
+BUCKET_RANK = {"eol": 3, "extended": 2, "upcoming": 1}
+
+
+def host_finding_join():
+    return and_(EolHost.source_id == EolFinding.source_id, EolHost.kind == EolFinding.kind,
+                EolHost.subject == EolFinding.subject, EolHost.version == EolFinding.version)
+
+
+def product_device_keys(sids, *, product="", by_release=False):
+    """Устройство учитывается один раз, даже если на нём установлено несколько версий."""
+    F, H = EolFinding, EolHost
+    columns = [F.eol_product.label("p"), H.source_id, H.host_id]
+    if by_release:
+        columns.append(F.eol_release.label("release"))
+    cond = [F.source_id.in_(sids), F.status.in_(PROBLEM_STATUSES), H.active.is_(True),
+            F.eol_product == product if product else F.eol_product != ""]
+    return select(*columns).select_from(F).join(H, host_finding_join()).where(*cond).distinct()
+
+
+def affected_keys(sids, *, bucket="", product="", release=""):
+    """Ровно ключи устройств показателя. Для проблем сводки учитывается худшее состояние."""
+    if product:
+        product_keys = product_device_keys(sids, product=product, by_release=bool(release)).subquery()
+        q = select(product_keys.c.source_id, product_keys.c.host_id)
+        return q.where(product_keys.c.release == release) if release else q
+    if bucket in BUCKET_RANK:
+        S = EolHostStat
+        return select(S.source_id, S.host_id).where(S.source_id.in_(sids), S.active.is_(True), S.w == BUCKET_RANK[bucket])
+    F, H = EolFinding, EolHost
+    return (select(H.source_id, H.host_id).select_from(H).join(F, host_finding_join()).distinct()
+            .where(H.source_id.in_(sids), H.active.is_(True), F.kind == "os", F.status == UNDETERMINED))
+
+
+async def affected_hosts(db, sids, names, *, bucket="", product="", release="", zone="", q="", sort="name", desc=False, offset=0, limit=100):
+    keys = affected_keys(sids, bucket=bucket, product=product, release=release).subquery()
+    j = keys.outerjoin(ZcSource, ZcSource.source_id == keys.c.source_id).outerjoin(
+        ZcHost, and_(ZcHost.source_id == keys.c.source_id, ZcHost.host_id == keys.c.host_id, ZcHost.gen == ZcSource.gen))
+    if zone:
+        j = j.join(ZcHostZone, and_(ZcHostZone.source_id == keys.c.source_id, ZcHostZone.host_id == keys.c.host_id,
+                                  ZcHostZone.gen == ZcSource.gen, ZcHostZone.zone_id == zone))
+    filters = [cond] if (cond := any_of(q, ZcHost.name, ZcHost.search)) is not None else []
+    total = await db.scalar(select(func.count()).select_from(j).where(*filters))
+    if not limit:
+        return {"total": total, "items": []}
+    j = j.outerjoin(EolOsLabel, label_join(ZcHost))
+    order = finding_host_order(sort)
+    data = await db.execute(select(keys.c.source_id, keys.c.host_id, ZcHost.name, os_display(ZcHost).label("os"),
+                                   ZcHost.last_connected, ZcHost.online, ZcHost.data).select_from(j).where(*filters)
+                            .order_by((order.desc() if desc else order.asc()).nulls_last(), keys.c.source_id, keys.c.host_id)
+                            .offset(offset).limit(limit))
+    return {"total": total, "items": [
+        {"host_id": r.host_id, "source_id": str(r.source_id), "source": names.get(r.source_id, ""),
+         "name": r.name if r.name is not None else f"#{r.host_id}", "ip": (r.data or {}).get("ip", ""),
+         "group": (r.data or {}).get("group", ""), "zones": (r.data or {}).get("zones", []),
+         "os": r.os or "", "last_connected": r.last_connected, "online": r.online}
+        for r in data]}
 
 
 async def host_items(db: AsyncSession, sid: uuid.UUID, host_id: int) -> list[dict]:

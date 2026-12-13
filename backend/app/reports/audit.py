@@ -52,7 +52,7 @@ def item_title(item: dict) -> str:
     return item.get("product_name") or (d.name if d else None) or item.get("product_key") or "программа"
 
 
-_COND_FIELDS = ("op", "value", "min", "max", "exclude", "branches", "platform", "name_like", "name_regex", "publisher_like", "rule", "product_key", "product_keys", "kind")
+_COND_FIELDS = ("op", "value", "min", "max", "exclude", "branches", "platform", "name_like", "name_regex", "publisher_like", "rule", "product_key", "product_keys", "kind", "catalog_version")
 
 
 def check_conditions(original: list[dict], executed: list[dict]) -> None:
@@ -63,12 +63,16 @@ def check_conditions(original: list[dict], executed: list[dict]) -> None:
     for n, (a, b) in enumerate(zip(original, executed), 1):
         for f in _COND_FIELDS:
             va, vb = a.get(f) or ([] if f in ("exclude", "branches", "product_keys") else None), b.get(f) or ([] if f in ("exclude", "branches", "product_keys") else None)
+            if f == "catalog_version":
+                va, vb = a.get(f), b.get(f)
             if va != vb:
                 raise KscError("params", f"Расхождение условий проверки в пункте {n}: «{item_condition(a)}» задано, а выполнялось бы «{item_condition(b)}» (поле {f}). Отчёт не сформирован.")
 
 
 def item_condition(item: dict) -> str:
     text = versions.condition_text(item.get("op") or "lt", item.get("value"), item.get("min"), item.get("max"))
+    if (version := item.get("catalog_version")) is not None:
+        text = f"версия каталога {version}" if version else "версия не указана в каталоге"
     if item.get("branches"):
         text += f"; ветки {', '.join(b or 'не определена' for b in item['branches'])}"
     if item.get("exclude"):

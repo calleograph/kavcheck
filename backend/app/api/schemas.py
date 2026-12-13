@@ -31,7 +31,7 @@ from ..vdb.search import CatalogFilters as VdbCatalogFilters
 from ..vdb.plan import PlanFilters as VdbPlanFilters
 
 from ..eol.catalog import MappingFilters as EolMappingFilters, MatchFilters as EolMatchFilters, ProductFilters as EolProductFilters
-from ..eol.read import FindingHostSort
+from ..eol.read import FindingHostSort, HostBucket
 from ..eol.catalog import CandidateSort as EolCandidateSort, MappingSort as EolMappingSort
 from ..services.catalog_filters import CatalogFilters, CatalogSort, PublisherFilters, PublisherSort
 from ..services.os_inventory import HostSort as OsHostSort, OsFilters, ReleaseSort as OsReleaseSort
@@ -224,6 +224,7 @@ class AuditItem(Params):
     kind: Literal["product", "pattern", "rule"] = "product"
     product_key: str | None = Field(default=None, max_length=160)
     product_keys: list[str] = Field(default_factory=list, max_length=100)    # несколько продуктов каталога (семейство, компоненты) с одним условием
+    catalog_version: str | None = Field(default=None, max_length=200)
     product_name: str | None = Field(default=None, max_length=300)
     op: Literal["lt", "le", "eq", "ge", "gt", "range", "any"] = "lt"
     value: str | None = Field(default=None, max_length=100)
@@ -262,6 +263,8 @@ class AuditItem(Params):
 
             if compare_numeric(self.min, self.max) > 0:
                 raise ValueError(f"Диапазон задан неверно: нижняя граница {self.min} выше верхней {self.max}")
+        if self.catalog_version is not None and (self.kind != "product" or self.op != "any"):
+            raise ValueError("Для выбранной версии каталога используйте условие «любой номер версии»")
         if self.kind == "product" and not self.product_key:
             raise ValueError("Выберите программу из каталога")
         if self.kind == "pattern" and not (self.name_like or self.name_regex):
@@ -350,6 +353,7 @@ class QuickVulns(QuickScope, VulnDescriptionColumns, VulnHostColumns, VulnProduc
     describe_hosts: bool = False
     describe_products: bool = False
     cve_like: str = Field(default="", max_length=100)
+    finding_search: MaskText = None
 
     @model_validator(mode="after")
     def _normalise(self):
@@ -376,6 +380,15 @@ class QuickHostRef(BaseModel):
     host_id: int = Field(ge=1, le=2**63 - 1)
 
 
+class HostVulnFilters(BaseModel):
+    q: MaskText = ""
+    verdict: Literal["", "confirmed_ksc", "external_only"] = ""
+    product: str | None = Field(default=None, max_length=300)
+    version: str = Field(default="", max_length=200)
+    severity: Literal["", "critical", "high", "warning"] = ""
+    kev_only: bool = False
+
+
 class QuickHosts(QuickScope):
     """Отчёт по компьютерам: по выбранным (до 500) либо — без выбора — по условиям страницы «Компьютеры» (поиск, группа, ОС, давность связи, зона)."""
     prepared: bool = False
@@ -390,6 +403,7 @@ class QuickHosts(QuickScope):
     host_sort: Literal["", "name", "ip", "os", "group", "last_connected", "activity", "online"] = ""
     host_desc: bool = False
     sections: list[Literal["software", "vulns", "protection", "eol", "events", "hardware"]] = Field(default_factory=list)     # пусто: по выбранным — все разделы, по условиям страницы — только защита
+    host_vuln_filters: HostVulnFilters | None = None
     bases_days: int = Field(default=3, ge=1, le=90)
     scan_days: int = Field(default=30, ge=1, le=365)
 
@@ -446,6 +460,7 @@ class QuickEvents(Params, SecurityEventColumns):
     q: MaskText = ""
     host_id: int | None = None
     event_ids: list[int] = Field(default_factory=list, max_length=5000)
+    linked_only: bool = False
 
     @model_validator(mode="after")
     def _time_range(self):
@@ -462,9 +477,14 @@ class QuickExtVulns(QuickScope):
     exploited_only: bool = False
     search_filters: VdbCatalogFilters | None = None
     plan_filters: VdbPlanFilters | None = None
+    source_keys: list[Literal["nvd", "kev", "osv", "bdu", "eol", "oval"]] | None = Field(default=None, max_length=6)
 
     @model_validator(mode="after")
     def _need_selection(self):
+        if self.source_keys is not None:
+            if self.vuln_keys or self.product_keys or self.search_filters is not None or self.plan_filters is not None:
+                raise ValueError("Для отчёта об источниках выберите базы данных")
+            return self
         if not (self.vuln_keys or self.product_keys or self.search_filters is not None or self.plan_filters is not None):
             raise ValueError("Выберите уязвимости или программы")
         if self.plan_filters is not None and (self.search_filters is not None or self.vuln_keys or self.product_keys):
@@ -486,7 +506,7 @@ class EolFindingColumns(BaseModel):
 
 class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, EolMatchFilters):
     """EOL в инфраструктуре: какие состояния поддержки, типы и производитель; список устройств включается отдельной таблицей (полный, без сокращений)."""
-    catalog_view: Literal["", "products", "mappings", "unmatched", "ambiguous"] = ""
+    catalog_view: Literal["", "products", "releases", "mappings", "unmatched", "ambiguous"] = ""
     category: str = Field("", max_length=40)
     vendor: str = Field("", max_length=80)
     state: Literal["", "supported", "eol", "installed"] = ""
@@ -513,9 +533,18 @@ class QuickEol(Params, EolFindingColumns, EolProductFilters, EolMappingFilters, 
     active_days: int | None = Field(default=None, ge=1, le=3650)
     zone: str = Field(default="", max_length=40)
 
+    host_id: int | None = Field(default=None, ge=1, le=2**31 - 1)
+    host_bucket: HostBucket = ""
+    product_hosts: bool = False
+    release: str = Field("", max_length=120)
+    release_sort: Literal["", "name", "status_ru", "eol_from", "eoes_from", "latest", "installed_hosts"] = ""
+    release_desc: bool = False
+
     @model_validator(mode="after")
     def _host_search_for_finding(self):
-        if self.host_q and not self.finding:
+        if self.product_hosts and not self.product:
+            raise ValueError("Укажите продукт для списка устройств EOL")
+        if self.host_q and not (self.finding or self.host_bucket or self.product_hosts):
             raise ValueError("Поиск по устройствам доступен для отчёта по находке EOL")
         return self
 
@@ -551,6 +580,10 @@ class ZoneHostFilters(BaseModel):
     vulns_min: int | None = Field(default=None, ge=0, le=2**31 - 1)
     vulns_max: int | None = Field(default=None, ge=0, le=2**31 - 1)
     state: Literal["", "critical", "vulns", "protection", "potential", "ok"] = ""
+    host_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    issues: Literal["", "protection", "any"] = ""
+    eol_status: Literal["", "any", "eol", "extended", "upcoming"] = ""
+    priority_product: str = Field(default="", max_length=400)
     severity: Literal["", "critical", "high", "warning", "none"] = ""
     problem: Literal["", "no_av", "rtp_off", "infected", "license", "bases_old", "scan_old", "reboot", "hw_cpu", "hw_ram"] = ""
     online: Literal["", "yes", "no", "unknown"] = ""
@@ -601,6 +634,10 @@ KscUserSort = Literal["login", "hosts", "host_names", "last_session_at", "bi"]
 
 class QuickDevices(Params):
     """Устройства и пользователи: условия страницы «Устройства и пользователи» (поиск по имени, IP, сети CIDR и логину, зона, ОС, пользователь, состояние EOL, источник)."""
+    host_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    ksc_login: str = Field(default="", max_length=200)
+    ksc_domain: str = Field(default="", max_length=200)
+    ksc_q: str = Field(default="", max_length=200)
     q: str = Field(default="", max_length=400)
     zone: str = Field(default="", max_length=40)
     os: str = Field(default="", max_length=120)
@@ -686,7 +723,7 @@ class QuickHier(Params):
 
 class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, GroupColumns, ChangeColumns, LogonColumns, ParallelColumns):
     """Аудит домена: вид отчёта, проверка (пусто — последняя), отбор по логину, имени или OU, категория, вид и важность замечания, подразделение (OU), состояние учётной записи."""
-    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|parallel|unused|privileged|findings|audit|summary|groups|changes|krbtgt)$")
+    view: str = Field(default="findings", pattern=r"^(accounts|active|pne|pwd_age|resets|events|logons|parallel|unused|privileged|findings|audit|summary|groups|changes|krbtgt|runs|policy_history)$")
     run: str = Field(default="", max_length=40)
     audit_sort: str = Field(default="", max_length=24)
     audit_desc: bool = False
@@ -695,11 +732,12 @@ class QuickAdAudit(Params, AccountColumns, AuditFindingColumns, EventColumns, Gr
     code: str = Field(default="", max_length=24)
     severity: str = Field(default="", pattern=r"^(|critical|high|medium|low|high_or_critical)$")
     ou: str = Field(default="", max_length=200)
+    ou_exact: bool = False
     exclude_group: list[GroupKey] = Field(default_factory=list, max_length=MAX_EXCLUDED_GROUPS)
     exclude_ou: list[OuPath] = Field(default_factory=list, max_length=MAX_EXCLUDED_OUS)
     state: str = Field(default="", pattern=r"^(|enabled|disabled)$")
     include_inactive: bool = False
-    account_view: str = Field(default="", pattern=r"^(|enabled|disabled|locked|must_change|expired|new|pne|privileged|inactive|never|with_findings|reset|no_logs_op)$")
+    account_view: str = Field(default="", pattern=r"^(|enabled|disabled|locked|must_change|expired|new|pne|privileged|inactive|never|with_findings|with_unresolved|reset|no_logs_op)$")
     bucket: str = Field(default="", pattern=r"^(|le30|le90|le180|gt180|unknown)$")
     status: str = Field(default="", pattern=r"^(|violation|review)$")
     decision: str = Field(default="", pattern=r"^(|open|in_progress|fixed|exception|unresolved)$")
@@ -776,6 +814,7 @@ class QuickInv(Params, AssetGroupFilters):
     people_columns: PeopleColumns | None = None
     infra_findings_columns: FindingColumns | None = None
     infra_objects_columns: ObjectColumns | None = None
+    infra_rack_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     infra_ips_columns: IpColumns | None = None
     netscan_job: str = Field(default="", max_length=40)                  # infra_netscan: задание обнаружения (пусто — последнее готовое)
     code: str = Field(default="", max_length=200)

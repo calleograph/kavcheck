@@ -1,5 +1,5 @@
 import { StaticTable } from "../components/TableSort";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { useEffect, useMemo, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -111,10 +111,12 @@ function ZoneList({ ctx }: { ctx: Ctx }) {
             <tr key={z.id} className="clickable" onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) navigate(`/zones/${z.id}`); }}>
               <td><Link to={`/zones/${z.id}`} className="strong-link">{z.name}</Link>{!z.enabled && <span className="badge outline"> выключена</span>}{z.conflicts > 0 && <span className="zone-chip warn" title="Есть спорные компьютеры"> {z.conflicts} спорных</span>}<span className="sub">{z.description || z.purpose}</span></td>
               <td className="small hide-sm resp">{z.responsible.length ? <CompactList items={z.responsible} label="ответственные" render={(r) => r.replace(/\s*\(.*\)$/, "")} /> : z.id === "none" ? "—" : <span className="warn-text">не назначены</span>}</td>
-              <td className="num"><ZoneCount z={z.id} n={z.stats.total} label="Показать компьютеры зоны" q="activity=all" /></td><td className="num"><ZoneCount z={z.id} n={z.stats.active} label="Показать активные компьютеры зоны" /></td><td className="num hide-sm">{num(z.stats.online)}</td>
-              <td className="num"><ZoneCount z={z.id} n={z.stats.critical} label="Показать компьютеры с критическими уязвимостями" q="severity=critical" tone="bad-text" /></td>
-              <td className="num hide-sm">{num(z.stats.other_vulns)}</td><td className="num"><ZoneCount z={z.id} n={z.stats.protection} label="Показать компьютеры с проблемами защиты" q="state=protection" tone="warn-text" /></td>
-              <td className="num">{num(z.problem_hosts)}</td>{data.items.some((x) => x.eol) && <td className="num hide-sm">{z.eol?.hosts ? <Link to="/eol" className={z.eol.eol ? "bad-text" : "warn-text"} title={`устройств с EOL: ${z.eol.eol}; только расширенная поддержка: ${z.eol.extended}; скоро: ${z.eol.upcoming}`}><b>{num(z.eol.hosts)}</b></Link> : <span className="muted">0</span>}</td>}<td className="hide-sm"><StateBar state={z.stats.state} total={z.stats.active} /></td></tr>))}
+              <td className="num"><ZoneCount z={z.id} n={z.stats.total} label="Показать компьютеры зоны" q="activity=all" /></td><td className="num"><ZoneCount z={z.id} n={z.stats.active} label="Показать активные компьютеры зоны" /></td><td className="num hide-sm"><ZoneCount z={z.id} n={z.stats.online} label="Показать компьютеры в сети" q="online=yes" /></td>
+              <td className="num"><ZoneCount z={z.id} n={z.stats.critical} label="Показать компьютеры с критическими уязвимостями" q="state=critical" tone="bad-text" /></td>
+              <td className="num hide-sm"><ZoneCount z={z.id} n={z.stats.other_vulns} label="Показать компьютеры с другими уязвимостями KSC" q="state=vulns" /></td><td className="num"><ZoneCount z={z.id} n={z.stats.protection} label="Показать компьютеры с проблемами защиты" q="issues=protection" tone="warn-text" /></td>
+              <td className="num"><ZoneCount z={z.id} n={z.problem_hosts} label="Показать компьютеры с проблемами безопасности" q="issues=any&external=1" /></td>
+              {data.items.some((x) => x.eol) && <td className="num hide-sm"><ZoneCount z={z.id} n={z.eol?.hosts ?? 0}
+                label="Показать компьютеры с проблемами поддержки в зоне" q="activity=all&eol_status=any" tone={z.eol?.eol ? "bad-text" : "warn-text"} /></td>}<td className="hide-sm"><StateBar state={z.stats.state} total={z.stats.active} /></td></tr>))}
           </tbody>
         </table>)}
     </div>
@@ -131,7 +133,7 @@ function ZoneCount({ z, n, label, q = "", tone = "" }: { z: string; n: number; l
 // ------------------------------------------------------------------------------------------------ дашборд зоны
 const ZONE_COLUMNS = { ip: "IP-адрес", os: "ОС", connected_from: "Подключение с", connected_to: "Подключение по",
   vulns_min: "Уязвимостей от", vulns_max: "Уязвимостей до" };
-const PARAMS = ["state", "severity", "problem", "q", "online", "activity", "triage", "cve", "product", "source_id",
+const PARAMS = ["state", "issues", "eol_status", "priority_product", "severity", "problem", "q", "online", "activity", "triage", "cve", "product", "source_id",
   "ip", "os", "connected_from", "connected_to", "vulns_min", "vulns_max"] as const;
 
 export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; portal?: boolean }) {
@@ -140,8 +142,16 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
   if (!f.activity) f.activity = "active"; if (!f.triage) f.triage = "attention";
   const [q, setQ] = useState(f.q); const [cve, setCve] = useState(f.cve); const [product, setProduct] = useState(f.product);
   const [sort, setSort] = useKept("zone.sort", "risk"); const [desc, setDesc] = useKept("zone.desc", true);
-  const [ext, setExt] = useKept("zone.ext", true);
-  const [open, setOpen] = useState<{ sid: string; hid: number } | null>(null);
+  const [extPref, setExtPref] = useKept("zone.ext", true);
+  const external = sp.get("external");
+  const ext = external === null ? extPref : external === "1";
+  const setExt = (value: boolean) => {
+    setExtPref(value);
+    if (external !== null) setSp((p) => { p.delete("external"); return p; }, { replace: true });
+  };
+  const [open, setOpen] = useState<{ sid: string; hid: number; section?: "ksc" | "ext" | "done" | "protection"; severity?: string } | null>(null);
+  const openHost = (h: ZoneHost, section?: "ksc" | "ext" | "done" | "protection", severity?: string) =>
+    setOpen({ sid: h.source_id, hid: h.host_id, section, severity });
   const [report, setReport] = useState<"all" | "filtered" | "sel" | null>(null);
   const [triage, setTriage] = useState<{ targets: TriageTarget[] } | null>(null);
   const sel = useRowSel<string>();
@@ -169,11 +179,29 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
   const hostChips = (Object.keys(ZONE_COLUMNS) as (keyof typeof ZONE_COLUMNS)[]).filter((k) => f[k]).map((k) => ({
     id: k, label: `${ZONE_COLUMNS[k]}: ${f[k]}`, onRemove: () => setF({ [k]: "" }),
   }));
-  const filtered = !!(hostChips.length || f.state || f.severity || f.problem || f.q || f.online || f.cve || f.product || f.source_id || f.triage !== "attention" || f.activity !== "active");
+  const eolLabels: Record<string, string> = { any: "есть проблемы поддержки", eol: "поддержка закончилась", extended: "только расширенная", upcoming: "скоро закончится" };
+  const filterChips = [
+    { key: "state", label: "Состояние", text: STATE_TITLE[f.state as HostState] },
+    { key: "issues", label: "Проблемы", text: f.issues === "any" ? "безопасности" : "защиты" },
+    { key: "eol_status", label: "Поддержка", text: eolLabels[f.eol_status] },
+    { key: "priority_product", label: "Программа с критическими уязвимостями", text: f.priority_product },
+  ].filter(({ key }) => f[key as keyof typeof f]).map(({ key, label, text }) =>
+    ({ id: key, label: `${label}: ${text}`, onRemove: () => setF({ [key]: "", ...(key === "eol_status" ? { activity: "" } : {}) }) }));
+  const filtered = !!(hostChips.length || filterChips.length || f.severity || f.problem || f.q || f.online || f.cve || f.product || f.source_id || f.triage !== "attention" || f.activity !== "active");
   const reset = () => { setQ(""); setCve(""); setProduct(""); setSp({}, { replace: true }); };
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(k !== "name" && k !== "ip"); } };
   const reveal = () => window.requestAnimationFrame(() => document.getElementById("zone-hosts")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-  const pick = (k: (typeof PARAMS)[number], v: string) => { setF({ [k]: f[k] === v ? "" : v }); if (f[k] !== v) reveal(); };
+  const showComputers = (filters: Partial<Record<(typeof PARAMS)[number], string>>, withExt = ext) => {
+    setQ(""); setCve(""); setProduct(""); sel.clear();
+    const params = new URLSearchParams({ ...(f.source_id ? { source_id: f.source_id } : {}), external: withExt ? "1" : "0", ...filters });
+    setSp(params, { replace: true });
+    reveal();
+  };
+  const pickChart = (key: "state" | "severity" | "problem", value: string) => showComputers({ [key]: f[key] === value ? "" : value });
+  const meter = (label: string, value: number | undefined, filters: Partial<Record<(typeof PARAMS)[number], string>>, hint: string, tone = "") =>
+    <button type="button" className="meter meter-btn" disabled={!value} onClick={() => showComputers(filters)}>
+      <span className="l">{label}</span><span className={`v ${tone}`}>{value === undefined ? "…" : num(value)}</span><span className="t">{hint}</span>
+    </button>;
   const people = useMemo(() => (zone?.contacts ?? []).filter((c) => c.enabled), [zone]);
   if (list.error && list.initial) return <section><PageHead title="Зона ответственности" back={<Link to={portal ? "/?list=1" : "/zones"} className="btn ghost mini"><Icon name="arrowL" size={15} />{portal ? "Мои зоны" : "Все зоны"}</Link>} /><div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div></section>;
   const reportParams = { zone_ids: [zid], categories: DEFAULT_ZONE_CATS, level: "technical", include_inactive: report !== "all" && f.activity !== "active", hosts: report === "sel" ? sel.ids : [],
@@ -197,28 +225,29 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
       {d?.conflicts ? <div className="alert warn"><Icon name="alert" /><div className="alert-body">Спорных компьютеров в зоне: <b>{d.conflicts}</b> — они подходят и другим зонам, поэтому показаны в каждой.{canAdmin ? <> <Link to="/admin?tab=zones&view=conflicts">Разобрать</Link></> : null}</div></div> : null}
 
       <div className="meters dense">
-        <div className="meter"><span className="l">Всего компьютеров</span><span className="v">{st ? num(st.total) : "…"}</span><span className="t">{st && st.inactive ? `без связи с KSC дольше ${d!.activity_days} сут: ${num(st.inactive)}` : "включая давно не подключавшиеся"}</span></div>
-        <div className="meter"><span className="l">Активных за {d?.activity_days ?? "…"} сут</span><span className="v">{st ? num(st.active) : "…"}</span><span className="t">связывались с KSC</span></div>
-        <div className="meter"><span className="l">В сети сейчас</span><span className="v">{st ? num(st.online) : "…"}</span><span className="t">{st ? `не в сети: ${num(st.offline)}${st.online_unknown ? `; нет данных: ${num(st.online_unknown)}` : ""}` : ""}</span></div>
-        <button type="button" className={`meter meter-btn ${f.state === "critical" ? "on" : ""}`} aria-pressed={f.state === "critical"} onClick={() => pick("state", "critical")}><span className="l">С критическими уязвимостями</span><span className={`v ${st?.critical ? "bad-text" : ""}`}>{st ? num(st.critical) : "…"}</span><span className="t">подтверждены KSC</span></button>
-        <button type="button" className={`meter meter-btn ${f.state === "vulns" ? "on" : ""}`} aria-pressed={f.state === "vulns"} onClick={() => pick("state", "vulns")}><span className="l">С другими уязвимостями</span><span className={`v ${st?.other_vulns ? "warn-text" : ""}`}>{st ? num(st.other_vulns) : "…"}</span><span className="t">высокие и предупреждения</span></button>
-        <button type="button" className={`meter meter-btn ${f.state === "protection" ? "on" : ""}`} aria-pressed={f.state === "protection"} onClick={() => pick("state", "protection")}><span className="l">С проблемами защиты</span><span className={`v ${st?.protection ? "warn-text" : ""}`}>{st ? num(st.protection) : "…"}</span><span className="t">всего с проблемой защиты</span></button>
-        <button type="button" className={`meter meter-btn ${f.state === "ok" ? "on" : ""}`} aria-pressed={f.state === "ok"} onClick={() => pick("state", "ok")}><span className="l">Без проблем</span><span className="v ok-text">{st ? num(st.ok) : "…"}</span><span className="t">среди активных</span></button>
+        {meter("Всего компьютеров", st?.total, { activity: "all" }, "включая давно не подключавшиеся")}
+        {meter(`Активных за ${d?.activity_days ?? "…"} сут`, st?.active, {}, "связывались с KSC")}
+        {meter("В сети сейчас", st?.online, { online: "yes" }, "среди активных")}
+        {meter("С критическими уязвимостями", st?.critical, { state: "critical" }, "подтверждены KSC", st?.critical ? "bad-text" : "")}
+        {meter("С другими уязвимостями", st?.other_vulns, { state: "vulns" }, "высокие и предупреждения", st?.other_vulns ? "warn-text" : "")}
+        {meter("С проблемами защиты", st?.protection, { issues: "protection" }, "все с проблемами защиты", st?.protection ? "warn-text" : "")}
+        {meter("Без проблем", st?.ok, { state: "ok" }, "среди активных", "ok-text")}
       </div>
       {st?.eol && <div className="meters dense zone-eol">
-        <div className="meter"><span className="l">EOL: поддержка закончилась</span><span className={`v ${st.eol.eol ? "bad-text" : ""}`}>{num(st.eol.eol)}</span><span className="t">устройств; программ и ОС: {num(st.eol.items)} (ОС: {num(st.eol.os)})</span></div>
-        <div className="meter"><span className="l">Только расширенная поддержка</span><span className={`v ${st.eol.extended ? "warn-text" : ""}`}>{num(st.eol.extended)}</span><span className="t">устройств; платная или по договору</span></div>
-        <div className="meter"><span className="l">Поддержка скоро закончится</span><span className="v">{num(st.eol.upcoming)}</span><span className="t">устройств{!portal && <> · <Link to="/eol">раздел EOL</Link></>}</span></div>
+        {meter("EOL: поддержка закончилась", st.eol.eol, { activity: "all", eol_status: "eol" }, "по расчёту EOL", st.eol.eol ? "bad-text" : "")}
+        {meter("Только расширенная поддержка", st.eol.extended, { activity: "all", eol_status: "extended" }, "по расчёту EOL", st.eol.extended ? "warn-text" : "")}
+        {meter("Поддержка скоро закончится", st.eol.upcoming, { activity: "all", eol_status: "upcoming" }, "по расчёту EOL")}
       </div>}
-      {st && <Charts st={st} f={f} pick={pick} ext={ext} />}
-      {d?.top && d.top.items.length > 0 && <ZoneTop items={d.top.items} at={d.top.built_at} picked={product} onPick={(p) => { setProduct(product === p ? "" : p); if (product !== p) reveal(); }} />}
+      {st && <Charts st={st} f={f} pick={pickChart} ext={ext} />}
+      {d?.top && d.top.items.length > 0 && <ZoneTop items={d.top.items} at={d.top.built_at} picked={f.priority_product}
+        onPick={(product) => showComputers({ priority_product: f.priority_product === product ? "" : product }, true)} />}
       {st && ext && d?.ext_cap ? <p className="muted small mt-sm">Показатели потенциальных совпадений с внешними базами учитывают все совпадения; в списке компьютера сохранены до {d.ext_cap} самых опасных (сначала из каталога CISA KEV).</p> : null}
       {st && (st.excluded > 0 || st.accepted > 0 || st.review > 0) && <p className="muted small mt-sm">Решения специалистов: ложных и неактуальных обнаружений исключено <b>{num(st.excluded)}</b>, принятых рисков <b>{num(st.accepted)}</b> (учитываются отдельно), ждут проверки <b>{num(st.review)}</b>. Исходные сведения не удаляются.</p>}
 
       <div className="section-head" id="zone-hosts"><h2>Компьютеры</h2></div>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Компьютер или IP-адрес", label: "Компьютер" }}
         primary={<>
-          <select value={f.severity} onChange={(e) => setF({ severity: e.target.value })} aria-label="Критичность"><option value="">Любая критичность</option><option value="critical">Критическая</option><option value="high">Высокая</option><option value="warning">Предупреждение</option></select>
+          <select value={f.severity} onChange={(e) => setF({ severity: e.target.value })} aria-label="Критичность"><option value="">Любая критичность</option><option value="critical">Критическая</option><option value="high">Высокая</option><option value="warning">Предупреждение</option><option value="none">Без уязвимостей</option></select>
           <Segmented label="Связь с KSC" value={f.activity || "active"} onChange={(v) => setF({ activity: v === "active" ? "" : v })} options={[["active", "Активные"], ["all", "Все"], ["inactive", "Без связи"]]} />
         </>}
         more={<>
@@ -237,8 +266,8 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
           <label className="check" title="Потенциальные совпадения с NVD, БДУ ФСТЭК, OSV и CISA KEV по каталогу программ"><input type="checkbox" className="switch" checked={ext} onChange={(e) => setExt(e.target.checked)} />Внешние базы</label>
         </>}
         moreActive={[cve, product, f.problem, f.triage !== "attention" ? f.triage : "", f.online, f.source_id, ext ? "1" : ""].filter(Boolean).length + hostChips.length}
-        chips={[...hostChips, ...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(cve ? [{ id: "cve", label: `Уязвимость: ${cve}`, onRemove: () => setCve("") }] : []), ...(product ? [{ id: "prod", label: `Программа: ${product}`, onRemove: () => setProduct("") }] : []),
-          ...(f.severity ? [{ id: "sev", label: `Критичность: ${{ critical: "критическая", high: "высокая", warning: "предупреждение" }[f.severity] ?? f.severity}`, onRemove: () => setF({ severity: "" }) }] : []),
+        chips={[...hostChips, ...filterChips, ...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(cve ? [{ id: "cve", label: `Уязвимость: ${cve}`, onRemove: () => setCve("") }] : []), ...(product ? [{ id: "prod", label: `Программа: ${product}`, onRemove: () => setProduct("") }] : []),
+          ...(f.severity ? [{ id: "sev", label: `Критичность: ${{ critical: "критическая", high: "высокая", warning: "предупреждение", none: "без уязвимостей" }[f.severity] ?? f.severity}`, onRemove: () => setF({ severity: "" }) }] : []),
           ...(f.problem ? [{ id: "prob", label: `Проблема: ${st?.problems.find((p) => p.key === f.problem)?.title ?? f.problem}`, onRemove: () => setF({ problem: "" }) }] : []), ...(f.triage !== "attention" ? [{ id: "tri", label: `Обработка: ${f.triage === "all" ? "все" : "ждут проверки"}`, onRemove: () => setF({ triage: "" }) }] : []),
           ...(f.activity !== "active" ? [{ id: "act", label: `Связь: ${f.activity === "all" ? "все" : "без связи"}`, onRemove: () => setF({ activity: "" }) }] : []), ...(f.online ? [{ id: "onl", label: `В сети: ${f.online === "yes" ? "да" : f.online === "unknown" ? "нет данных" : "нет"}`, onRemove: () => setF({ online: "" }) }] : []),
           ...(f.source_id && d ? [{ id: "src", label: `Источник: ${d.sources.find((s) => s.id === f.source_id)?.name ?? ""}`, onRemove: () => setF({ source_id: "" }) }] : []), ...(ext ? [{ id: "ext", label: "Внешние базы", onRemove: () => setExt(false) }] : [])]}
@@ -253,18 +282,26 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
               <SortTh k="vulns" label="Уязвимости" sort={sort} desc={desc} onSort={onSort} /><SortTh k="protection" label="Защита" sort={sort} desc={desc} onSort={onSort} /></tr></thead>
             <tbody>
               <VirtualRows list={list} colSpan={9} estimate={48} row={(h) => (
-                <tr className={`clickable ${sel.has(key(h)) ? "sel" : ""} ${h.active ? "" : "dim-row"}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, input, button")) setOpen({ sid: h.source_id, hid: h.host_id }); }}>
+                <tr className={`clickable ${sel.has(key(h)) ? "sel" : ""} ${h.active ? "" : "dim-row"}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, input, button")) openHost(h); }}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={sel.has(key(h))} onChange={() => sel.toggle(key(h))} /></td>
                   <td><button type="button" className="link-btn strong-link" onClick={() => setOpen({ sid: h.source_id, hid: h.host_id })}>{h.name}</button>
                     {h.zone_conflict && <span className="zone-chip warn" title="Подходит нескольким зонам"> спорный</span>}{d && d.sources.length > 1 && <span className="sub">{h.source}</span>}</td>
                   <td className="mono small nowrap hide-sm">{h.ip || "—"}</td><td className="small hide-sm os-cell" title={h.os}>{h.os.replace(/^Microsoft /, "")}</td>
                   <td className="nowrap small hide-sm">{fmt(h.last_connected)}{!h.active && <span className="sub warn-text">нет связи за {d?.activity_days} сут</span>}</td>
                   <td><OnlineBadge online={h.online} /></td>
-                  <td>{h.max_sev ? <span className={`sev ${SEV_CLASS[h.max_sev]}`}>{h.max_sev_ru}{h.max_sev_basis === "ext" ? <span className="mark" title="Потенциально, по внешним базам"> *</span> : null}</span> : <span className="muted">—</span>}</td>
-                  <td className="nowrap small">{h.ksc.total ? <><span className="sev-row"><span className={`sev crit ${h.ksc.critical ? "" : "zero"}`} title="Критические"><b>{h.ksc.critical}</b></span><span className={`sev high ${h.ksc.high ? "" : "zero"}`} title="Высокие"><b>{h.ksc.high}</b></span><span className={`sev warn ${h.ksc.warning ? "" : "zero"}`} title="Предупреждения"><b>{h.ksc.warning}</b></span></span></> : <span className="muted">нет</span>}
-                    {h.ext.total > 0 && <span className="sub" title="Потенциальные совпадения по внешним базам — не подтверждены KSC">потенц.: {h.ext.total}{h.ext.kev ? `, KEV ${h.ext.kev}` : ""}</span>}
-                    {(h.ksc.accepted + h.ksc.excluded + h.ext.accepted + h.ext.excluded) > 0 && <span className="sub">обработано: {h.ksc.excluded + h.ext.excluded} искл., {h.ksc.accepted + h.ext.accepted} риск</span>}</td>
-                  <td>{h.problems.length ? <span className="badges"><CompactList items={h.problems} sep=" " label="проблемы" render={(p) => <span className={`badge ${PROBLEM_TONE[p.key as ProblemKey]}`}>{PROBLEM_SHORT[p.key as ProblemKey]}</span>} /></span> : <span className="badge ok">в порядке</span>}</td>
+                  <td>{h.max_sev ? <button type="button" className="link-btn" onClick={() => openHost(h, h.max_sev_basis === "ext" ? "ext" : "ksc", h.max_sev)}>
+                    <span className={`sev ${SEV_CLASS[h.max_sev]}`}>{h.max_sev_ru}{h.max_sev_basis === "ext" ? <span className="mark" title="Потенциально, по внешним базам"> *</span> : null}</span>
+                  </button> : <span className="muted">—</span>}</td>
+                  <td className="nowrap small">{h.ksc.total ? <span className="sev-row">
+                    {(["critical", "high", "warning"] as const).map((level) => <span className={`sev ${SEV_CLASS[level]}`} key={level}>
+                      <CountButton n={h.ksc[level]} label={`KSC · ${SEV_RU[level]} · ${h.name}`} onClick={() => openHost(h, "ksc", level)} />
+                    </span>)}
+                  </span> : <span className="muted">нет</span>}
+                    {h.ext.total > 0 && <button type="button" className="sub link-btn" title="Потенциальные совпадения по внешним базам" onClick={() => openHost(h, "ext")}>потенц.: {h.ext.total}{h.ext.kev ? `, KEV ${h.ext.kev}` : ""}</button>}
+                    {(h.ksc.accepted + h.ksc.excluded + h.ext.accepted + h.ext.excluded) > 0 && <button type="button" className="sub link-btn" onClick={() => openHost(h, "done")}>обработано: {h.ksc.excluded + h.ext.excluded} искл., {h.ksc.accepted + h.ext.accepted} риск</button>}</td>
+                  <td>{h.problems.length ? <span className="badges"><CompactList items={h.problems} sep=" " label="проблемы" render={(p) =>
+                    <button type="button" className="link-btn" onClick={() => openHost(h, "protection")}><span className={`badge ${PROBLEM_TONE[p.key as ProblemKey]}`}>{PROBLEM_SHORT[p.key as ProblemKey]}</span></button>} />
+                  </span> : <span className="badge ok">в порядке</span>}</td>
                 </tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={9}><Empty icon="checkCircle" title={filtered ? "Ничего не найдено" : "Компьютеров нет"}>{filtered ? "По выбранным условиям компьютеров нет. Сбросьте фильтры или выберите другой сегмент диаграммы." : zid === "none" ? "Все компьютеры отнесены к зонам." : "Ни один компьютер не подошёл признакам зоны или активных за период нет. Проверьте сети в настройках зоны."}</Empty></td></tr>}
             </tbody>
@@ -274,7 +311,7 @@ export function ZoneView({ ctx, zid, portal = false }: { ctx: Ctx; zid: string; 
       <ReportDock label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
       {report && <QuickReportPanel kind="quick_zone" title={report === "sel" ? `Отчёт по выбранным компьютерам (${sel.count})` : report === "filtered" ? "Отчёт по фильтрам компьютеров" : `Отчёт: ${zone?.name ?? "зона"}`} lede="Тот же отчёт, что уходит по рассылке: сводка, список проблемных компьютеров, затем подробности" options={report === "filtered" ? { scope: false } : { zone: true }}
         activityDays={d?.activity_days ?? ctx.me.activity_days} canReport={canReport} params={reportParams} onClose={() => setReport(null)} />}
-      {open && <HostDrawer ctx={ctx} zid={zid} sid={open.sid} hid={open.hid} onClose={() => setOpen(null)} onTriage={(targets) => setTriage({ targets })} refreshKey={forced} />}
+      {open && <HostDrawer ctx={ctx} zid={zid} sid={open.sid} hid={open.hid} section={open.section} severity={open.severity} onClose={() => setOpen(null)} onTriage={(targets) => setTriage({ targets })} refreshKey={forced} />}
       {triage && <TriageDialog targets={triage.targets} onClose={() => setTriage(null)} onDone={() => { setTriage(null); setForced((x) => x + 1); }} />}
       <p className="muted small mt-sm">Критичность со звёздочкой (*) — потенциальная, по внешним базам; она не подтверждена KSC. Исключённые и принятые обнаружения не входят в показатели и отчёты по умолчанию.</p>
     </section>
@@ -291,16 +328,25 @@ function ZoneTop({ items, at, picked, onPick }: { items: ZoneTopItem[]; at: stri
         <thead><tr><th>Программа</th><th className="num" title="Активных компьютеров с критическими уязвимостями программы">Компьютеры</th><th className="num hide-sm" title="Различных критических уязвимостей">Критические</th><th className="num" title="Из них в каталоге CISA KEV (используются в атаках)">CISA KEV</th></tr></thead>
         <tbody>{items.map((r) => <tr key={r.product} aria-current={picked === r.product ? "true" : undefined}>
           <td><button type="button" className="link-btn strong-link" onClick={() => onPick(r.product)} title="Показать эти компьютеры в списке ниже">{r.product}</button></td>
-          <td className="num">{num(r.hosts)}</td><td className="num hide-sm">{num(r.critical)}</td><td className="num">{r.kev ? <span className="badge err">{num(r.kev)}</span> : <span className="muted">0</span>}</td></tr>)}</tbody>
+          <td className="num"><CountButton n={r.hosts} onClick={() => onPick(r.product)} label={`Компьютеры с критическими уязвимостями · ${r.product}`} /></td><td className="num hide-sm">{num(r.critical)}</td><td className="num">{r.kev ? <span className="badge err">{num(r.kev)}</span> : <span className="muted">0</span>}</td></tr>)}</tbody>
       </StaticTable></div>
       <p className="muted small">Обновление этих программ закрывает больше всего критических уязвимостей зоны; уязвимости из каталога CISA KEV уже используются в атаках. Учтены решения специалистов (исключённые и принятые риски не входят).</p>
     </section>
   );
 }
 
-function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx: Ctx; zid: string; sid: string; hid: number; onClose: () => void; onTriage: (t: TriageTarget[]) => void; refreshKey: number }) {
+function HostDrawer({ ctx, zid, sid, hid, section, severity, onClose, onTriage, refreshKey }: { ctx: Ctx; zid: string; sid: string; hid: number; section?: "ksc" | "ext" | "done" | "protection"; severity?: string; onClose: () => void; onTriage: (t: TriageTarget[]) => void; refreshKey: number }) {
   const [h, setH] = useState<ZoneHostCard | null>(null); const [err, setErr] = useState("");
-  const [tab, setTab] = useState<"ksc" | "ext" | "done">("ksc");
+  const [tab, setTab] = useState<"ksc" | "ext" | "done">(section === "protection" ? "ksc" : section ?? "ksc");
+  const [level, setLevel] = useState(severity ?? "");
+  const [report, setReport] = useState(false);
+  useEffect(() => {
+    if (h && section === "protection") {
+      const details = document.getElementById("zone-host-protection");
+      details?.focus({ preventScroll: true });
+      details?.scrollIntoView({ block: "nearest" });
+    }
+  }, [h, section]);
   const [hist, setHist] = useState<string | null>(null);
   const [pick, setPick] = useState<string[]>([]);
   const canSet = isAnalyst(ctx.me.user.role);
@@ -309,7 +355,7 @@ function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx
   const target = (r: ZoneVulnRow, origin: "ksc" | "ext"): TriageTarget => ({ source_id: sid, host_id: hid, host_name: h?.name ?? "", vuln_key: (origin === "ksc" ? r.kla_id : r.vuln_key) ?? "", origin, product: r.product ?? "", version: r.installed_version, zone_id: zoneId, zone_name: zoneName });
   const rows = (o: "ksc" | "ext") => h?.rows[o].current ?? [];
   const done = h ? [...h.rows.ksc.accepted.map((r) => ({ r, o: "ksc" as const })), ...h.rows.ksc.excluded.map((r) => ({ r, o: "ksc" as const })), ...h.rows.ext.accepted.map((r) => ({ r, o: "ext" as const })), ...h.rows.ext.excluded.map((r) => ({ r, o: "ext" as const }))] : [];
-  const list = tab === "done" ? [] : rows(tab);
+  const list = tab === "done" ? [] : rows(tab).filter((row) => !level || row.severity === level);
   const rk = (r: ZoneVulnRow, o: string) => `${o}:${(o === "ksc" ? r.kla_id : r.vuln_key) ?? ""}:${r.product ?? ""}:${r.installed_version}`;
   const link = (r: ZoneVulnRow, o: "ksc" | "ext") => {
     const key = o === "ext" ? r.vuln_key : (r.cve_list?.[0] ?? (r.cve ? r.cve.split(", ")[0] : ""));
@@ -340,13 +386,15 @@ function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx
           {h.zone_conflict && <span className="zone-chip warn" title={h.candidates.map((c) => c.name).join(", ")}>подходит зонам: {h.candidates.map((c) => c.name).join(", ")}</span>}
           <span className="muted small">Подключение к KSC: {fmt(h.last_connected)} · группа KSC: {h.group || "—"} · источник: {h.source}</span>
         </div>
-        <p className="small">{h.summary}.</p>
-        {h.protection.length > 0 && <div className="card flush"><div className="card-head"><h3>Проблемы защиты</h3></div><ul className="rows">{h.protection.map((p) => <li key={p.key}><div className="r-main"><b>{p.title}</b><span className="muted small"> — {p.detail}</span></div></li>)}</ul></div>}
+        <div className="row wrap"><p className="small">{h.summary}.</p><div className="spacer" />
+          {ctx.me.user.role !== "viewer" && <ReportButton onClick={() => setReport(true)} title={`Состояние и обнаружения · ${h.name}`} />}</div>
+        {h.protection.length > 0 && <div className="card flush"><div className="card-head"><h3 id="zone-host-protection" tabIndex={-1}>Проблемы защиты</h3></div><ul className="rows">{h.protection.map((p) => <li key={p.key}><div className="r-main"><b>{p.title}</b><span className="muted small"> — {p.detail}</span></div></li>)}</ul></div>}
         {ctx.me.user.role !== "zone" && <OwnerBlock sid={sid} hid={hid} activityDays={ctx.me.activity_days} />}
         <p className="muted small">Защитный продукт: {h.av.product ? `${h.av.product} ${h.av.build ?? ""}, ${h.av.state ?? ""}` : "не найден"}; базы: {fmtDate(h.av.bases)}; полная проверка: {fmtDate(h.av.last_full_scan)}; статус KSC: {h.av.ksc_status ?? "—"}.
           {ctx.me.user.role !== "zone" && <>{" "}<Link to={`/vulnerabilities/hosts/${h.host_id}`}>Страница компьютера в разделе «Уязвимости»</Link></>}</p>
-        <Tabs label="Обнаружения" value={tab} onChange={setTab} items={[{ id: "ksc", label: "Подтверждены KSC", count: h.rows.ksc.current.length }, { id: "ext", label: "Потенциальные (внешние базы)", count: h.rows.ext.current.length }, { id: "done", label: "Обработанные", count: done.length }]} />
+        <Tabs label="Обнаружения" value={tab} onChange={(v) => { setTab(v); setLevel(""); }} items={[{ id: "ksc", label: "Подтверждены KSC", count: h.rows.ksc.current.length }, { id: "ext", label: "Потенциальные (внешние базы)", count: h.rows.ext.current.length }, { id: "done", label: "Обработанные", count: done.length }]} />
         <div className="mt-sm">
+          {tab !== "done" && level && <button type="button" className="btn mini ghost" onClick={() => setLevel("")}>{SEV_RU[level]} · Показать все уровни</button>}
           {tab !== "done" && (list.length ? table(list, tab) : <Empty icon="checkCircle" title="Нет обнаружений">{tab === "ksc" ? "KSC не сообщает о действующих уязвимостях на этом компьютере (с учётом решений специалистов)." : "Совпадений с внешними базами не найдено или внешние базы не включены в фильтр."}</Empty>)}
           {tab === "ext" && list.length > 0 && <p className="muted small mt-sm">Это предположения по каталогу установленного ПО и внешним базам; KSC их не подтверждает. Основание — в столбце «Результат сопоставления».</p>}
           {tab === "done" && (done.length ? <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Опасность</th><th>Уязвимость</th><th>Программа</th><th>Решение</th><th>Основание</th><th>Кто и когда</th></tr></thead>
@@ -356,6 +404,10 @@ function HostDrawer({ ctx, zid, sid, hid, onClose, onTriage, refreshKey }: { ctx
             : <Empty icon="info" title="Решений по этому компьютеру нет">Ложные срабатывания, неактуальные уязвимости и принятые риски появятся здесь.</Empty>)}
         </div>
       </>)}
+      {report && h && <QuickReportPanel kind="quick_zone" title={`Состояние и обнаружения · ${h.name}`}
+        params={{ zone_ids: [zid], categories: DEFAULT_ZONE_CATS, level: "technical", include_inactive: true, show_excluded: true,
+          host_filters: { source_id: sid, host_id: hid, activity: "all" } }}
+        options={{ scope: false }} activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
       {hist && <TriageHistory id={hist} onClose={() => setHist(null)} />}
     </Modal>
   );

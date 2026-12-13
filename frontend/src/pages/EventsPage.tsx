@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
-import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
+import { ListFoot, VirtualRows, useInfinite, useKept, usePanel, type Chunk } from "../components/Infinite";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, type ApiError, type EvGroup, type EvSummary, type SecEvent } from "../api";
+import { api, qs, req, type ApiError, type EvGroup, type EvSummary, type SecEvent } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Fetched } from "../components/Common";
+import { HostsDrawer, type DrawerHost } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
@@ -17,7 +18,6 @@ const PERIODS: [string, string][] = [["1", "Сутки"], ["7", "7 суток"],
 export type EvFilter = "" | EvGroup;
 const GROUP_TYPES: Record<EvFilter, string> = { "": "", detections: "detected,suspicious", notcured: "notcured", resolved: "deleted,cured,quarantined", attacks: "attack" };
 const GROUP_OPTS: [EvFilter, string][] = [["", "Все"], ["detections", "Обнаружения"], ["notcured", "Не вылечено"], ["resolved", "Обработано"], ["attacks", "Атаки"]];
-const TYPE_TONE: Record<string, string> = { detected: "warn", suspicious: "warn", notcured: "err", attack: "err", deleted: "ok", cured: "ok", quarantined: "ok" };
 const EVENT_TYPES = {
   detected: "Обнаружена угроза", suspicious: "Подозрительный объект", notcured: "Не вылечен",
   deleted: "Удалён", cured: "Вылечен", quarantined: "Помещён на карантин", attack: "Сетевая атака",
@@ -45,7 +45,11 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
   const days = ["1", "7", "30"].includes(sp.get("days") ?? "") ? Number(sp.get("days")) : 7;
   const group = (GROUP_OPTS.some(([k]) => k === sp.get("type")) ? sp.get("type") : "") as EvFilter;
   const threat = sp.get("threat") ?? "";
+  const requestedHost = Number(sp.get("event_host"));
+  const hostId = Number.isSafeInteger(requestedHost) && requestedHost > 0 ? requestedHost : undefined;
   const [s, setS] = useState<EvSummary | null>(null);
+  const [hosts, setHosts] = usePanel<{ title: string; group: EvGroup; threat?: string }>("event-hosts");
+  const [hostsReport, setHostsReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false); const [tick, setTick] = useState(0);
   const force = useRef(false);
   useEffect(() => {
@@ -62,13 +66,18 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
   const set = (kv: Record<string, string>) => setSp((p) => { for (const [k, v] of Object.entries(kv)) { if (v) p.set(k, v); else p.delete(k); } return p; });
   // фильтр из показателя или списка угроз — к журналу, где виден результат
   const setShow = (kv: Record<string, string>) => { set(kv); if (Object.values(kv).some(Boolean)) window.requestAnimationFrame(() => document.getElementById("ev-journal")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
+  const host = s?.top_hosts.find((row) => row.host_id === hostId);
+  const eventHost = (id: number, type: EvFilter = "") => setShow({ event_host: String(id), type, threat: "" });
   const per = days === 1 ? "за сутки" : `за ${days} суток`;
-  const meter = (g: EvGroup, label: string, tone: string, foot: (n: number) => string) => {
-    const n = s?.totals[g] ?? 0; const on = group === g;
+  const meter = (g: EvGroup, label: string, tone: string) => {
+    const n = s?.totals[g] ?? 0;
+    const on = group === g && !hostId && !threat;
     return (
-      <button type="button" className={`meter meter-btn ${on ? "on" : ""}`} aria-pressed={on} onClick={() => setShow({ type: on ? "" : g })}>
-        <span className="l">{label}</span><span className={`v ${n ? tone : ""}`}>{s ? num(n) : "…"}</span><span className="t">{s ? foot(s.hosts[g]) : ""}</span>
-      </button>);
+      <div className={`meter event-meter ${on ? "on" : ""}`}>
+        <span className="l">{label}</span>
+        <span className={`v ${n ? tone : ""}`}>{s ? <CountButton n={n} label={`Показать события «${label}»`} onClick={() => setShow({ type: on ? "" : g, event_host: "", threat: "" })} /> : "…"}</span>
+        {s && <span className="t">Устройств <CountButton n={s.hosts[g]} label={`Устройства · ${label}`} onClick={() => setHosts({ title: label, group: g })} /></span>}
+      </div>);
   };
   if (s?.unsupported) return <section><PageHead title="События безопасности" />{tabs}<div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет журнала событий KSC ({s.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
   const max = Math.max(1, ...(s?.trend ?? []).map((b) => b.detections + b.notcured + b.attacks));
@@ -82,10 +91,10 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
       {tabs}
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       <div className="meters">
-        {meter("detections", "Обнаружено угроз", "warn-text", (h) => `на ${num(h)} комп. ${per}`)}
-        {meter("notcured", "Не вылечено", "bad-text", (h) => (h ? `угроза осталась на ${num(h)} комп.` : "все обнаружения обработаны"))}
-        {meter("attacks", "Сетевые атаки", "bad-text", (h) => `на ${num(h)} комп.`)}
-        {meter("resolved", "Обработано", "", () => "удалено, вылечено, в карантине")}
+        {meter("detections", "Обнаружено угроз", "warn-text")}
+        {meter("notcured", "Не вылечено", "bad-text")}
+        {meter("attacks", "Сетевые атаки", "bad-text")}
+        {meter("resolved", "Обработано", "")}
       </div>
 
       <div className="card mt">
@@ -115,8 +124,12 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
               <li key={h.host_id ?? h.name}>
                 <div className="r-main">{h.host_id && !h.deleted ? <Link to={`/hosts/${h.host_id}?tab=events`} className="strong-link">{h.name}</Link> : <b>{h.deleted ? `Удалённое устройство (ID ${h.host_id ?? "?"}, имя неизвестно)` : h.name}</b>}
                   <span className="r-sub">{h.ip && <span className="mono">{h.ip} · </span>}последнее {fmt(h.last)}</span></div>
-                {h.notcured > 0 && <span className="badge err">не вылечено {num(h.notcured)}</span>}{h.attacks > 0 && <span className="badge err">атаки {num(h.attacks)}</span>}
-                <span className="num"><b>{num(h.n)}</b></span>
+                {!!h.notcured && <span className="badge err">не вылечено {h.host_id
+                  ? <CountButton n={h.notcured} label={`Не вылеченные события · ${h.name || h.host_id}`} onClick={() => eventHost(h.host_id!, "notcured")} /> : num(h.notcured)}</span>}
+                {!!h.attacks && <span className="badge err">атаки {h.host_id
+                  ? <CountButton n={h.attacks} label={`Сетевые атаки · ${h.name || h.host_id}`} onClick={() => eventHost(h.host_id!, "attacks")} /> : num(h.attacks)}</span>}
+                <span className="num">{h.host_id
+                  ? <CountButton n={h.n} label={`События · ${h.name || h.host_id}`} onClick={() => eventHost(h.host_id!)} /> : <b>{num(h.n)}</b>}</span>
               </li>))}</ul>)}
         </div>
         <div className="card flush">
@@ -124,15 +137,38 @@ function EventJournal({ ctx, tabs }: { ctx: Ctx; tabs: ReactNode }) {
           {!s ? <div className="pad"><SkelRows rows={5} cols={2} /></div> : !s.top_threats.length ? <p className="muted small pad">Угроз {per} не обнаружено.</p> : (
             <ul className="rows pad-x">{s.top_threats.map((t) => (
               <li key={t.kind + t.name}>
-                <div className="r-main"><button type="button" className={`link-btn threat-name ${threat === t.name ? "on" : ""}`} aria-pressed={threat === t.name} onClick={() => setShow({ threat: threat === t.name ? "" : t.name })}>{t.name}</button>
+                <div className="r-main"><button type="button" className={`link-btn threat-name ${threat === t.name ? "on" : ""}`} aria-pressed={threat === t.name} onClick={() => setShow({ threat: threat === t.name ? "" : t.name, event_host: "", type: threat === t.name ? "" : t.kind === "attack" ? "attacks" : "detections" })}>{t.name}</button>
                   <span className="r-sub">{t.kind === "attack" ? "сетевая атака" : "угроза"} · {num(t.n)} событ. · последнее {fmt(t.last)}</span></div>
-                <span className="num nowrap"><b>{num(t.hosts)}</b> <span className="muted small">комп.</span></span>
+                <span className="num nowrap">{t.name === "(без названия)" ? num(t.hosts) :
+                  <CountButton n={t.hosts} label={`Устройства · ${t.name}`} onClick={() => setHosts({ title: t.name, group: t.kind === "attack" ? "attacks" : "detections", threat: t.name })} />} <span className="muted small">комп.</span></span>
               </li>))}</ul>)}
         </div>
       </div>
 
       <div className="section-head" id="ev-journal"><h2>Журнал обнаружений {per}</h2></div>
-      <EventList revision={tick} ctx={ctx} days={days} group={group} threat={threat} onGroup={(g) => set({ type: g })} onThreat={(t) => set({ threat: t })} />
+      {hostId && <div className="row wrap"><span>Компьютер · {host?.name || `ID ${hostId}`}</span>
+        <button type="button" className="btn mini" onClick={() => set({ event_host: "" })}>Все компьютеры</button></div>}
+      <EventList key={hostId ?? ""} revision={tick} ctx={ctx} days={days} group={group} threat={threat} hostId={hostId} onGroup={(g) => set({ type: g })} onThreat={(t) => set({ threat: t })} />
+      {hosts && <HostsDrawer title={`Устройства · ${hosts.title}`} lede={`События ${per}. Число рядом с устройством открывает события в журнале.`}
+        listKey={`event-hosts:${ctx.current?.id}:${days}:${hosts.group}:${hosts.threat ?? ""}`} deps={[ctx.current?.id, days, hosts.group, hosts.threat]}
+        activityDays={ctx.me.activity_days} showOwner={false} search="Компьютер, IP-адрес или ID удалённого устройства"
+        sortKeys={{ name: "name", os: "os", last_connected: "last_connected" }}
+        fetchPage={async (offset, limit, query) => {
+          const result = await req<{ items: (DrawerHost & { events: number; host_known: boolean })[]; total: number }>("GET",
+            `/events/hosts${qs({ days, group: hosts.group, threat: hosts.threat, computer: query.q, sort: query.sort, desc: query.desc, offset, limit })}`,
+            undefined, { sourceId: ctx.current?.id });
+          return { ...result, items: result.items.map((row) => ({ ...row,
+            href: row.host_known ? `/hosts/${row.host_id}?tab=events&source_id=${encodeURIComponent(ctx.current?.id ?? "")}` : null,
+            hostNote: <span className="sub">Событий <CountButton n={row.events} label={`Показать события · ${row.name}`} onClick={() => {
+              setShow({ event_host: String(row.host_id), type: hosts.group, threat: hosts.threat ?? "" });
+            }} /></span>,
+          })) };
+        }}
+        report={ctx.me.user.role !== "viewer" ? { onClick: (query) => setHostsReport({ days, group: hosts.group, threat: hosts.threat, computer: query.q, linked_only: true }) } : null}
+        onClose={() => setHosts(null)} />}
+      {hostsReport && <QuickReportPanel kind="quick_events" title="События на выбранных устройствах" params={hostsReport} options={{ scope: false }}
+        canReport sourceIds={ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} onClose={() => setHostsReport(null)} />}
+
     </section>
   );
 }
@@ -198,7 +234,7 @@ export function EventList({ ctx, days, hostId, group, threat, onGroup, onThreat,
                   <ExpandCell id={`ev${e.event_id}`} open={ex.has(e.event_id)} onToggle={() => ex.toggle(e.event_id)} label={`${e.type_title} ${fmt(e.at)}`} />
                   <td className="nowrap small">{fmt(e.at)}</td>
                   {!hostId && <td>{e.host_known ? <Link to={`/hosts/${e.host_id}?tab=events`}>{e.host}</Link> : <span className="muted" title="Устройства уже нет в KSC: имя и IP-адрес на момент события недоступны">{e.host}</span>}{e.ip ? <span className="sub mono">{e.ip}</span> : <span className="sub muted">IP: нет данных</span>}</td>}
-                  <td><span className={`badge ${TYPE_TONE[e.type] ?? ""}`}>{e.type_title}</span></td>
+                  <td><button className="link-btn" type="button" onClick={() => ex.toggle(e.event_id)} aria-expanded={ex.has(e.event_id)}>{e.type_title}</button></td>
                   <td>{e.threat ? <button type="button" className="link-btn mono threat-name" onClick={() => onThreat(e.threat)} title="Показать события этой угрозы">{e.threat}</button> : <span className="muted">—</span>}{e.threat_kind && <span className="sub">{e.threat_kind}</span>}</td>
                   <td className="small obj">{e.type === "attack" ? <span className="mono">{e.attacker || "?"}{e.port ? ` → порт ${e.port}` : ""}{e.protocol ? ` (${e.protocol})` : ""}</span> : e.object ? <span className="mono" title={e.object}>{e.object}</span> : <span className="muted">—</span>}</td>
                   <td className="small hide-sm">{e.user || <span className="muted">—</span>}</td>

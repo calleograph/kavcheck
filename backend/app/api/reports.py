@@ -107,6 +107,8 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         return hier is not None and (hier_allowed if j.kind == "quick_hier" else ad_allowed)(su, hier)
     if j.kind in ("quick_pentest", "quick_hunt"):          # результаты сканирования не принадлежат источнику KSC: права — аналитик и администратор
         return True
+    if j.kind == "quick_extvulns" and (j.params or {}).get("source_keys") is not None:
+        return True
     ids = job_sources(j)
     return bool(ids) and all(su.can_use_source(uuid.UUID(i)) for i in ids)
 
@@ -171,7 +173,7 @@ async def enqueue(request: Request, db: AsyncSession, su: SessionUser, *, kind: 
     same = next((j for j in live if job_sources(j) == ids and (j.params or {}) == params and j.title == title[:300]), None)
     if same is not None:                                   # двойной щелчок или повторная отправка: тот же отчёт уже формируется — второе задание не создаётся
         return same
-    source_name = ", ".join(s.name for s in sources) or quick.LOCAL_SOURCE_NAMES.get(kind, "Pentest")
+    source_name = ", ".join(s.name for s in sources) or ("База уязвимостей" if kind == "quick_extvulns" else quick.LOCAL_SOURCE_NAMES.get(kind, "Pentest"))
     job = ReportJob(id=uuid.uuid4(), source_id=sources[0].id if sources else None, source_ids=[str(s.id) for s in sources], source_name=source_name[:600], kind=kind,
                     title=title[:300], params=params, created_by=su.display_name, created_by_id=su.user_id)
     db.add(job)
@@ -370,7 +372,7 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         from .adaudit import logon_sources
 
         sources = [] if params.get("view") == "logons" and params.get("history_kind") in AD_KINDS else await logon_sources(request, su, db, body.source_ids)
-    elif body.kind in quick.NO_KSC:
+    elif body.kind in quick.NO_KSC or body.kind == "quick_extvulns" and params.get("source_keys") is not None:
         sources = []
     elif body.kind == "software_hosts":
         from ..auth.deps import source_scope
@@ -556,8 +558,9 @@ async def rerun(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(r
     """Повторить отчёт с теми же условиями и источниками."""
     old = await _job(db, job_id, su, request, rerun=True)
     ids = [uuid.UUID(i) for i in job_sources(old)]
-    sources = [] if not ids and old.kind in quick.NO_KSC else await _sources(db, su, ids, None)
     params = dict(old.params or {})
+    local_vdb = old.kind == "quick_extvulns" and params.get("source_keys") is not None
+    sources = [] if not ids and (old.kind in quick.NO_KSC or local_vdb) else await _sources(db, su, ids, None)
     if old.kind == "quick_inv":                                                    # область учёта — по текущим правам автора повтора, а не сохранённая
         from .quick import inv_params  # noqa: PLC0415
 

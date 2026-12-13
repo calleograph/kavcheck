@@ -90,6 +90,35 @@ def _workload_table(run, findings, *, domain, has_previous):
             "columns": [col("group", "Разрез"), col("label", "Показатель"), col("n", "Замечаний", "num")], "rows": rows}
 
 
+async def _run_history(db, view, include):
+    policy = view == "policy_history"
+    runs, counts = await Q.run_history(db, successful=policy, include_inactive=include)
+    cols = [col("started_at", "Проверка (UTC)", "date"), col("kind", "Вид проверки")]
+    rows = [{"started_at": r.started_at, "kind": KIND_RU.get(r.kind, r.kind), "by": r.by or "по расписанию"} for r in runs]
+    if policy:
+        categories = ("user", "admin", "service", "temp", "contractor")
+        cols += [col(k, K.CATEGORY_RU[k], "num") for k in categories]
+        cols += [col("inactive_days", "Без входа, суток", "num"), col("policy_note", "Основание")]
+        for row, r in zip(rows, runs, strict=True):
+            pol = r.policy or {}
+            row.update({k: (pol.get("pwd_days") or {}).get(k) for k in categories})
+            row.update(inactive_days=pol.get("inactive_days"), policy_note=pol.get("policy_note"))
+        title = "Политика по проверкам"
+    else:
+        cols += [col("status", "Состояние"), col("accounts", "Учётных записей", "num"), col("findings", "Замечаний", "num"),
+                 col("new_since_prev", "Новых", "num"), col("fixed_since_prev", "Устранено", "num"),
+                 col("by", "Запустил"), col("message", "Причина ошибки")]
+        for row, r in zip(rows, runs, strict=True):
+            stats = counts.get(r.id, r.stats or {})
+            row.update({k: stats.get(k) for k in ("accounts", "findings", "new_since_prev", "fixed_since_prev")})
+            row.update(status={"ok": "выполнена", "running": "выполняется", "failed": "ошибка"}.get(r.status, r.status),
+                       message=r.message if r.status == "failed" else None)
+        title = "История проверок домена"
+    return {"title": title, "conditions": [], "notes": [],
+            "metrics": [metric("runs", "Проверок", len(rows))], "severity": None,
+            "tables": [{"id": "history", "title": title, "columns": cols, "rows": rows}]}
+
+
 async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is None:
         raise KscError("params", "Отчёт недоступен")
@@ -97,9 +126,11 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
     account_guid = p.get("account_guid")
     if account_guid and view not in ("findings", "logons", "parallel"):
         raise KscError("params", "Этот вид отчёта не поддерживает отбор по учётной записи")
-    if view not in TITLE:
+    if view not in TITLE and view not in ("runs", "policy_history"):
         raise KscError("params", "Неизвестный вид отчёта аудита домена")
     async with ctx.sm() as db:
+        if view in ("runs", "policy_history"):
+            return await _run_history(db, view, p.get("include_inactive", False))
         if p.get("run"):
             try:
                 run = await db.get(AdAuditRun, uuid.UUID(str(p["run"])))
@@ -135,6 +166,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             if any(g.get("missing") for g in scope["selected"]):
                 notes.append("Некоторые выбранные группы отсутствуют в данных этой проверки.")
         q = (p.get("q") or "").strip()
+        ou_exact = p.get("ou_exact", False)
         cat, ou, state = (p.get(k) or "" for k in ("category", "ou", "state"))
         text_ok = matcher(q) or (lambda _s: True)
         ou_ok = matcher(ou) or (lambda _s: True)
@@ -143,6 +175,10 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                          else "Только заблокированные" if p.get("account_view") == "locked"
                          else "Только с истёкшим сроком действия" if p.get("account_view") == "expired"
                          else "Только активные" if not include or state == "enabled" or view == "active" else "Все состояния"})
+        if ou_exact:
+            cond.append({"label": "Точная OU", "text": ou or "корень домена"})
+        if p.get("account_view") == "with_unresolved":
+            cond.append({"label": "Круг замечаний", "text": "Учётные записи с не решёнными замечаниями"})
         sort, desc = p.get("audit_sort") or "", bool(p.get("audit_desc"))
         order = Q.finding_order(sort, desc)
         acc_cols = AccountColumns.model_validate(p)
@@ -167,9 +203,9 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
                 rows.insert(await Q.domain_finding_index(db, stmt, domain, sort, desc), domain)
             return rows
 
-        filters = {k: p[k] for k in ("q", "ou", "category", "code", "severity", "status", "decision", "carried", "fresh", "reopened", "state") if p.get(k)}
+        filters = {k: p[k] for k in ("q", "ou", "ou_exact", "category", "code", "severity", "status", "decision", "carried", "fresh", "reopened", "state") if p.get(k)}
         async def accs(acc_view="", *, bucket="", where=True):
-            stmt = Q.accounts(run, include_inactive=include, q=q, category=cat, view=acc_view, bucket=bucket, ou=ou, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=acc_cols).where(where)
+            stmt = Q.accounts(run, include_inactive=include, q=q, category=cat, view=acc_view, bucket=bucket, ou=ou, ou_exact=ou_exact, exclude_group=exclude_group, exclude_ou=exclude_ou, cols=acc_cols).where(where)
             fcount: dict[str, list[str]] = {}
             fq = select(Fd.guid, Fd.title).where(Fd.run_id == run.id, Fd.guid.in_(stmt.with_only_columns(A.guid))).order_by(Fd.sev_rank.desc())
             for guid, title in (await db.execute(fq)).all():
@@ -230,7 +266,7 @@ async def build_adaudit(_client, p: dict, ctx: Ctx) -> dict:
             if filters.get("fresh") or filters.get("carried"):
                 cond.append({"label": "Динамика", "text": "Новые с прошлой проверки" if filters.get("fresh") else "Остались с прошлых проверок"})
             snapshot = await DF.prev_run(db, run) if p.get("gone") else run
-            domain = await KR.finding(db, snapshot, cols=find_cols, **filters) if snapshot and not p.get("gone") and not account_guid else None
+            domain = await KR.finding(db, snapshot, cols=find_cols, **filters) if snapshot and not p.get("gone") and not account_guid and not ou_exact else None
             rows = await findings(snapshot, resolved=p.get("gone", False), domain=domain, **filters) if snapshot else []
             if view == "audit":
                 prev = await DF.prev_run(db, run)

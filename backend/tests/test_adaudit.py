@@ -311,7 +311,14 @@ async def test_full_audit_run_findings_decisions_reports_and_access(client, app,
     assert ch["counts"].get("new", 0) == 0 and ch["counts"].get("removed", 0) == 0
     gone = (await client.get("/api/v1/adaudit/findings", params={"gone": True, "limit": 500})).json()["items"]
     assert any(f["login"] == "petrov" and f["code"] == "pwd_age" for f in gone)
-    assert len((await client.get("/api/v1/adaudit/runs")).json()["items"]) == 2
+    checks = (await client.get("/api/v1/adaudit/runs")).json()["items"]
+    assert len(checks) == 2
+    for view, expected in (("runs", [r["stats"]["findings"] for r in checks]),
+                           ("policy_history", [r["policy"]["pwd_days"]["user"] for r in pols])):
+        report = await client.post("/api/v1/quick/preview", json={"kind": "quick_adaudit", "params": {"view": view}})
+        assert report.status_code == 200, report.text
+        field = "findings" if view == "runs" else "user"
+        assert [x[field] for x in report.json()["items"]] == expected
     # отчёты: все виды строятся, в строках — основания и решения
     for view in ("accounts", "active", "pne", "pwd_age", "resets", "unused", "privileged", "findings", "audit", "summary", "groups", "changes"):
         r = await client.post("/api/v1/quick/preview", json={"kind": "quick_adaudit", "params": {"view": view}})

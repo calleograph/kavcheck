@@ -26,7 +26,7 @@ from ..vdb import store
 from ..vdb.classify import CATEGORIES, CATEGORY_RU
 from ..vdb.normalize import SEV_RANK, SEV_RU, norm, pick_primary, score_key
 from ..vdb.plan import PlanFilters, plan_page
-from ..vdb.search import CatalogFilters, catalog_query, version_matches
+from ..vdb.search import CatalogFilters, catalog_query, product_findings, version_matches
 from ..services.catalog import text_conds
 from ..vdb.sync import MIN_ANALYSIS_H, analyze, upload_path
 
@@ -470,7 +470,7 @@ async def lookup(request: Request, id: str = Query(..., min_length=3, max_length
                                                "from_incl": a.v_start_incl, "to": a.v_end, "to_incl": a.v_end_incl, "fixed": a.fixed, "all_versions": a.versions_all, "version_text": a.version_text,
                                                "conditional": a.conditional} for a in r.affected[:150]], "affected_total": len(r.affected)} for r in recs]}
     infra = None
-    sid = su.current_source_id
+    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id
     if sid and (v is not None or recs):
         prods, maps = await M.load_context(db, sid)
         if prods:
@@ -483,7 +483,7 @@ async def lookup(request: Request, id: str = Query(..., min_length=3, max_length
 
 
 @router.get("/vulns/{key}")
-async def vuln_card(key: str, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+async def vuln_card(key: str, request: Request, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Общая карточка: сводка, данные каждого источника отдельно, различия между источниками, затронутые продукты и сопоставление с каталогом выбранного источника KSC."""
     from ..reports.quick_ext import resolve_keys  # noqa: PLC0415
 
@@ -515,7 +515,7 @@ async def vuln_card(key: str, su: SessionUser = Depends(require_user), db: Async
     fixes = {r["source"]: r["fix_available"] for r in records if r["fix_available"] is not None}
     if len(set(fixes.values())) > 1:
         diffs.append({"field": "Наличие исправления", "values": {s: ("есть" if x else "нет") for s, x in fixes.items()}})
-    sid = su.current_source_id
+    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id
     infra = None
     if sid:
         prods, maps = await M.load_context(db, sid)
@@ -544,7 +544,16 @@ async def findings(filters: CatalogFilters = Depends(), status: str = Query("", 
     total = int((await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one())
     rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
     counts = await finding_counts(db, src.id)
-    return {"items": [_vuln_out(v, f) for v, f in rows], "total": total, "offset": offset, "limit": limit, "summary": counts}
+    scoped = await product_findings(db, src.id, selected.product_key, [v.vuln_key for v, _ in rows])
+    items = []
+    for v, f in rows:
+        item = _vuln_out(v, f)
+        if p := scoped.get(v.vuln_key):
+            product = {"key": p.product_key, "name": p.name, "versions": p.versions, "installs": p.installs, "hosts": p.hosts}
+            item["finding"].update(status=p.status, status_ru=M.STATUS_RU.get(p.status, p.status),
+                                   installs=p.installs, hosts_max=p.hosts, products=[product])
+        items.append(item)
+    return {"items": items, "total": total, "offset": offset, "limit": limit, "summary": counts}
 
 
 async def finding_counts(db: AsyncSession, source_id: uuid.UUID) -> dict:
@@ -572,7 +581,7 @@ async def findings_summary(su: SessionUser = Depends(require_user), src: KscSour
 async def plan(filters: PlanFilters = Depends(), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source), db: AsyncSession = Depends(get_db)):
     """Одна строка — один продукт каталога с уязвимостями и затронутыми версиями."""
-    d = await plan_page(db, src.id, filters, offset=offset, limit=limit)
+    d = await plan_page(db, src.id, filters, offset=offset, limit=limit, detailed=bool(filters.product_key))
     return {"items": d["items"], "total": d["total"], "offset": offset, "limit": limit,
             "summary": {"products": d["total"], "vulns": d["vulns"], "plan_ready": (await finding_counts(db, src.id))["plan_ready"]}}
 

@@ -149,7 +149,7 @@ async def search(q: str = Query("", max_length=200), source_ids: str = Query("",
 
 
 @router.get("/catalog/products/{key:path}/hosts")
-async def product_hosts(key: str, request: Request, version: str = Query("", max_length=200), branch: str | None = Query(None, max_length=60), all_hosts: bool = False, zone: str = Query("", max_length=40),
+async def product_hosts(key: str, request: Request, version: str = Query("", max_length=200), missing_version: bool = False, branch: str | None = Query(None, max_length=60), all_hosts: bool = False, zone: str = Query("", max_length=40),
                         sort: InstallationHostSort = "name", desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
                         su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source),
                         db: AsyncSession = Depends(get_db)):
@@ -159,7 +159,7 @@ async def product_hosts(key: str, request: Request, version: str = Query("", max
         raise HTTPException(status_code=404, detail="Продукт не найден в каталоге источника")
     item = {"kind": "product", "product_key": key, "product_name": p.name, "op": "eq" if version else "any", "value": version or None,
             "branches": [branch] if branch is not None else []}
-    if version:          # версия из каталога — уже приведённая: отбираем записи по ней точно (по списку записей реестра этой версии)
+    if version or missing_version:          # версия из каталога — уже приведённая: отбираем записи по ней точно (по списку записей реестра этой версии)
         ids = sorted({pid for v in p.versions if v["version"] == version for pid in v["product_ids"]})
         item = {**item, "op": "any", "product_ids": ids}
     else:
@@ -169,7 +169,7 @@ async def product_hosts(key: str, request: Request, version: str = Query("", max
         return rows, summ
 
     # список собирается одним запросом к KSC и кэшируется: порции бесконечной прокрутки берутся из кэша, а не повторяют запрос
-    (items, summ), _at = await request.app.state.cache.get((str(src.id), "product_hosts", key, version, branch, all_hosts, p.built_at.isoformat() if p.built_at else ""),
+    (items, summ), _at = await request.app.state.cache.get((str(src.id), "product_hosts", key, version, missing_version, branch, all_hosts, p.built_at.isoformat() if p.built_at else ""),
                                                            request.app.state.settings.cache_ttl_seconds, make)
     if zone:
         from .zones import zone_host_ids  # noqa: PLC0415

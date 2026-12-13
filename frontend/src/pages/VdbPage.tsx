@@ -1,10 +1,9 @@
-import { StaticTable } from "../components/TableSort";
-import { useEffect, useMemo, useState } from "react";
+import { StaticTable, useTableOrder } from "../components/TableSort";
+import { useEffect, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, isSecurity, type ApiError, type VdbAffectedRow, type VdbCard, type VdbCategory, type VdbPlanRow, type VdbScore, type VdbCounts, type VdbSourceInfo, type VdbVulnRow, type VdbLookup, type VdbMatchOut, type VulnDescr } from "../api";
+import { api, isAnalyst, isSecurity, type ApiError, type VdbAffectedRow, type VdbCard, type VdbCategory, type VdbPlanRow, type VdbScore, type VdbCounts, type VdbSourceInfo, type VdbVulnRow, type VdbLookup, type VdbMatchOut, type VulnDescr } from "../api";
 import { NoSource, type Ctx } from "../App";
-import { Fetched } from "../components/Common";
 import { EolList } from "../components/EolList";
 import { Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
@@ -12,8 +11,8 @@ import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "..
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
-import { CVSS_RANGES, CvssCell, Kev, LevelBadge, StatusBadge } from "../components/VdbBits";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { catalogProductHref, CVSS_RANGES, Kev, LevelBadge, StatusBadge, VdbAssessment } from "../components/VdbBits";
+import { FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters";
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
 import { fmt, fmtDate, num, plural } from "../util";
@@ -48,20 +47,22 @@ const rangeText = (a: VdbAffectedRow) => {
 export default function VdbPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
   const tab = (["search", "mine", "sources"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "search") as Tab;
+  const linkedSource = ctx.sources.find(s => s.id === sp.get("source_id") && s.is_active);
+  const searchContext = linkedSource ? { ...ctx, current: linkedSource } : ctx;
   const [counts, setCounts] = useState<VdbCounts | null>(null);
   useEffect(() => { if (ctx.current) api.vdb.summary().then(setCounts).catch(() => setCounts(null)); }, [ctx.current, tab]);
   if (!ctx.current) return <NoSource ctx={ctx} />;
   return (
     <section>
       <PageHead title="База уязвимостей" lede="Уязвимости из независимых баз (NVD, CISA KEV, OSV, БДУ ФСТЭК) и проверка, затрагивают ли они установленное у нас ПО. Поиск идёт везде сразу: по идентификатору (CVE, БДУ, GHSA) — ещё и в первоисточниках «здесь и сейчас», а уязвимости, которые Kaspersky обнаружил на компьютерах, показываются отдельным блоком." />
-      <Tabs label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); p.delete("v"); return p; })}
+      <Tabs scrollable label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); p.delete("v"); p.delete("source_id"); return p; })}
         items={[{ id: "search", label: "Поиск" }, { id: "mine", label: "Затрагивают нашу инфраструктуру", count: counts?.new || undefined }, { id: "sources", label: "Источники и обновление" }]} />
-      {tab === "search" ? <SearchView ctx={ctx} /> : tab === "mine" ? <MineView ctx={ctx} onCounts={setCounts} counts={counts} /> : <SourcesView ctx={ctx} />}
+      {tab === "search" ? <SearchView ctx={searchContext} /> : tab === "mine" ? <MineView ctx={ctx} onCounts={setCounts} counts={counts} /> : <SourcesView ctx={ctx} />}
     </section>
   );
 }
 
-type Report = { title: string; keys: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
+type Report = { title: string; keys: string[]; products?: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
 const CATALOG_COLUMNS: ColumnFilter[] = [
   { key: "software", label: "Продукты" },
   { key: "finding", label: "Наша инфраструктура", options: [["not_found", "Не найдено"], ["confirmed", "Подтверждено источником"],
@@ -82,8 +83,8 @@ const PLAN_COLUMNS: ColumnFilter[] = [
 function ReportHost({ ctx, report, onClose }: { ctx: Ctx; report: Report | null; onClose: () => void }) {
   if (!report) return null;
   return <QuickReportPanel kind="quick_extvulns" title={report.title} lede={report.plan ? "Приоритеты обновления по каталогу установленного ПО" : "Потенциально затронутые компьютеры по внешним базам и каталогу установленного ПО"}
-    options={report.plan ? { scope: false } : { scope: true, ext: true, zoneFilter: true }}
-    params={{ vuln_keys: report.keys, search_filters: report.criteria, plan_filters: report.plan }} activityDays={ctx.me.activity_days} canReport={ctx.me.user.role !== "viewer"} onClose={onClose} />;
+    sourceIds={ctx.current ? [ctx.current.id] : []} options={report.plan ? { scope: false } : { scope: true, ext: true, zoneFilter: true }}
+    params={{ vuln_keys: report.keys, product_keys: report.products, search_filters: report.criteria, plan_filters: report.plan }} activityDays={ctx.me.activity_days} canReport={isAnalyst(ctx.me.user.role)} onClose={onClose} />;
 }
 
 function SearchView({ ctx }: { ctx: Ctx }) {
@@ -101,14 +102,14 @@ function SearchView({ ctx }: { ctx: Ctx }) {
   const [sort, setSort] = useKept("vdb.sort", "priority"); const [desc, setDesc] = useKept("vdb.desc", true);
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const ex = useExpanded<string>();
   const columns = useColumnFilters("vdbcatalog", CATALOG_COLUMNS);
-  const canReport = ctx.me.user.role !== "viewer";
+  const canReport = isAnalyst(ctx.me.user.role);
   useEffect(() => { const t = window.setTimeout(() => { setApplied(q); setAppliedV(version); }, 350); return () => window.clearTimeout(t); }, [q, version]);
   const criteria = { ...columns.values, q: applied, version: appliedV.trim() || undefined, min_severity: sev, ...scoreParams(range, lo, hi), exploited: kev || undefined,
     has_fix: fix || undefined, affects: (mine && columns.values.finding !== "not_found") || undefined, source, published_from: pf, published_to: pt, modified_from: mf, modified_to: mt, sort, desc };
   const selectionKey = JSON.stringify(criteria);
   useEffect(() => { sel.clear(); setReport(null); }, [sid, selectionKey]);
   const list = useInfinite<VdbVulnRow>(`vdb:${sid}`, [selectionKey],
-    (offset, limit) => api.vdb.list({ ...criteria, offset, limit }) as unknown as Promise<Chunk<VdbVulnRow>>);
+    (offset, limit) => api.vdb.list({ ...criteria, offset, limit }, sid) as unknown as Promise<Chunk<VdbVulnRow>>);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const open = sp.get("v");
   const keys = list.items.map((v) => v.key);
@@ -151,7 +152,7 @@ function SearchView({ ctx }: { ctx: Ctx }) {
         report={canReport ? { onClick: reportView, disabled: list.initial || list.refreshing || !!list.error || columns.editing || q !== applied || version !== appliedV || !list.total,
           title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по найденным уязвимостям: потенциально затронутые компьютеры" } : null} />
       {VULN_ID.test(applied.trim()) && <IdLookup ctx={ctx} id={applied.trim()} onOpen={(k) => setSp((p) => { p.set("v", k); return p; })} onReport={canReport ? (k) => setReport({ title: `Проверка инфраструктуры: ${k}`, keys: [k] }) : null} />}
-      {applied.trim().length >= 2 && !appliedV.trim() && <KscHits q={applied.trim()} />}
+      {applied.trim().length >= 2 && !appliedV.trim() && <KscHits ctx={ctx} q={applied.trim()} />}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       {!(VULN_ID.test(applied.trim()) && !list.initial && list.total <= 1) && <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={7} /> : (
@@ -166,12 +167,12 @@ function SearchView({ ctx }: { ctx: Ctx }) {
                   <ExpandCell id={`vd${v.key}`} open={ex.has(v.key)} onToggle={() => ex.toggle(v.key)} label={v.key} />
                   <td><button type="button" className="link-btn strong-link mono" onClick={() => setSp((p) => { p.set("v", v.key); return p; })}>{v.key}</button>{v.version_match && <span className={`badge ${v.version_match === "yes" ? "err" : "warn"} new-dot`}>{v.version_match === "yes" ? "затрагивает версию" : "версия требует уточнения"}</span>}
                     <span className="sub vdb-title">{v.title || v.description}</span>{v.ids.length > 1 && <span className="sub mono small"><CompactList items={v.ids.filter((i) => i !== v.key)} label="идентификаторы" /></span>}</td>
-                  <td className="nowrap"><CvssCell v={v} /><span className="sm-stack"><LevelBadge v={v} />{v.exploited && <Kev />}</span></td>
-                  <td className="hide-sm"><LevelBadge v={v} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
+                  <td className="nowrap"><VdbAssessment v={v} onOpen={() => setSp(p => { p.set("v", v.key); return p; })} /><span className="sm-stack"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <Kev />}</span></td>
+                  <td className="hide-sm"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
                   <td className="small hide-sm hide-lg vdb-prods"><CompactList items={v.products} sep="; " label="продукты" /></td>
                   <td className="hide-md">{v.sources.map((s) => <span key={s} className="chip tiny">{SRC_TITLE[s] ?? s}</span>)}</td>
                   <td className="nowrap small hide-md">{fmtDate(v.published)}</td>
-                  <td className="hide-sm">{v.finding ? <><StatusBadge s={v.finding.status} label={v.finding.status_ru} /><span className="sub">{num(v.finding.installs)} уст.{v.finding.new ? " · новая" : ""}</span></> : <span className="muted small">не найдено</span>}</td>
+                  <td className="hide-sm">{v.finding ? <><StatusBadge s={v.finding.status} label={v.finding.status_ru} /><span className="sub"><button type="button" className="link-btn" onClick={() => setReport({ title: `Проверка инфраструктуры · ${v.key}`, keys: [v.key] })}>{num(v.finding.installs)} уст.</button>{v.finding.new ? " · новая" : ""}</span></> : <span className="muted small">не найдено</span>}</td>
                   <td className="actions hide-sm">{canReport && <button type="button" className="btn mini ghost row-act" onClick={() => setReport({ title: `Проверка инфраструктуры: ${v.key}`, keys: [v.key] })}><Icon name="target" size={15} />Проверить</button>}</td>
                 </tr>
                 <ExpandedRow id={`vd${v.key}`} open={ex.has(v.key)} colSpan={10}>
@@ -206,15 +207,24 @@ function InfraTable({ ctx, infra }: { ctx: Ctx; infra: { catalog: boolean; match
   return (
     <div className="table-scroll"><StaticTable className="table compact">
       <thead><tr><th>Программа</th><th>Версия</th><th>Результат</th><th className="num">Компьютеров</th></tr></thead>
-      <tbody>{m.map((x, i) => <tr key={i}><td><Link to={`/software/p/${encodeURIComponent(x.product_key)}`}>{x.product}</Link></td><td className="mono nowrap">{x.version || "—"}</td>
-        <td data-sort={x.status_ru}><StatusBadge s={x.status} label={x.status_ru} /><span className="sub small">{x.basis}</span></td><td className="num">{num(x.hosts)}</td></tr>)}</tbody></StaticTable></div>);
+      <tbody>{m.map((x, i) => {
+        const product = catalogProductHref(x.product_key, ctx.current?.id);
+        const installed = catalogProductHref(x.product_key, ctx.current?.id, x.version);
+        return <tr key={i}>
+          <td><Link to={product}>{x.product}</Link></td>
+          <td className="mono nowrap"><Link to={installed} title="Показать компьютеры с этой версией">{x.version || "Без версии"}</Link></td>
+          <td data-sort={x.status_ru}><StatusBadge s={x.status} label={x.status_ru} /><span className="sub small">{x.basis}</span></td>
+          <td className="num" data-sort={x.hosts}>{x.hosts > 0 ? <Link className="count-btn" to={installed} title="Показать компьютеры с этой версией"
+            aria-label={`${num(x.hosts)} · Компьютеры с ${x.product} ${x.version}`}>{num(x.hosts)}</Link> : <span className="muted">0</span>}</td>
+        </tr>;
+      })}</tbody></StaticTable></div>);
 }
 
 /** Одна уязвимость по идентификатору — везде сразу: локальная база, первоисточники (CVE.org, NVD, OSV) «здесь и сейчас» и применимость к нашему контуру.
  *  Если в локальной базе записи нет (свежая или старая CVE), внешние базы опрашиваются сразу; если есть — по кнопке. */
 function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen: (key: string) => void; onReport: ((key: string) => void) | null }) {
   const [r, setR] = useState<VdbLookup | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
-  const run = (live: boolean) => { setBusy(true); setErr(""); api.vdb.lookup(id, live).then(setR).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
+  const run = (live: boolean) => { setBusy(true); setErr(""); api.vdb.lookup(id, live, ctx.current?.id).then(setR).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
   useEffect(() => { setR(null); run(false); }, [id, ctx.current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const lv = r?.live; const key = r?.local?.key ?? lv?.key ?? id.toUpperCase();
   const aff = lv?.records.find((x) => x.affected.length);
@@ -259,26 +269,31 @@ function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen:
 }
 
 /** Уязвимости, которые обнаружил сам Kaspersky Security Center на компьютерах выбранного источника: совпадения по KLA, CVE и программе — те же данные, что в разделе «Уязвимости». */
-function KscHits({ q }: { q: string }) {
+function KscHits({ ctx, q }: { ctx: Ctx; q: string }) {
+  const [report, setReport] = useState(false);
   const [r, setR] = useState<{ items: VulnDescr[]; total: number } | null>(null); const [err, setErr] = useState(false);
   const [{ sort, desc }, setOrder] = useState({ sort: "risk", desc: true });
   const sortBy = (key: string) => setOrder({ sort: key, desc: key === sort ? !desc : key === "hosts" });
   useEffect(() => { let alive = true; setR(null); setErr(false);
-    api.vulns.list({ q, limit: 5, sort, desc }).then((x) => { if (alive) setR(x.unsupported ? null : { items: x.items, total: x.total }); }).catch(() => { if (alive) setErr(true); });
-    return () => { alive = false; }; }, [q, sort, desc]);
-  const to = `/vulnerabilities?q=${encodeURIComponent(q)}`;
+    api.vulns.list({ q, limit: 5, sort, desc }, ctx.current?.id).then((x) => { if (alive) setR(x.unsupported ? null : { items: x.items, total: x.total }); }).catch(() => { if (alive) setErr(true); });
+    return () => { alive = false; }; }, [q, sort, desc, ctx.current?.id]);
+  const to = `/vulnerabilities?tab=list&type=cve&q=${encodeURIComponent(q)}`;
+  const findingLink = (v: VulnDescr) => `/vulnerabilities?tab=list&type=cve&descr_id=${v.descr_id}&source_id=${encodeURIComponent(v.source_id ?? ctx.current?.id ?? "")}`;
   if (err) return <p className="muted small ksc-hits-line">Kaspersky Security Center: уязвимости, обнаруженные на компьютерах, сейчас недоступны (источник KSC не ответил).</p>;
   if (!r) return null;
   if (!r.total) return <p className="muted small ksc-hits-line"><Icon name="bug" size={15} />Kaspersky Security Center: среди уязвимостей, обнаруженных на компьютерах, совпадений нет.</p>;
   return (
     <section className="card ksc-hits" aria-label="Обнаружено Kaspersky">
-      <div className="lookup-head"><h2>Обнаружено Kaspersky на компьютерах</h2><span className="badge accent">{num(r.total)}</span><div className="spacer" /><Link className="btn mini" to={to}>Все в разделе «Уязвимости»</Link></div>
+      <div className="lookup-head"><h2>Обнаружено Kaspersky на компьютерах</h2><span className="badge accent">{num(r.total)}</span><div className="spacer" /><Link className="btn mini" to={to}>Все в разделе «Уязвимости»</Link>{isAnalyst(ctx.me.user.role) && <ReportButton onClick={() => setReport(true)} />}</div>
       <div className="table-scroll"><table className="table compact">
         <thead><tr><SortTh k="name" label="Уязвимость (KSC)" sort={sort} desc={desc} onSort={sortBy} /><SortTh k="cve" label="CVE" sort={sort} desc={desc} onSort={sortBy} />
           <SortTh k="products" label="Программы" sort={sort} desc={desc} onSort={sortBy} /><SortTh k="hosts" label="Компьютеров" className="num" sort={sort} desc={desc} onSort={sortBy} /></tr></thead>
         <tbody>{r.items.map((v) => <tr key={v.descr_id}>
-          <td><Link className="mono" to={`/vulnerabilities?q=${encodeURIComponent(v.kla_id || (v.cve[0] ?? ""))}`}>{v.kla_id || "—"}</Link><span className="sub"><span className={`badge ${v.severity === "critical" ? "err" : v.severity === "high" ? "warn" : ""}`}>{v.severity_label || v.severity}</span></span></td>
-          <td className="mono small"><CompactList items={v.cve} label="CVE" /></td><td className="small"><CompactList items={v.products} sep="; " label="программы" /></td><td className="num">{num(v.hosts)}</td></tr>)}</tbody></table></div>
+          <td><Link className="mono strong-link" to={findingLink(v)}>{v.kla_id || v.cve[0] || `#${v.descr_id}`}</Link><span className="sub"><Link to={findingLink(v)} className={`badge ${v.severity === "critical" ? "err" : v.severity === "high" ? "warn" : ""}`}>{v.severity_label || v.severity}</Link></span></td>
+          <td className="mono small"><CompactList items={v.cve} label="CVE" render={cve => <Link key={cve} to={`/vdb?tab=search&q=${encodeURIComponent(cve)}&v=${encodeURIComponent(cve)}`}>{cve}</Link>} /></td><td className="small"><CompactList items={v.products} sep="; " label="программы" render={name => <Link key={name} to={findingLink(v)}>{name}</Link>} /></td><td className="num">{v.hosts > 0 ? <Link className="count-btn" aria-label={`${num(v.hosts)} · Компьютеры с ${v.kla_id || v.cve[0] || v.descr_id}`} to={findingLink(v)}>{num(v.hosts)}</Link> : <span className="muted">0</span>}</td></tr>)}</tbody></table></div>
+      {report && <QuickReportPanel kind="quick_vulns" title="Обнаружено Kaspersky на компьютерах" options={{ scope: false }}
+        params={{ describe_selection: true, finding_search: q }} sourceIds={ctx.current ? [ctx.current.id] : []}
+        activityDays={ctx.me.activity_days} canReport onClose={() => setReport(false)} />}
     </section>
   );
 }
@@ -314,13 +329,19 @@ function CvssBlock({ c }: { c: VdbCard }) {
 /** Карточка уязвимости: общие сведения, различия между источниками, сопоставление с установленным ПО и сведения каждого источника отдельно. */
 export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: string; onClose: () => void; onReport: (r: Report) => void }) {
   const [c, setC] = useState<VdbCard | null>(null); const [err, setErr] = useState("");
-  useEffect(() => { setC(null); setErr(""); api.vdb.card(id).then(setC).catch((e) => setErr((e as ApiError).message)); }, [id, ctx.current?.id]);
-  const canReport = ctx.me.user.role !== "viewer";
+  useEffect(() => {
+    let active = true;
+    setC(null); setErr("");
+    api.vdb.card(id, ctx.current?.id).then(card => { if (active) setC(card); })
+      .catch((e: ApiError) => { if (active) setErr(e.message); });
+    return () => { active = false; };
+  }, [id, ctx.current?.id]);
+  const canReport = isAnalyst(ctx.me.user.role);
   const m = c?.infrastructure?.matches ?? [];
   const affected = m.filter((x) => x.status !== "fixed");
   return (
     <Modal side wide title={c?.key ?? id} lede={c?.title} onClose={onClose}
-      footer={c && canReport ? <><button className="btn primary" onClick={() => { onReport({ title: `Проверка инфраструктуры: ${c.key}`, keys: [c.key] }); onClose(); }}><Icon name="target" />Проверить инфраструктуру</button>
+      footer={c && canReport ? <><ReportButton title="Уязвимость, источники и компьютеры с затронутым ПО" onClick={() => { onReport({ title: `Проверка инфраструктуры · ${c.key}`, keys: [c.key] }); onClose(); }} />
         {isSecurity(ctx.me.user.role) && /^CVE-\d{4}-\d{4,7}$/i.test(c.key) && <Link className="btn" to={`/hunt?tab=new&cve=${encodeURIComponent(c.key)}`} title="Целевой поиск этой CVE на компьютерах: данные KSC и сетевая проверка"><Icon name="search" />Найти в инфраструктуре</Link>}</> : undefined}>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!c && !err && <SkelRows rows={6} cols={2} />}
@@ -334,7 +355,7 @@ export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: str
         <h3 className="vdb-h">Установленное ПО в «{ctx.current?.name}»</h3>
         <InfraTable ctx={ctx} infra={c.infrastructure} />
         {c.infrastructure?.catalog && m.length > 0 && <p className="muted small">«Подтверждено источником» — продукт сопоставлен надёжно и версия входит в диапазон источника; «потенциально» и «требуется уточнение» требуют проверки специалистом.
-          {affected.length === 0 && " Все найденные версии исправлены."} Компьютеры по версиям — кнопка «Проверить инфраструктуру».</p>}
+          {affected.length === 0 && " Все найденные версии исправлены."} Нажмите число в столбце «Компьютеров», чтобы открыть устройства с выбранной версией.</p>}
         <h3 className="vdb-h">Данные источников</h3>
         {c.records.map((r) => (
           <details key={r.source} className="disclosure vdb-src" open={c.records.length === 1}>
@@ -367,14 +388,14 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   const [pkey, setPkey] = useState(""); const [pname, setPname] = useState("");
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const [toast, show] = useToast();
-  const canReport = ctx.me.user.role !== "viewer";
+  const canReport = isAnalyst(ctx.me.user.role);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 300); return () => window.clearTimeout(t); }, [q]);
   const [type, setType] = useKept<"all" | "cve" | "eol">("vdbm.type", "all");
   const [eol, setEol] = useState<Awaited<ReturnType<typeof api.eol.summary>> | null>(null);
   useEffect(() => { api.eol.summary("", ctx.current?.id ?? "").then(setEol).catch(() => setEol(null)); }, [ctx.current?.id]);
   const eolOn = !!eol?.base.include_in_analytics;             // EOL включён в аналитику: в общем списке есть тип «EOL»
   const kind: "all" | "cve" | "eol" = eolOn ? type : "cve";
-  const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming : 0;
+  const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming + (eol.os_undetermined?.items ?? 0) : 0;
   const criteria = { ...columns.values, q: applied, new_only: newOnly, affects: true, findings_order: true, min_severity: sev, ...scoreParams(range, "", ""), sort, desc,
     exploited: kev, category: cat, finding: stat, eol: eolF, product_key: pkey, first_seen_from: seenFrom, first_seen_to: seenTo };
   const selectionKey = JSON.stringify(criteria);
@@ -386,13 +407,22 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   const s = extra?.summary ?? counts;
   const keys = list.items.map((v) => v.key);
   const reportView = () => setReport({ keys: sel.ids, criteria, title: sel.count ? `Отчёт по выбранным уязвимостям (${num(sel.count)})` : "Уязвимости инфраструктуры по условиям страницы" });
+  const openProduct = (key: string, name: string, part?: "critical" | "kev") => {
+    setPkey(key);
+    setPname(name);
+    setView("list");
+    setQ(""); setApplied(""); setRange(""); setSeenFrom(""); setSeenTo("");
+    setSp(p => { columns.clear(p); return p; }, { replace: true });
+    if (part === "critical") setSev("critical");
+    if (part === "kev") setKev(true);
+  };
   const mark = async (all: boolean) => { try { const c = await api.vdb.seen(sel.ids, all); onCounts(c); sel.clear(); list.reload(); show("Отмечено как просмотренное"); } catch (e) { show((e as ApiError).message, "error"); } };
   return (
     <>
       {eolOn && <div className="toolbar"><Segmented<"all" | "cve" | "eol"> label="Тип записей" value={type} onChange={setType} options={[["all", "Все"], ["cve", "CVE"], ["eol", `EOL${eolN ? ` · ${eolN}` : ""}`]]} />
         <span className="muted small">CVE и EOL — разные типы проблем: они считаются отдельно и не складываются. EOL выключается в Администрирование → Источники данных → Уязвимости и EOL.</span></div>}
-      {kind === "all" && <p className="vdb-eol-line"><Icon name="clock" size={15} /><span>EOL: программ и ОС без поддержки производителя — <b>{eolN}</b>.</span> <button type="button" className="link-btn" onClick={() => setType("eol")}>Показать список EOL</button></p>}
-      {kind === "eol" && <div className="vdb-eol"><h3 className="h3">EOL: программы и ОС без поддержки производителя{eol ? ` (${eolN})` : ""}</h3><EolList limit={100} sourceId={ctx.current?.id} /></div>}
+      {kind === "all" && <p className="vdb-eol-line"><Icon name="clock" size={15} /><span>Состояние поддержки ПО и ОС · <b>{eolN}</b>.</span> <button type="button" className="link-btn" onClick={() => setType("eol")}>Показать список EOL</button></p>}
+      {kind === "eol" && <div className="vdb-eol"><h3 className="h3">Поддержка программ и ОС</h3><EolList key={sid} ctx={ctx} sourceId={sid} /></div>}
       {kind !== "eol" && <>
       <div className="meters">
         <div className="meter" title="Единица — уникальная уязвимость (один идентификатор считается один раз, независимо от числа продуктов и компьютеров)"><span className="l">Уникальных уязвимостей</span><span className="v">{s ? num(s.total) : "…"}</span><span className="t">{s?.products != null ? `в ${num(s.products)} ${plural(s.products, "продукте", "продуктах", "продуктах")} каталога «${ctx.current?.name}»` : `по каталогу «${ctx.current?.name}»`}</span></div>
@@ -437,7 +467,7 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
           title: "Потенциально затронутые компьютеры по найденным уязвимостям" } : null}
         extra={canReport && (s?.new ?? 0) > 0 ? <button type="button" className="btn ghost mini" onClick={() => mark(true)} title="Оценка по каталогу установленного ПО, без запросов к KSC">Отметить все просмотренными</button> : undefined} />
       {view === "plan" && <PlanView ctx={ctx} filters={{ newOnly, sev, kev, cat, stat, eolF }} canEdit={canReport} onReport={setReport}
-        onOpen={(k, n) => { setPkey(k); setPname(n); setView("list"); }} />}
+        onOpen={openProduct} />}
       {view === "list" && <>
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -449,12 +479,13 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
                 <tr className={`clickable ${sel.has(v.key) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button, a")) setSp((p) => { p.set("v", v.key); return p; }); }}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.key}`} checked={sel.has(v.key)} onChange={() => sel.toggle(v.key)} /></td>
                   <td><button type="button" className="link-btn strong-link mono" onClick={() => setSp((p) => { p.set("v", v.key); return p; })}>{v.key}</button>{v.finding?.new && <span className="badge accent new-dot">новая</span>}<span className="sub vdb-title">{v.title || v.description}</span><span className="sub small">найдена {fmtDate(v.finding?.first_seen_at)}</span>{v.finding && <span className="sm-stack"><StatusBadge s={v.finding.status} label={v.finding.status_ru} /></span>}</td>
-                  <td className="nowrap"><CvssCell v={v} /><span className="sm-stack"><LevelBadge v={v} />{v.exploited && <Kev />}</span></td>
-                  <td className="hide-sm"><LevelBadge v={v} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
+                  <td className="nowrap"><VdbAssessment v={v} onOpen={() => setSp(p => { p.set("v", v.key); return p; })} /><span className="sm-stack"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <Kev />}</span></td>
+                  <td className="hide-sm"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
                   <td className="hide-sm">{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td>
-                  <td className="small hide-sm hide-lg vdb-prods">{v.finding && <CompactList items={v.finding.products} sep=" " label="продукты" render={(p) => <span key={p.key} className="block">{p.name} <span className="muted mono nowrap"><CompactList items={p.versions} max={2} /></span></span>} />}
-                    <span className="sub">до {num(v.finding?.hosts_max)} комп., {num(v.finding?.installs)} уст.</span></td>
-                  <td className="actions hide-sm">{canReport && <button type="button" className="btn mini ghost row-act" onClick={() => setReport({ title: `Проверка инфраструктуры: ${v.key}`, keys: [v.key] })}><Icon name="target" size={15} />Проверить</button>}</td>
+                  <td className="small hide-sm hide-lg vdb-prods">{v.finding && <CompactList items={v.finding.products} sep=" " label="продукты" render={(p) => <span key={p.key} className="block"><Link to={catalogProductHref(p.key, sid)}>{p.name}</Link> <span className="mono nowrap"><CompactList items={p.versions} max={2} render={version => <Link key={version} to={catalogProductHref(p.key, sid, version)} title="Показать компьютеры с этой версией">{version || "Без версии"}</Link>} /></span></span>} />}
+                    {v.finding && v.finding.hosts_max > 0 && <span className="sub"><button type="button" className="link-btn" aria-label={`Показать компьютеры · ${v.key}`} onClick={() => setReport({ title: `Проверка инфраструктуры · ${v.key}`, keys: [v.key], products: pkey ? [pkey] : undefined })}>
+                      до {num(v.finding.hosts_max)} комп., {num(v.finding.installs)} уст.</button></span>}</td>
+                  <td className="actions hide-sm">{canReport && <button type="button" className="btn mini ghost row-act" onClick={() => setReport({ title: `Проверка инфраструктуры: ${v.key}`, keys: [v.key], products: pkey ? [pkey] : undefined })}><Icon name="target" size={15} />Проверить</button>}</td>
                 </tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={7}><Empty icon="checkCircle" title="Ничего не найдено">{newOnly ? "Новых уязвимостей, затрагивающих установленное ПО, нет. Выключите «Только новые», чтобы увидеть все." : "По этим условиям уязвимостей, затрагивающих установленное ПО, не найдено."}</Empty></td></tr>}
             </tbody>
@@ -473,11 +504,39 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
   );
 }
 
+function PlanVersions({ row, ctx, plan, onClose, onReport }: { row: VdbPlanRow; ctx: Ctx; plan: Record<string, string | number | boolean | undefined>;
+  onClose: () => void; onReport: () => void }) {
+  const [detail, setDetail] = useState<VdbPlanRow | null>(row.versions_total > row.versions.length ? null : row);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (row.versions_total <= row.versions.length) return;
+    let active = true;
+    api.vdb.plan({ ...plan, product_key: row.product_key, limit: 1 }).then(result => {
+      if (active) setDetail(result.items[0] ?? { ...row, versions: [], versions_total: 0 });
+    }).catch((e: ApiError) => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [row, plan]);
+  return <Modal title={row.name} side wide onClose={onClose} lede={`Затронутые версии по данным каталога · ${ctx.current?.name ?? ""}`}
+    footer={isAnalyst(ctx.me.user.role) ? <ReportButton onClick={onReport} /> : undefined}>
+    <p className="muted small">Устройство с несколькими затронутыми версиями учтено в каждой из них. Нажмите число напротив версии, чтобы увидеть её компьютеры.</p>
+    {row.eol && <p className="small">{row.eol.status_ru} · ветка {row.eol.release}{row.eol.eol_from ? ` · стандартная поддержка до ${fmtDate(row.eol.eol_from)}` : ""}</p>}
+    {error ? <div className="alert error" role="alert"><div className="alert-body">{error}</div></div> : !detail ? <SkelRows cols={2} rows={3} /> :
+      <div className="table-scroll"><StaticTable className="table compact">
+        <thead><tr><th>Затронутая версия</th><th className="num">Компьютеров по каталогу</th></tr></thead>
+        <tbody>{detail.versions.map(v => {
+          const href = catalogProductHref(row.product_key, ctx.current?.id, v.version);
+          return <tr key={v.version}><td><Link to={href} className="mono">{v.version || "Без версии"}</Link></td>
+            <td className="num" data-sort={v.hosts}><Link className="count-btn" to={href} aria-label={`${num(v.hosts)} · Компьютеры, версия ${v.version}`}>{num(v.hosts)}</Link></td></tr>;
+        })}</tbody></StaticTable></div>}
+  </Modal>;
+}
+
 function PlanView({ ctx, filters, canEdit, onOpen, onReport }: { ctx: Ctx; filters: { newOnly: boolean; sev: Sev; kev: boolean; cat: Cat; stat: Stat; eolF: boolean };
-  canEdit: boolean; onOpen: (key: string, name: string) => void; onReport: (report: Report) => void }) {
+  canEdit: boolean; onOpen: (key: string, name: string, part?: "critical" | "kev") => void; onReport: (report: Report) => void }) {
   const [q, setQ] = useState(""); const [applied, setApplied] = useState(""); const [sort, setSort] = useKept("vdbp.sort", "risk"); const [desc, setDesc] = useKept("vdbp.desc", true); const [toast, show] = useToast();
   const [, setSp] = useSearchParams();
   const columns = useColumnFilters("vdbplan", PLAN_COLUMNS);
+  const [opened, setOpened] = useState<{ row: VdbPlanRow; plan: Record<string, string | number | boolean | undefined> } | null>(null);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 350); return () => window.clearTimeout(t); }, [q]);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
   const f = filters;
@@ -510,11 +569,11 @@ function PlanView({ ctx, filters, canEdit, onOpen, onReport }: { ctx: Ctx; filte
                   <td><button type="button" className="link-btn strong-link" onClick={() => onOpen(r.product_key, r.name)} title="Показать уязвимости продукта">{r.name}</button>{r.latest && <span className="sub small">последняя в каталоге: <span className="mono">{r.latest}</span></span>}</td>
                   <td className="small">{canEdit ? <select className="mini-select" aria-label={`Категория: ${r.name}`} value={r.category} onChange={(e) => setClass(r, e.target.value as VdbCategory)}>{(Object.keys(CAT_TITLE) as VdbCategory[]).map((k) => <option key={k} value={k}>{CAT_TITLE[k]}</option>)}</select> : r.category_ru}
                     {r.manual && <span className="sub small">назначено вручную {canEdit && <button type="button" className="link-btn" onClick={() => setClass(r, "")}>сбросить</button>}</span>}</td>
-                  <td className="nowrap"><span className={`sev ${r.max_sev >= 4 ? "crit" : r.max_sev === 3 ? "high" : "warn"}`}>{r.severity_ru}</span>{r.critical > 0 && <span className="sub small">критических: {num(r.critical)}</span>}</td>
-                  <td className="num"><b>{num(r.vulns)}</b></td>
-                  <td className="num">{r.kev ? <><Kev /><span className="sub small">{num(r.kev)}</span></> : <span className="muted">0</span>}</td>
-                  <td className="small"><CompactList items={r.versions} label="версии" render={(v) => <span key={v.version} className="mono nowrap">{v.version || "без версии"} <span className="muted">({num(v.hosts)})</span></span>} />{r.versions_total > r.versions.length && <span className="sub small">показаны {r.versions.length} из {r.versions_total}</span>}</td>
-                  <td className="num">≈ {num(r.hosts)}</td>
+                  <td className="nowrap"><button className="link-btn" type="button" onClick={() => onOpen(r.product_key, r.name, r.critical ? "critical" : undefined)} title="Показать уязвимости продукта"><span className={`sev ${r.max_sev >= 4 ? "crit" : r.max_sev === 3 ? "high" : "warn"}`}>{r.severity_ru}</span></button>{r.critical > 0 && <span className="sub small"><button className="link-btn" type="button" onClick={() => onOpen(r.product_key, r.name, "critical")}>Критических · {num(r.critical)}</button></span>}</td>
+                  <td className="num"><button className="count-btn" type="button" onClick={() => onOpen(r.product_key, r.name)} aria-label={`${num(r.vulns)} · Уязвимости продукта ${r.name}`}>{num(r.vulns)}</button></td>
+                  <td className="num">{r.kev ? <><Kev /><span className="sub small"><button className="count-btn" type="button" onClick={() => onOpen(r.product_key, r.name, "kev")} aria-label={`${num(r.kev)} · Уязвимости CISA KEV для ${r.name}`}>{num(r.kev)}</button></span></> : <span className="muted">0</span>}</td>
+                  <td className="small"><CompactList items={r.versions} label="версии" render={(v) => <Link key={v.version} className="mono nowrap" to={catalogProductHref(r.product_key, ctx.current?.id, v.version)} title="Показать компьютеры с этой версией">{v.version || "Без версии"} ({num(v.hosts)})</Link>} />{r.versions_total > r.versions.length && <span className="sub small"><button className="link-btn" type="button" onClick={() => setOpened({ row: r, plan })}>Все {num(r.versions_total)} версий</button></span>}</td>
+                  <td className="num">{r.hosts > 0 ? <button className="count-btn" type="button" onClick={() => setOpened({ row: r, plan })} aria-label={`Компьютеры по затронутым версиям · ${r.name}`}>≈ {num(r.hosts)}</button> : <span className="muted">0</span>}</td>
                   <td>{r.eol ? <span className={`badge ${r.eol.status === "eol" ? "err" : "warn"}`} title={`ветка ${r.eol.release}${r.eol.eol_from ? `, поддержка до ${fmtDate(r.eol.eol_from)}` : ""}`}>{r.eol.status_ru}</span> : <span className="muted">—</span>}</td>
                 </tr>)} />
               {!list.items.length && !list.loading && <tr><td colSpan={8}><Empty icon="checkCircle" title="В плане ничего нет">По этим условиям уязвимостей, затрагивающих установленное ПО, нет. Измените категорию, достоверность или другие фильтры.</Empty></td></tr>}
@@ -522,32 +581,102 @@ function PlanView({ ctx, filters, canEdit, onOpen, onReport }: { ctx: Ctx; filte
           </table>)}
       </div>
       <ListFoot list={list} />
+      {opened && <PlanVersions row={opened.row} ctx={ctx} plan={opened.plan} onClose={() => setOpened(null)}
+        onReport={() => {
+          onReport({ keys: [], title: `План устранения · ${opened.row.name}`, plan: { ...opened.plan, product_key: opened.row.product_key } });
+          setOpened(null);
+        }} />}
       {toast}
     </>
   );
 }
 
+const SOURCE_STATES: Record<string, [string, string]> = {
+  ok: ["Загружен", "ok"], error: ["Ошибка", "err"], running: ["Идёт загрузка", "accent"], never: ["Не загружался", "warn"], disabled: ["Выключен", ""],
+};
+const SOURCE_COLUMNS: ColumnFilter[] = [
+  { key: "status", label: "Состояние", options: Object.entries(SOURCE_STATES).map(([k, [title]]) => [k, title]) },
+  { key: "from", end: "to", label: "Последняя успешная загрузка", type: "date" },
+  { key: "records_min", end: "records_max", label: "Записей", type: "number" },
+  { key: "duration_min", end: "duration_max", label: "Длительность, с", type: "number" },
+];
+const sourceState = (s: VdbSourceInfo) => s.enabled ? s.status : "disabled";
+
 function SourcesView({ ctx }: { ctx: Ctx }) {
   const [d, setD] = useState<{ items: VdbSourceInfo[]; vulns: number } | null>(null);
-  useEffect(() => { api.vdb.sources().then(setD).catch(() => setD({ items: [], vulns: 0 })); }, []);
-  const stale = useMemo(() => (d?.items ?? []).filter((s) => s.enabled && s.last_ok_at && Date.now() - new Date(s.last_ok_at).getTime() > s.interval_hours * 3600_000 * 3), [d]);
+  const [search, setSearch] = useState("");
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState<VdbSourceInfo | null>(null);
+  const [report, setReport] = useState<string[] | null>(null);
+  const [, setSp] = useSearchParams();
+  const order = useTableOrder("title");
+  const columns = useColumnFilters("vdbsource", SOURCE_COLUMNS);
+  useEffect(() => { api.vdb.sources().then(setD).catch((e: ApiError) => setError(e.message)); }, []);
+  const stale = (d?.items ?? []).filter(s => s.enabled && s.last_ok_at && Date.now() - new Date(s.last_ok_at).getTime() > s.interval_hours * 3600_000 * 3);
+  const f = columns.values;
+  const within = (n: number | null, lo: keyof typeof f, hi: keyof typeof f) =>
+    (f[lo] === undefined || n !== null && n >= Number(f[lo])) && (f[hi] === undefined || n !== null && n <= Number(f[hi]));
+  const rows = (d?.items ?? []).filter(s =>
+    [s.title, s.key, s.url].some(v => v.toLowerCase().includes(search.trim().toLowerCase())) &&
+    (!f.status || sourceState(s) === f.status) &&
+    within(s.records, "records_min", "records_max") &&
+    within(s.last_duration_ms == null ? null : s.last_duration_ms / 1000, "duration_min", "duration_max") &&
+    (!f.from || s.last_ok_at != null && Date.parse(s.last_ok_at) >= Date.parse(String(f.from))) &&
+    (!f.to || s.last_ok_at != null && Date.parse(s.last_ok_at) < Date.parse(String(f.to))));
+  const sortValue = (s: VdbSourceInfo) => {
+    switch (order.sort) {
+      case "records": return s.records;
+      case "last_ok_at": return s.last_ok_at ? Date.parse(s.last_ok_at) : -1;
+      case "duration": return s.last_duration_ms ?? -1;
+      case "status": return SOURCE_STATES[sourceState(s)][0];
+      default: return s.title;
+    }
+  };
+  rows.sort((a, b) => {
+    const x = sortValue(a), y = sortValue(b);
+    const cmp = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ru");
+    return (order.desc ? -cmp : cmp) || a.key.localeCompare(b.key);
+  });
+  const canReport = isAnalyst(ctx.me.user.role);
   return (
     <>
-      <div className="alert info"><Icon name="info" /><div className="alert-body">Локальная база работает без интернета: поиск и проверка идут по последней корректно загруженной копии. Источники включаются и настраиваются администратором.
+      <div className="alert info"><Icon name="info" /><div className="alert-body">Локальная база работает без интернета. Поиск и проверка идут по последней успешно загруженной копии.
         {ctx.me.user.is_admin && <> <Link to="/admin?tab=sources&kind=vdb">Настроить источники</Link></>}</div></div>
-      {stale.length > 0 && <div className="alert warn"><Icon name="alert" /><div className="alert-body">Данные давно не обновлялись: {stale.map((s) => s.title).join(", ")}.</div></div>}
-      <div className="table-scroll">
-        {!d ? <SkelRows rows={4} cols={5} /> : (
-          <StaticTable className="table"><thead><tr><th>Источник</th><th>Состояние</th><th>Последняя загрузка</th><th className="num">Записей</th><th className="hide-sm">Длительность</th></tr></thead>
-            <tbody>{d.items.map((s) => (
-              <tr key={s.key}><td><b>{s.title}</b><span className="sub small"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.url.replace("https://", "")}</a></span></td>
-                <td>{!s.enabled ? <span className="badge">выключен</span> : s.status === "ok" ? <span className="badge ok">загружен</span> : s.status === "running" ? <span className="badge accent">{s.progress ?? "идёт загрузка"}</span> : s.status === "error" ? <span className="badge err" title={s.last_error ?? ""}>ошибка</span> : <span className="badge warn">не загружался</span>}
-                  {s.last_error && s.enabled && <span className="sub small err-text">{s.last_error.slice(0, 140)}</span>}</td>
-                <td className="small nowrap" data-sort={s.last_ok_at}>{s.last_ok_at ? <Fetched at={s.last_ok_at} prefix="" /> : "—"}</td><td className="num">{num(s.records)}</td>
-                <td className="small hide-sm" data-sort={s.last_duration_ms}>{s.last_duration_ms != null ? `${(s.last_duration_ms / 1000).toFixed(1)} с` : "—"}</td></tr>))}
-              {!d.items.length && <tr><td colSpan={5}><Empty icon="database" title="Источники не найдены">Миграции базы не применены?</Empty></td></tr>}</tbody></StaticTable>)}
-      </div>
-      {d && <p className="muted small mt-sm">Уязвимостей в локальной базе: <b>{num(d.vulns)}</b>. Время — {fmt(new Date().toISOString())}.</p>}
+      {stale.length > 0 && <div className="alert warn"><Icon name="info" /><div className="alert-body">Данные давно не обновлялись. {stale.map(s => s.title).join(", ")}.</div></div>}
+      <FilterBar search={{ value: search, onChange: setSearch, label: "Источник", placeholder: "Название источника", mask: false }}
+        more={columns.controls} moreActive={columns.chips.length} chips={[...columns.chips, ...(search ? [{ id: "q", label: search, onRemove: () => setSearch("") }] : [])]}
+        onReset={() => { setSearch(""); setSp(p => { columns.clear(p); return p; }); }}
+        count={{ n: d ? rows.length : null, noun: ["источник", "источника", "источников"] }}
+        report={canReport ? { onClick: () => setReport(rows.map(s => s.key)), disabled: !rows.length || columns.editing } : null} />
+      {error ? <div className="alert error" role="alert"><div className="alert-body">{error}</div></div> : !d ? <SkelRows rows={4} cols={5} /> :
+        <div className="table-scroll"><table className="table"><thead><tr>
+          <SortTh k="title" label="Источник" {...order} /><SortTh k="status" label="Состояние" {...order} />
+          <SortTh k="last_ok_at" label="Последняя загрузка" {...order} /><SortTh k="records" label="Записей" {...order} className="num" />
+          <SortTh k="duration" label="Длительность" {...order} className="num hide-sm" /></tr></thead>
+          <tbody>{rows.map(s => {
+            const [status, tone] = SOURCE_STATES[sourceState(s)];
+            const open = () => setSelected(s);
+            return <tr key={s.key}><td><button className="link-btn strong-link" type="button" onClick={open}>{s.title}</button><span className="sub small"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.url.replace("https://", "")}</a></span></td>
+              <td><button type="button" className="link-btn" onClick={open}><span className={`badge ${tone}`}>{s.progress && s.status === "running" ? s.progress : status}</span></button></td>
+              <td className="small">{s.last_ok_at ? <button className="link-btn nowrap" type="button" onClick={open}>{fmt(s.last_ok_at)}</button> : "—"}</td>
+              <td className="num">{s.records ? <button className="count-btn" type="button" onClick={open} aria-label={`${num(s.records)} · Записи ${s.title}`}>{num(s.records)}</button> : <span className="muted">0</span>}</td>
+              <td className="num small hide-sm">{s.last_duration_ms != null ? <button type="button" className="link-btn" onClick={open}>{(s.last_duration_ms / 1000).toFixed(1)} с</button> : "—"}</td></tr>;
+          })}
+          {!rows.length && <tr><td colSpan={5}><Empty icon="database" title="По этим условиям источников нет">Измените отбор или проверьте настройки базы уязвимостей.</Empty></td></tr>}</tbody></table></div>}
+      {d && <p className="muted small mt-sm"><Link to="/vdb?tab=search&q=&vdbcatalog_finding=">Уязвимости в локальной базе</Link> · {num(d.vulns)}</p>}
+      {selected && <Modal side title={selected.title} onClose={() => setSelected(null)}
+        footer={canReport ? <ReportButton onClick={() => { setReport([selected.key]); setSelected(null); }} /> : undefined}>
+        <XGrid>
+          <XItem label="Состояние">{SOURCE_STATES[sourceState(selected)][0]}</XItem>
+          <XItem label="Записей в источнике">{num(selected.records)}</XItem>
+          <XItem label="Последняя успешная загрузка">{fmt(selected.last_ok_at)}</XItem>
+          <XItem label="Длительность">{selected.last_duration_ms != null ? `${(selected.last_duration_ms / 1000).toFixed(1)} с` : "—"}</XItem>
+          <XItem label="Канал">{selected.channel}</XItem>
+          {selected.last_error && <XItem label="Ошибка загрузки" wide>{selected.last_error}</XItem>}
+        </XGrid>
+      </Modal>}
+      {report && <QuickReportPanel kind="quick_extvulns" title="Источники базы уязвимостей" options={{ scope: false }} canReport
+        params={{ source_keys: report }} activityDays={ctx.me.activity_days} onClose={() => setReport(null)} />}
     </>
   );
 }

@@ -31,6 +31,8 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         from .eol_catalog import build_catalog
 
         return await build_catalog(p, ctx, sids)
+    if p.get("host_bucket") or p.get("product_hosts"):
+        return await build_affected(p, ctx, sids)
     host_q = p.get("host_q") or ""
     statuses = [s for s in (p.get("statuses") or ["eol", "extended", "upcoming"]) if s in (*R.PROBLEM_STATUSES, R.UNDETERMINED)]
     kinds = p.get("kinds") or ["app", "os"]
@@ -46,7 +48,8 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                 raise KscError("params", "Неверно указана находка EOL") from None
         zone = p.get("zone") or ""
         all_hosts = bool(p.get("include_inactive"))
-        if not fnd:
+        host_id = p.get("host_id")
+        if not fnd and not host_id:
             if zone and any(p.get(key) is not None for key in ("hosts_min", "hosts_max")):
                 scoped = R.zone_agg_query(zone, sids).cte("eol_zone_count")
                 shown = scoped.c.hosts_all if all_hosts else scoped.c.hosts_active
@@ -58,16 +61,23 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                 shown = EolFinding.hosts_all if all_hosts else EolFinding.hosts_active
                 cond.extend(R.finding_count_conditions(shown, p))
         # Устройство и его поиск берутся из тех же подготовленных данных, что и боковая панель EOL.
-        J = (EolHost.__table__.join(EolFinding.__table__, and_(EolFinding.source_id == EolHost.source_id, EolFinding.kind == EolHost.kind, EolFinding.subject == EolHost.subject, EolFinding.version == EolHost.version))
+        J = (EolHost.__table__.join(EolFinding.__table__, R.host_finding_join())
              .outerjoin(ZcSource.__table__, and_(ZcSource.source_id == EolHost.source_id, ZcSource.gen > 0))
              .outerjoin(ZcHost.__table__, and_(ZcHost.source_id == EolHost.source_id, ZcHost.host_id == EolHost.host_id, ZcHost.gen == ZcSource.gen)))
         dcond = list(cond)
+        if host_id:
+            dcond.append(EolHost.host_id == host_id)
         if zone:
             J = J.join(ZcHostZone.__table__, and_(ZcHostZone.source_id == EolHost.source_id, ZcHostZone.host_id == EolHost.host_id, ZcHostZone.gen == ZcSource.gen, ZcHostZone.zone_id == zone))
         if host_q:
             dcond.append(any_of(host_q, ZcHost.name, ZcHost.search))
         counts: dict[tuple, tuple[int, int]] = {}
-        if fnd:
+        if host_id:
+            counts = {tuple(r[:4]): (1, int(r.active)) for r in (await db.execute(
+                select(EolHost.source_id, EolHost.kind, EolHost.subject, EolHost.version, EolHost.active)
+                .select_from(J).where(*dcond))).all()}
+            findings = (await db.scalars(select(EolFinding).select_from(J).where(*dcond))).all()
+        elif fnd:
             n, active = (await db.execute(select(func.count(), func.coalesce(func.sum(case((EolHost.active.is_(True), 1), else_=0)), 0)).select_from(J).where(*dcond))).one()
             findings = (await db.scalars(select(EolFinding).where(*cond))).all()
             counts = {(f.source_id, f.kind, f.subject, f.version): (int(n), int(active)) for f in findings}
@@ -104,7 +114,7 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             else:
                 sort = (R.SEV_ORDER.desc(), func.lower(ZcHost.name), EolFinding.title, EolHost.host_id)
             q = (select(EolHost.source_id, EolHost.host_id, EolFinding.severity, EolFinding.kind, EolFinding.title, EolFinding.version, EolFinding.status, EolFinding.eol_from, ZcHost.host_id.label("zh"), ZcHost.name,
-                        os_display(ZcHost).label("os"), ZcHost.last_connected, ZcHost.active, ZcHost.online, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
+                        os_display(ZcHost).label("os"), ZcHost.last_connected, EolHost.active, ZcHost.online, ZcHost.data["ip"].as_string().label("ip"), ZcHost.data["group"].as_string().label("grp"), ZcHost.data["zones"].as_json().label("zones"))
                  .select_from(J.outerjoin(EolOsLabel, label_join(EolHost))).where(*dcond)
                  .order_by(*sort))
             async for r in await db.stream(q.execution_options(yield_per=5000)):
@@ -154,3 +164,29 @@ async def build_eol(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     return {"title": "EOL в инфраструктуре", "subtitle": "Программы и операционные системы с закончившейся или приближающейся датой окончания поддержки", "conditions": conditions,
         "metrics": metrics, "severity": {"title": "Устройства по наивысшей критичности", "levels": [{"key": k, "label": SEV_LABEL[k], "value": level[k], "hint": ""} for k in ("critical", "high", "warning")]},
         "notes": notes, "tables": tables}
+
+
+async def build_affected(p: dict, ctx: Ctx, sids: list) -> dict:
+    bucket, product = p.get("host_bucket") or "", p.get("product") or ""
+    detailed = p.get("devices", True)
+    async with ctx.sm() as db:
+        names = dict((await db.execute(select(KscSource.id, KscSource.name).where(KscSource.id.in_(sids)))).all())
+        data = await R.affected_hosts(db, sids, names, bucket=bucket, product=product, release=p.get("release") or "",
+                                      zone=p.get("zone") or "", q=p.get("host_q") or "", sort=p.get("host_sort") or "name",
+                                      desc=p.get("host_desc", False), limit=(60 if ctx.light else ctx.max_rows) if detailed else 0)
+        label = (await R.labels_for(db, {product})).get(product, product) if product else R.STATUS_RU.get(bucket, bucket)
+    total = data["total"]
+    if detailed and not ctx.light and total > ctx.max_rows:
+        raise KscError("too_many_rows", f"Устройств в выборке {total}, предел отчёта {ctx.max_rows}. Уточните отбор.")
+    conditions = [{"label": "Источники", "text": ", ".join(names.values())},
+                  {"label": "Продукт" if product else "Состояние", "text": label}]
+    for key, name in (("zone", "Зона ответственности"), ("release", "Ветка"), ("host_q", "Поиск по устройствам")):
+        if p.get(key):
+            conditions.append({"label": name, "text": str(p[key])})
+    for row in data["items"]:
+        row["zones"] = ", ".join(map(str, row["zones"]))
+        row["online"] = ONLINE_RU[row["online"]]
+    cols = [c for c in DEVICE_COLS if c["key"] in ("source", "name", "ip", "os", "group", "zones", "last_connected", "online")]
+    return {"title": f"Устройства · {label}", "conditions": conditions, "notes": [],
+            "metrics": [metric("hosts", "Устройств", total)], "severity": None, "selection_total": total,
+            "tables": [{"id": "hosts", "title": "Устройства", "columns": cols, "rows": data["items"]}]}

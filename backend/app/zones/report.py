@@ -274,7 +274,15 @@ def _conditions(params: dict, zones: list[dict], unassigned: bool, cats: set[str
                           "inactive": f"без связи дольше {params.get('_days') or 30} сут"}[filters["activity"]]
         if filters.get("online"):
             out[4]["text"] = {"yes": "в сети", "no": "не в сети", "unknown": "нет данных"}[filters["online"]]
-        for label, key in (("Компьютер", "q"), ("IP-адрес", "ip"), ("ОС", "os"), ("Подключение с (UTC)", "connected_from"),
+        for key, label, values in (
+            ("state", "Состояние", {"critical": "критические по KSC", "vulns": "другие по KSC", "protection": "только проблемы защиты", "potential": "только потенциальные", "ok": "без проблем"}),
+            ("issues", "Проблемы", {"protection": "есть проблемы защиты", "any": "есть проблемы безопасности"}),
+            ("eol_status", "Поддержка · наихудший статус устройства", {"any": "есть проблемы поддержки", "eol": "поддержка закончилась", "extended": "только расширенная", "upcoming": "скоро закончится"}),
+            ("priority_product", "Программа с критическими уязвимостями", {}),
+        ):
+            if filters.get(key):
+                out.append({"label": label, "text": values.get(filters[key], filters[key])})
+        for label, key in (("Идентификатор устройства KSC", "host_id"), ("Компьютер", "q"), ("IP-адрес", "ip"), ("ОС", "os"), ("Подключение с (UTC)", "connected_from"),
                            ("Подключение по (UTC)", "connected_to"), ("Уязвимость", "cve"), ("Программа", "product"),
                            ("Уязвимостей от", "vulns_min"), ("Уязвимостей до", "vulns_max")):
             if filters.get(key) not in ("", None):

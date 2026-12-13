@@ -11,9 +11,10 @@ from sqlalchemy import select
 from ..infra import connectors as K
 from ..infra import sync as S
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_order, findings_where, ip_rows, objects_order, objects_where
+from ..infra.racks import rack_rows
 from ..inventory import core as C
 from ..inventory import model as M
-from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvDoc, InvDocItem, InvHistory, InvLocation, utcnow
+from ..models import InfraChange, InfraFinding, InfraObject, InfraSource, InvAsset, InvDoc, InvDocItem, InvHistory, utcnow
 from ..ksc.driver import KscError
 from .quick import col, metric
 from .quick_inventory_geo import table
@@ -132,19 +133,11 @@ async def build_infra_view(db, view: str, p: dict, acc: C.Access, cfg, ctx):
         tabs = [{"id": t["id"], "title": t["title"]} for t in tables]
         metrics = [metric("ips", "IP-адресов", len(rows)), metric("dup", "С повтором", sum(1 for r in rows if r["dup"]), "", "warn")]
     elif view == "infra_racks":
-        racks = list((await db.execute(select(InvLocation).where(InvLocation.kind == "rack").order_by(InvLocation.path))).scalars())
-        assets = list((await db.execute(select(InvAsset).where(InvAsset.location_id.in_([r.id for r in racks]))).scalars())) if racks else []
-        n = await C.names_for(db, assets, props=False)
-        by = defaultdict(list)
-        for a in assets:
-            by[a.location_id].append(a)
+        racks = await rack_rows(db, acc, rack_id=p.get("infra_rack_id"))
         rows, summ = [], []
-        for r in racks:
-            units = int((r.data or {}).get("units") or 42)
-            items = sorted(by.get(r.id, []), key=lambda a: -(a.rack_unit or 0))
-            used = sum((a.rack_units or 1) for a in items if a.rack_unit)
-            summ.append({"rack": r.path, "units": units, "used": used, "free": max(0, units - used), "items": len(items)})
-            rows += [{"rack": r.path, "unit": a.rack_unit, "units": a.rack_units or 1, "inv_no": a.inv_no, "name": C.label(a, n).rsplit(" (", 1)[0], "cls": M.CLS_RU.get(a.cls, a.cls), "status": n.ref(a.status_id)} for a in items]
+        for rack in racks:
+            summ.append({"rack": rack["path"], "units": rack["units"], "used": rack["used"], "free": rack["free"], "items": len(rack["items"])})
+            rows.extend({"rack": rack["path"], **a, "cls": M.CLS_RU.get(a["cls"], a["cls"])} for a in rack["items"])
         tables += [{"id": "racks", "title": "Стойки", "columns": [col("rack", "Стойка"), col("units", "Юнитов", "num"), col("used", "Занято", "num"), col("free", "Свободно", "num"), col("items", "Единиц", "num")], "rows": summ},
                    {"id": "items", "title": "Оборудование в стойках", "columns": [col("rack", "Стойка"), col("unit", "Юнит", "num"), col("units", "Высота", "num"), col("inv_no", "Инв. номер"), col("name", "Наименование"),
                                                                                     col("cls", "Класс"), col("status", "Статус")], "rows": rows}]

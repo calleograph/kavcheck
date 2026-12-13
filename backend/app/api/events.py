@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -11,10 +11,12 @@ from pydantic import BaseModel, Field
 from ..auth.deps import SessionUser, current_source, get_db, require_user, source_scope
 from ..detections import read as D
 from ..ksc import events as E
+from ..ksc import hosts as H
+from ..ksc import queries as q
 from ..ksc.driver import KscError
 from ..models import KscSource, utcnow
 from .schemas import DetectionColumns, SecurityEventColumns
-from .vulns import _ksc, unsupported
+from .vulns import _ksc, groups_cached, unsupported
 
 router = APIRouter(prefix="/events", tags=["events"])
 DAYS = Query(7, ge=1, le=90)
@@ -49,6 +51,31 @@ async def events(request: Request, days: int = DAYS, type_: str = Query("", alia
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except KscError as exc:
         raise _ksc(exc) from None
+
+
+@router.get("/hosts")
+async def event_hosts(request: Request, days: int = DAYS, group: Literal["", "attacks", "detections", "notcured", "resolved"] = "",
+                      threat: str = Query("", max_length=300), computer: str = Query("", max_length=200),
+                      sort: Literal["name", "last_connected", "os"] = "name", desc: bool = False,
+                      offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), src: KscSource = Depends(current_source)):
+    miss = unsupported(src, "events")
+    if miss:
+        raise HTTPException(status_code=409, detail="Журнал событий не поддерживается этим источником")
+    client = request.app.state.sources.client(src)
+    column = {"name": "h.wstrDisplayName", "last_connected": "h.tmLastNagentConnected", "os": "h.wstrOSName"}[sort]
+    try:
+        where, params = E.where(days=days, types=E.GROUP_TYPES.get(group, []), host_id=None, qtext="", threat=threat, columns={"computer": computer})
+        rows = await client.run(q.EVENTS_HOSTS_PAGE.format(where=where, order=f"{column} {'DESC' if desc else 'ASC'}"),
+                                {**params, "offset": offset, "limit": limit}, max_rows=limit)
+        groups = await groups_cached(request, src) if any(r["group_id"] for r in rows) else {}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except KscError as exc:
+        raise _ksc(exc) from None
+    return {"items": [{"host_id": r["host_id"], "name": E.host_label(r["host_id"], r["name"]), "ip": H.ip_str(r["ip_int"]),
+                       "os": r["os"], "group": H.group_path(groups, r["group_id"]), "last_connected": H._utc(r["last_connected"]),
+                       "online": H.online(r["status_bits"]), "events": r["events"], "host_known": r["name"] is not None}
+                      for r in rows], "total": rows[0]["total"] if rows else 0}
 
 
 @router.get("/detections")

@@ -238,11 +238,12 @@ class Runner:
         prepared_hosts = job.kind == "quick_hosts" and (job.params or {}).get("prepared")
         prepared_patch = job.kind == "quick_overview" and (job.params or {}).get("metric") == "kes_patch"
         ad_sessions = job.kind == "quick_adaudit" and (job.params or {}).get("view") in ("logons", "parallel")
-        if src is None and job.kind not in quick.NO_KSC and not prepared_hosts:                    # результаты Pentest, BI и администрирования не принадлежат источнику KSC
+        local_vdb = job.kind == "quick_extvulns" and (job.params or {}).get("source_keys") is not None
+        if src is None and job.kind not in quick.NO_KSC and not prepared_hosts and not local_vdb:                    # результаты Pentest, BI и администрирования не принадлежат источнику KSC
             await self._set(job.id, status="failed", finished_at=utcnow(), error="Источник удалён")
             return
         if src is None:
-            src = KscSource(id=uuid.uuid4(), name=quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
+            src = KscSource(id=uuid.uuid4(), name=job.source_name if local_vdb else quick.LOCAL_SOURCE_NAMES.get(job.kind, "Pentest"))  # только имя для шапки отчёта
             client = None
         else:
             client = None if job.kind in ("quick_detections", "quick_catalog", "quick_triage") or prepared_hosts or prepared_patch or ad_sessions else self.sources.client(src)

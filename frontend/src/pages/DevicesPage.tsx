@@ -1,26 +1,26 @@
-import { StaticTable } from "../components/TableSort";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, type ApiError, type DevicesStatus, type DeviceCard, type DeviceRow } from "../api";
+import { api, type ApiError, type DevicesStatus, type EolFinding, type DeviceCard, type DeviceRow } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { CompactList } from "../components/CompactList";
 import { Modal } from "../components/Dialogs";
-import { EolBadge, EolDates, EolSev } from "../components/EolBits";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { EolTable } from "../components/EolBits";
+import { EolFindingDrawer } from "../components/EolFindingDrawer";
+import { CountButton, FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { Icon } from "../components/Icons";
 import { ListFoot, VirtualRows, useInfinite, useKept } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
 import { ZoneField } from "../components/ZoneBits";
 import { OwnerBlock, OwnerSub } from "../components/OwnerBlock";
-import { SessionsTable, UserChip, UsersKv, who } from "../components/HostPeople";
+import { SessionsTable, UserChip, UsersKv } from "../components/HostPeople";
 import { WorkplaceLink } from "../components/WorkplaceLink";
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
 import BiPeople from "./people/BiPeople";
 import KscUsers from "./people/KscUsers";
 import SessionsNow from "./people/SessionsNow";
 import Matches from "./people/Matches";
-import { fmt, fmtDate, num, plural } from "../util";
+import { fmt, fmtDate, num } from "../util";
 
 
 type Tab = "devices" | "now" | "ksc" | "bi" | "match";
@@ -35,9 +35,10 @@ export default function DevicesPage({ ctx }: { ctx: Ctx }) {
   const tab: Tab = (raw === "bi" || raw === "match") && !people ? "devices" : (["devices", "now", "ksc", "bi", "match"] as Tab[]).includes(raw) ? raw : "devices";
   const go = (t: Tab) => setSp((p) => { p.set("tab", t); ["person", "bidev"].forEach((k) => p.delete(k)); return p; });
   const card = sp.get("card");
-  const closeCard = () => setSp((p) => { p.delete("card"); return p; }, { replace: true });
+  const cardSection = sp.get("details");
+  const closeCard = () => setSp((p) => { p.delete("card"); p.delete("details"); return p; }, { replace: true });
   if (!ctx.current && tab !== "bi") return <><NoSource ctx={ctx} />
-    {card && <CardModal id={card} service={false} onClose={closeCard} ctx={ctx} />}</>;
+    {card && <CardModal id={card} details={cardSection} service={false} onClose={closeCard} ctx={ctx} />}</>;
   return (
     <section>
       <PageHead title="Устройства и пользователи" lede="Устройства KSC с пользователями, зонами и EOL; пользователи KSC; сотрудники и владельцы устройств по BI-выгрузкам с историей принадлежности." />
@@ -50,7 +51,7 @@ export default function DevicesPage({ ctx }: { ctx: Ctx }) {
         {tab === "bi" && bi && <BiPeople ctx={ctx} summary={bi} />}
         {tab === "match" && <Matches ctx={ctx} />}
       </div>
-      {tab !== "devices" && card && <CardModal id={card} service={false} onClose={closeCard} ctx={ctx} />}
+      {tab !== "devices" && card && <CardModal id={card} details={cardSection} service={false} onClose={closeCard} ctx={ctx} />}
       {bi && !people && bi.can_people && <p className="muted small mt-sm">BI-выгрузки не подключены: владельцев устройств и историю принадлежности можно получать из корпоративной Excel-выгрузки{ctx.me.user.is_admin ? <> (<Link to="/admin?tab=sources&kind=bi">Администрирование → Источники данных → BI и Excel</Link>)</> : ""}.</p>}
     </section>
   );
@@ -81,6 +82,7 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
   const multi = ctx.all;
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(false); } };
   const card = sp.get("card");
+  const cardSection = sp.get("details");
   const poll = async () => { try { const r = await api.devices.poll(); show(r.queued ? "Опрос поставлен в очередь: результат появится в течение минуты" : "Нет источников, которые отдают списки пользователей"); } catch (e) { show((e as ApiError).message, "error"); } };
   const bad = status?.items.filter((s) => !s.supported || s.error) ?? [];
   const canPoll = ctx.me.user.role !== "viewer";
@@ -136,8 +138,9 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
                     {d.current.length === 0 && d.last_user && <span className="block"><span className="muted">последний замеченный: </span><UserChip u={d.last_user} />{d.last_user.last_session_at && <span className="sub small">наблюдение {fmt(d.last_user.last_session_at)}</span>}</span>}
                     {d.current.length === 0 && !d.last_user && (d.history.length > 0 ? <span className="block"><span className="muted">входили ранее (дат нет): </span><CompactList items={d.history} label="входившие ранее" render={(u) => <UserChip u={u} />} /></span> : <span className="muted">нет данных</span>)}
                   </td>
-                  <td className="num hide-sm">{d.week_n ? <span title={d.week.map(who).join(", ")}>{num(d.week_n)}</span> : <span className="muted">—</span>}</td>
-                  <td className="num">{d.eol ? <button type="button" className="link-btn" onClick={() => setSp((p) => { p.set("card", `${d.source_id}:${d.host_id}`); return p; })}
+                  <td className="num hide-sm"><CountButton n={d.week_n} label={`Пользователи за 7 суток · ${d.name}`}
+                    onClick={() => setSp((p) => { p.set("card", `${d.source_id}:${d.host_id}`); p.set("details", "users"); return p; })} /></td>
+                  <td className="num">{d.eol ? <button type="button" className="link-btn" onClick={() => setSp((p) => { p.set("card", `${d.source_id}:${d.host_id}`); p.set("details", "eol"); return p; })}
                     title={`критических: ${d.eol_crit}; всего проблем поддержки: ${d.eol}`}><span className={`badge ${d.eol_crit ? "err" : "warn"}`}>{num(d.eol_crit || d.eol)}</span>{d.eol_crit > 0 && d.eol > d.eol_crit && <span className="sub small muted">из {num(d.eol)}</span>}</button> : <span className="muted">0</span>}</td>
                   {multi && <td className="small hide-sm">{d.source}</td>}
                 </tr>)} />
@@ -151,15 +154,24 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
       {report && <QuickReportPanel kind="quick_devices" title="Отчёт: устройства и пользователи" lede="Все устройства, подходящие под фильтры страницы, с пользователями, зонами и признаком EOL" options={{ scope: false }}
         params={{ ...Object.fromEntries(Object.entries(columns).filter(([key, value]) => key !== "group" && value)), ksc_group: columns.group || undefined, q: applied || undefined, zone: zone || undefined, os: osq || undefined, user: uq || undefined, eol: eol || undefined, include_inactive: all || undefined, show_service: service || undefined, source_id: ctx.all && srcId ? srcId : undefined, table_sort: sort, table_desc: desc }}
         sourceIds={ctx.all ? ctx.sources.map((s) => s.id) : ctx.current ? [ctx.current.id] : []} activityDays={ctx.me.activity_days} canReport={canPoll} onClose={() => setReport(false)} />}
-      {card && <CardModal id={card} service={service} onClose={() => setSp((p) => { p.delete("card"); return p; }, { replace: true })} ctx={ctx} />}
+      {card && <CardModal id={card} details={cardSection} service={service} onClose={() => setSp((p) => { p.delete("card"); p.delete("details"); return p; }, { replace: true })} ctx={ctx} />}
       {toast}
     </>
   );
 }
 
-function CardModal({ id, service, onClose, ctx }: { id: string; service: boolean; onClose: () => void; ctx: Ctx }) {
+function CardModal({ id, details, service, onClose, ctx }: { id: string; details?: string | null; service: boolean; onClose: () => void; ctx: Ctx }) {
   const [sid, hid] = id.split(":");
   const [d, setD] = useState<DeviceCard | null>(null); const [err, setErr] = useState("");
+  const [report, setReport] = useState<"device" | "eol" | null>(null);
+  const [finding, setFinding] = useState<EolFinding | null>(null);
+  const canReport = ctx.me.user.role !== "viewer";
+  useEffect(() => {
+    if (!d || !details) return;
+    const heading = document.getElementById(`device-detail-${details}`);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+  }, [d, details]);
   useEffect(() => {
     let active = true;
     setD(null);
@@ -173,12 +185,13 @@ function CardModal({ id, service, onClose, ctx }: { id: string; service: boolean
       {err && <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!d && !err && <span className="spin accent" role="status" aria-label="Загрузка" />}
       {d && <>
+        {canReport && <div className="row end"><ReportButton onClick={() => setReport("device")} title="Отчёт по пользователям и данным оборудования этого устройства" /></div>}
         <dl className="kv">
           <div><dt>Группа администрирования</dt><dd>{d.group || "—"}</dd></div><div><dt>Зоны ответственности</dt><dd>{d.zones.length ? <CompactList items={d.zones} max={10} /> : "—"}</dd></div>
           <div><dt>Последнее подключение к KSC (UTC)</dt><dd>{fmt(d.last_connected)}{d.online !== null && <> · {d.online ? "в сети" : "не в сети"}</>}</dd></div>
         </dl>
         {d.source_id === ctx.current?.id && <p className="small"><Link to={`/hosts/${d.host_id}`}>Открыть полную карточку компьютера (данные KSC)</Link></p>}
-        <div className="row"><h3 className="h3">Пользователи</h3>{(ctx.me.user.is_admin || ctx.me.user.role === "security") &&
+        <div className="row"><h3 className="h3" id="device-detail-users" tabIndex={-1}>Пользователи</h3>{(ctx.me.user.is_admin || ctx.me.user.role === "security") &&
           <WorkplaceLink className="btn mini ghost" deviceId={`ksc:${d.source_id}:${d.host_id}`} />}</div>
         <UsersKv d={d} />
         <h3 className="h3">Сеансы</h3>
@@ -187,13 +200,14 @@ function CardModal({ id, service, onClose, ctx }: { id: string; service: boolean
         <OwnerBlock sid={d.source_id} hid={d.host_id} activityDays={ctx.me.activity_days} />
         {d.hidden_service > 0 && <p className="muted small">Скрыто служебных и системных учётных записей: {d.hidden_service}.</p>}
         <p className="muted small">{d.limits}</p>
-        <h3 className="h3">Программы и ОС без поддержки производителя</h3>
-        {d.eol.length === 0 ? <p className="muted">Не найдено (или сопоставление с базой endoflife.date ещё не рассчитано).</p> : (
-          <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Критичность</th><th>Программа или ОС</th><th>Поддержка</th></tr></thead>
-            <tbody>{d.eol.map((f) => <tr key={`${f.kind}${f.subject}${f.version}`}><td><EolSev f={f} /></td><td><strong>{f.title}</strong>{f.kind === "app" && <span className="sub mono small">{f.version}</span>}<span className="sub small">{f.eol_label}, ветка {f.eol_release}</span></td>
-              <td><EolBadge s={f.status} short /><EolDates f={f} /></td></tr>)}</tbody></StaticTable></div>)}
-        <p className="small"><Link to="/eol">Раздел EOL</Link> · {plural(d.eol.length, "проблема", "проблемы", "проблем")} поддержки: {d.eol.length}</p>
+        <h3 className="h3" id="device-detail-eol" tabIndex={-1}>Программы и ОС без поддержки производителя</h3>
+        <EolTable items={d.eol} onSelect={setFinding} report={canReport ? <ReportButton onClick={() => setReport("eol")} title="EOL по этому устройству" /> : undefined} />
       </>}
+      {finding && <EolFindingDrawer ctx={ctx} finding={finding} all onClose={() => setFinding(null)} />}
+      {report && d && <QuickReportPanel kind={report === "eol" ? "quick_eol" : "quick_devices"}
+        title={`${report === "eol" ? "EOL" : "Устройство и пользователи"} · ${d.name}`}
+        params={{ host_id: d.host_id, include_inactive: true, ...(report === "device" ? { show_service: service } : {}) }} options={{ scope: false }}
+        sourceIds={[d.source_id]} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)} />}
     </Modal>
   );
 }

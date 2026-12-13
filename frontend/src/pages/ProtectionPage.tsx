@@ -28,9 +28,13 @@ for (const [key, name] of Object.entries(PROTECTION_DATES)) {
 }
 
 /** Проблемы защиты компьютера: красные — защиты фактически нет, жёлтые — требуют внимания. */
-export function ProblemBadges({ problems, unknown }: { problems: ProblemKey[]; unknown?: boolean }) {
-  if (!problems.length && !unknown) return <span className="badge ok">Без замечаний</span>;
-  return <span className="badges">{unknown && <span className="badge warn">Состояние защиты неизвестно</span>}{problems.map((p) => <span key={p} className={`badge ${PROBLEM_TONE[p]}`}>{PROBLEM_SHORT[p]}</span>)}</span>;
+export function ProblemBadges({ problems, unknown, onDetails, expanded }: { problems: ProblemKey[]; unknown?: boolean; onDetails?: () => void; expanded?: boolean }) {
+  const badge = (text: string, tone: "err" | "warn" | "ok") => onDetails
+    ? <button type="button" className={`badge ${tone} sev-link`} onClick={onDetails} aria-expanded={expanded} title="Подробности состояния защиты">{text}</button>
+    : <span className={`badge ${tone}`}>{text}</span>;
+  if (!problems.length && !unknown) return badge("Без замечаний", "ok");
+  return <span className="badges">{unknown && badge("Состояние защиты неизвестно", "warn")}
+    {problems.map(p => <span key={p}>{badge(PROBLEM_SHORT[p], PROBLEM_TONE[p])}</span>)}</span>;
 }
 
 /** Раздел «Состояние защиты»: где защиты нет или она не работает, какие версии KES и Агента развёрнуты, что говорит статус KSC. */
@@ -260,14 +264,15 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                     <ExpandCell id={`p${h.host_id}`} open={ex.has(h.host_id)} onToggle={() => ex.toggle(h.host_id)} label={h.name} />
                     <td><Link to={`/hosts/${h.host_id}`} className="strong-link">{h.name}</Link><span className="sub mono nowrap">{h.ip}</span>{h.zone && <span className="sub zone-sub" title="Зона ответственности">{h.zone}</span>}<OwnerSub o={h.owner} /><UserSub u={h.user} /></td>
                     <td className="nowrap"><OnlineBadge online={h.online} seen={h.last_visible} />{h.online === false && h.last_info_update && <span className="sub">сведения от {fmtDate(h.last_info_update)}</span>}</td>
-                    <td>{h.av ? <>{shortProduct(h.av.product)}<span className="sub mono">{h.av.build}</span></> : h.problems.includes("no_av") ? <span className="bad-text">нет</span> : <span className="muted">нет сведений</span>}{h.agent_build && <span className="sub nowrap">Агент <span className="mono">{h.agent_build}</span></span>}</td>
+                    <td>{h.av ? <><button type="button" className="link-btn" aria-expanded={ex.has(h.host_id)} onClick={() => ex.toggle(h.host_id)}>{shortProduct(h.av.product)}</button>
+                      {h.av.build && <span className="sub">{av?.code ? <button type="button" className="link-btn mono" onClick={() => chooseVersion(av.code, h.av!.build)} title="Показать компьютеры с такой сборкой">{h.av.build}</button> : <span className="mono">{h.av.build}</span>}</span>}</> : h.problems.includes("no_av") ? <span className="bad-text">нет</span> : <span className="muted">нет сведений</span>}{h.agent_build && <span className="sub nowrap">Агент <span className="mono">{h.agent_build}</span></span>}</td>
                     <td className="small hide-sm">{h.problems.includes("rtp_off") ? <span className="bad-text">{h.rtp_display || "не работает"}</span> : h.rtp_display || (av ? h.rtp_label || av.state_label : "") || "—"}</td>
                     <td className="nowrap">{h.av ? (h.av.bases ? <span className={old ? "warn-text" : ""}>{fmtDate(h.av.bases)}<span className="sub">{b === 0 ? "сегодня" : `${b} сут назад`}</span></span> : <span className="warn-text">нет сведений</span>) : "—"}</td>
                     <td className="nowrap small hide-sm">{h.av ? (h.last_full_scan ? <span className={h.problems.includes("scan_old") ? "warn-text" : ""}>{fmtDate(h.last_full_scan)}</span> : <span className="muted">не выполнялась</span>) : "—"}</td>
                     <td>
-                      {(h.problems.length > 0 || h.state_unknown) && <ProblemBadges problems={h.problems} unknown={h.state_unknown} />}
+                      {(h.problems.length > 0 || h.state_unknown) && <ProblemBadges problems={h.problems} unknown={h.state_unknown} expanded={ex.has(h.host_id)} onDetails={() => ex.toggle(h.host_id)} />}
                       {!h.problems.length && (h.status_reasons?.length ?
-                        <span className="small">{h.status_reasons.join(" · ")}</span> : !h.state_unknown && <span className="muted small">{h.av ? "Без замечаний" : "Нет сведений"}</span>)}
+                        <button type="button" className="link-btn small" aria-expanded={ex.has(h.host_id)} onClick={() => ex.toggle(h.host_id)}>{h.status_reasons.join(" · ")}</button> : !h.state_unknown && <span className="muted small">{h.av ? "Без замечаний" : "Нет сведений"}</span>)}
                       {h.hw?.problems.map(p => <span key={p.key} className="sub small" title={p.level_ru}>{p.text}</span>)}
                     </td>
                     <td className="nowrap small hide-sm">{fmt(h.last_connected)}</td>

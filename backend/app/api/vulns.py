@@ -124,12 +124,12 @@ async def hosts(request: Request, q_: str = Query("", alias="q", max_length=200)
                 continue
             items.append(scoped_row(i, src, multi))
 
-    scoped_items = items
     try:
-        items = V.select_hosts(items, q=q_, group=group, severity=severity, patchable=patchable, columns=columns.model_dump())
+        # Сводка сохраняет все остальные условия при переключении уровня или наличия исправления.
+        summary_items = V.select_hosts(items, q=q_, group=group, columns=columns.model_dump())
+        items = V.select_hosts(summary_items, severity=severity, patchable=patchable, columns={})
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    summary_items = items if multi else scoped_items
     summary = {"hosts": len(summary_items), "hidden_hosts": hidden, "total": sum(i["total"] for i in summary_items), "critical_hosts": sum(1 for i in summary_items if i["critical"]),
                "high_hosts": sum(1 for i in summary_items if i["high"]), "warning_hosts": sum(1 for i in summary_items if i["warning"]),
                "critical": sum(i["critical"] for i in summary_items), "high": sum(i["high"] for i in summary_items), "warning": sum(i["warning"] for i in summary_items),
@@ -231,7 +231,10 @@ async def products(request: Request, q_: str = Query("", alias="q", max_length=2
 
 
 @router.get("/hosts/{host_id}")
-async def host_vulns(host_id: int, request: Request, su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source)):
+async def host_vulns(host_id: int, request: Request,
+                     cve: str = Query("", max_length=100), product: str = Query("", max_length=200),
+                     product_id: int | None = Query(None, ge=1, le=2**63 - 1), product_name: str | None = Query(None, max_length=300),
+                     descr_id: int | None = Query(None, ge=1, le=2**63 - 1), su: SessionUser = Depends(require_user), src: KscSource = Depends(current_source)):
     """Карточка компьютера: все действующие уязвимости с программой, версией, CVE, бюллетенями, KB и наличием исправления."""
     miss = unsupported(src)
     if miss:
@@ -242,7 +245,10 @@ async def host_vulns(host_id: int, request: Request, su: SessionUser = Depends(r
         if not rows:
             raise HTTPException(status_code=404, detail="Устройство не найдено")
         groups = await groups_cached(request, src)
-        items = await V.on_host(client, host_id)
+        filters = {"cve": cve, "product": product, "product_id": product_id, "product_name": product_name, "descr_id": descr_id}
+        items = await V.on_host(client, host_id, **{key: value for key, value in filters.items() if value})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except KscError as exc:
         raise _ksc(exc) from None
     now = datetime.now(timezone.utc)

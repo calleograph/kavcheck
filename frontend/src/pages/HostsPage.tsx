@@ -21,6 +21,7 @@ import { EventList, type EvFilter } from "./EventsPage";
 import { ProblemBadges } from "./ProtectionPage";
 import { fmt, fmtDate, isCalendarDate, num } from "../util";
 import { HostZones, ZoneSelect } from "../components/ZoneBits";
+import { EolFindingDrawer } from "../components/EolFindingDrawer";
 import { EolTable } from "../components/EolBits";
 
 const DAYS = [1, 3, 7, 14, 30];
@@ -163,6 +164,8 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   }, [ctx.current, hostId]);
   const [eol, setEol] = useState<EolFinding[] | null>(null);            // EOL по источнику: готовые результаты (расчёт в фоне), KSC не опрашивается
   const [eolErr, setEolErr] = useState("");
+  const [eolReport, setEolReport] = useState(false);
+  const [eolFinding, setEolFinding] = useState<EolFinding | null>(null);
   useEffect(() => {
     setEol(null); setEolErr("");
     if (!ctx.current || !hostId) return;
@@ -256,8 +259,13 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
       </>}
       {tab === "vulns" && (vErr ? <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{vErr}</div></div>
         : !vulns ? <div className="card"><SkelRows rows={4} cols={5} /></div>
-          : <><HostVulnsTable data={vulns} hostId={h.host_id} sourceId={scope} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}${scope ? `?source_id=${scope}` : ""}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
-      {tab === "eol" && <EolTable items={eol} err={eolErr} />}
+          : <><HostVulnsTable data={vulns} hostId={h.host_id} hostName={h.name} sourceId={ctx.current.id} canReport={ctx.me.user.role !== "viewer"} activityDays={ctx.me.activity_days} /><p className="muted small mt-sm"><Link to={`/vulnerabilities/hosts/${h.host_id}${scope ? `?source_id=${scope}` : ""}`}>Сводка уязвимостей KSC</Link> — счётчики по уровням опасности.</p></>)}
+      {tab === "eol" && <>
+        <EolTable items={eol} err={eolErr} onSelect={setEolFinding} report={ctx.me.user.role !== "viewer" ? <ReportButton onClick={() => setEolReport(true)} title="EOL по этому компьютеру" /> : undefined} />
+        {eolFinding && <EolFindingDrawer ctx={ctx} finding={eolFinding} all onClose={() => setEolFinding(null)} />}
+        {eolReport && <QuickReportPanel kind="quick_eol" title={`EOL · ${h.name}`} options={{ scope: false }} canReport
+          params={{ host_id: h.host_id, include_inactive: true }} sourceIds={[ctx.current.id]} activityDays={ctx.me.activity_days} onClose={() => setEolReport(false)} />}
+      </>}
       {tab === "hardware" && <HardwareTab d={hwq.d} err={hwq.err} />}
       {tab === "sessions" && (peopleErr ? <p className="muted">Пользователи: {peopleErr}</p> : !people ? <div className="card"><SkelRows rows={4} cols={3} /></div>
         : <div className="split even"><div className="card"><h2>Пользователи</h2><UsersKv d={people} />{people.hidden_service > 0 && <p className="muted small">Скрыто служебных и системных учётных записей: {people.hidden_service}.</p>}</div>

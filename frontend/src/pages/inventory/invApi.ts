@@ -100,7 +100,8 @@ export interface InfraFinding { id: number; code: string; title: string; severit
   found: string; expected: string; source: string; action: string; first_seen: string; last_seen: string; closed_at: string | null; comment: string; owner: string; due: string | null; decided_by: string }
 export interface InfraOverview { counts: Record<"server" | "vm" | "network" | "storage" | "active" | "decom" | "hypervisors" | "clusters" | "sites" | "resources" | "objects", number>;
   findings: Record<string, number>; findings_total: number; codes: Record<string, { title: string; severity: string }>; sources: InfraSource[]; source_errors: number }
-export interface Rack { id: number; name: string; path: string; units: number; used: number; free: number; items: { id: number; inv_no: string; name: string; cls: string; unit: number | null; units: number; status: string }[]; unplaced: { inv_no: string }[] }
+interface RackItem { id: number; inv_no: string; name: string; cls: string; unit: number | null; units: number; status: string }
+export interface Rack { id: number; name: string; path: string; units: number; used: number; free: number; items: RackItem[]; unplaced: RackItem[] }
 export interface AssetInfra { objects: InfraObject[]; resolved: { attr: string; label: string; value: string; source: string; at: string; present: boolean; conflicts: { value: string; source: string }[] }[];
   changes: { at: string; object: string; label: string; old: string; new: string }[]; findings: InfraFinding[] }
 export type Page<T> = { items: T[]; total: number; offset?: number; limit?: number };

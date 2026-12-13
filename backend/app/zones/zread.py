@@ -18,7 +18,7 @@ from ..ksc import protection as P
 from ..ksc.hosts import connected_bounds
 from ..netsearch import addresses
 from ..services.resources import RES
-from ..models import KscSource, Zone, ZcDashboard, ZcDetection, ZcHost, ZcHostZone, ZcSource, utcnow
+from ..models import EolHostStat, KscSource, Zone, ZcDashboard, ZcDetection, ZcHost, ZcHostZone, ZcSource, utcnow
 from . import dataset as D
 from .snapshot import UNASSIGNED, unpack_record, unpack_row
 
@@ -156,17 +156,38 @@ def host_out(row, x_days: int, bd: int, sd: int, ext: bool, src_names: dict, zon
     return out
 
 
+def _priority_detections():
+    d = ZcDetection
+    return (d.bucket == "current", d.severity == 3, or_(d.origin == "ksc", d.flags.op("&")(2) == 2))
+
+
 def host_conditions(x: X, sids: list[uuid.UUID] | None, *, state: str = "", severity: str = "", problem: str = "", q: str = "",
                     online: str = "", activity: str = "active", triage: str = "attention", cve: str = "", product: str = "", source_id: str = "",
                     ip: str = "", os: str = "", connected_from: str | None = None, connected_to: str | None = None,
-                    vulns_min: int | None = None, vulns_max: int | None = None, ext: bool = True):
+                    vulns_min: int | None = None, vulns_max: int | None = None, ext: bool = True,
+                    issues: str = "", eol_status: str = "", priority_product: str = "", host_id: int | None = None):
     H = ZcHost
     cond = []
     if source_id:
         cond.append(H.source_id == uuid.UUID(source_id))
+    if host_id is not None:
+        cond.append(H.host_id == host_id)
     cond.append({"active": x.active, "inactive": ~x.active, "all": literal(True)}[activity])
     if state:
         cond.append(x.state == state)
+    if issues:
+        cond.append(x.has_prob if issues == "protection" else x.has_problem)
+    if eol_status:
+        eol = EolHostStat
+        latest = {"eol": 3, "extended": 2, "upcoming": 1}.get(eol_status)
+        w = [eol.source_id == H.source_id, eol.host_id == H.host_id, eol.active.is_(True)]
+        if latest is not None:
+            w.append(eol.w == latest)
+        cond.append(exists().where(*w))
+    if priority_product:
+        d = ZcDetection
+        cond.append(exists().where(d.source_id == H.source_id, d.gen == H.gen, d.host_id == H.host_id,
+                                   func.lower(func.trim(d.prod)) == priority_product.strip().lower(), *_priority_detections()))
     if severity:
         cond.append(x.max_sev == {"critical": 3, "high": 2, "warning": 1, "none": 0}[severity])
     if problem:
@@ -438,7 +459,7 @@ async def top_products(db: AsyncSession, zone_id: str, *, default_days: int, zon
     x = X(zone_col=ZcHostZone.zone_id, zone_days=zone_days, default_days=default_days)
     hs = select(H.source_id, H.gen, H.host_id).select_from(_joined()).where(_scope(zone_id, None), x.active, or_(H.k_crit > 0, H.e_crit > 0)).subquery()
     q = select(Dt.prod, Dt.source_id, Dt.host_id, Dt.origin, Dt.vuln_key, Dt.keys).join(hs, and_(Dt.source_id == hs.c.source_id, Dt.gen == hs.c.gen, Dt.host_id == hs.c.host_id)) \
-        .where(Dt.bucket == "current", Dt.severity == 3, Dt.prod != "", or_(Dt.origin == "ksc", Dt.flags.op("&")(2) == 2))
+        .where(*_priority_detections(), Dt.prod != "")
     agg: dict[str, tuple[str, set, set]] = {}
     for prod, sid, hid, origin, vkey, keys in (await db.execute(q)).all():
         name = prod.strip()

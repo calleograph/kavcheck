@@ -33,21 +33,22 @@ def merge(ksc: list[dict], ext: list[dict]) -> list[dict]:
         row = {"id": f"ksc:{k.get('occurrence_id') or k.get('kla_id')}", "keys": cves or [k.get("kla_id") or "—"], "kla_id": k.get("kla_id") or "", "title": "", "severity": sev, "severity_ru": SEV_RU.get(sev, ""),
                "product": k.get("product") or k.get("app_name") or "", "version": k.get("app_version") or k.get("product_version") or "", "detected_by": ["ksc"], "verdict": "confirmed_ksc",
                "verdict_ru": "Подтверждено KSC", "basis": "найдено Kaspersky Security Center", "ksc": {"url": k.get("url") or "", "patches_available": bool(k.get("patches_available")), "kb": k.get("kb") or [],
-                                                                                                          "detected": k.get("detected")}, "external": None, "exploited": False, "sources": ["KSC"]}
+                                                                                                          "detected": k.get("detected"), "severity": sev}, "external": None, "exploited": False, "sources": ["KSC"]}
         rows.append(row)
         ksc_rows.append((row, {c for c in cves} | {(k.get("kla_id") or "").upper()}))
     for e in ext:
         names = {str(e.get("key") or "").upper(), *(str(x).upper() for x in e.get("ids") or [])}
         sev = ext_severity(int(e.get("sev_rank") or 0))
         hit = [row for row, ids in ksc_rows if ids & names and _same_version(row["version"], e.get("version") or "")]
-        ext_info = {"key": e.get("key"), "status": e.get("status"), "status_ru": e.get("status_ru"), "basis": e.get("basis"), "databases": e.get("sources") or []}
+        ext_info = {"key": e.get("key"), "status": e.get("status"), "status_ru": e.get("status_ru"), "basis": e.get("basis"), "databases": e.get("sources") or [], "severity": sev}
         if hit:
             for row in hit:                                  # то же найдено KSC: источник дополняется, критичность — наибольшая из двух, повторной строки нет
                 row["detected_by"] = ["ksc", "external"]
-                row["external"] = ext_info
+                if row["external"] is None or SEV_ORDER[sev] > SEV_ORDER[row["external"]["severity"]]:
+                    row["external"] = ext_info
                 row["title"] = row["title"] or e.get("title") or ""
                 row["exploited"] = row["exploited"] or bool(e.get("exploited"))
-                row["sources"] = ["KSC", *ext_info["databases"]]
+                row["sources"] = list(dict.fromkeys([*row["sources"], *ext_info["databases"]]))
                 if SEV_ORDER[sev] > SEV_ORDER[row["severity"]]:
                     row["severity"], row["severity_ru"] = sev, SEV_RU[sev]
             continue
@@ -106,10 +107,21 @@ def group_rows(rows: list[dict], product: str, version: str) -> list[dict]:
     return [r for r in rows if group_key(r["product"], r["version"]) == k]
 
 
-def select_groups(groups: list[dict], query: str, verdict: str, sort: str, desc: bool) -> list[dict]:
-    hit = any_field(query)
-    selected = [g for g in groups if (not verdict or g[verdict] > 0) and
-                (hit is None or hit(g["product"], g["version"], *g["sample"]))]
+def filter_rows(rows: list[dict], *, q: str = "", verdict: str = "", product: str | None = None,
+                version: str = "", severity: str = "", kev_only: bool = False) -> list[dict]:
+    if product is not None:
+        rows = group_rows(rows, "" if product == "—" else product, version)
+    hit = any_field(q)
+    if hit:
+        rows = [r for r in rows if hit(r["product"], r["version"], r["kla_id"], *r["keys"])]
+    if verdict:
+        rows = [r for r in rows if (r["verdict"] == "confirmed_ksc") == (verdict == "confirmed_ksc")]
+    if severity:
+        rows = [r for r in rows if r["severity"] == severity]
+    return [r for r in rows if r["exploited"]] if kev_only else rows
+
+
+def order_groups(groups: list[dict], sort: str, desc: bool) -> list[dict]:
     keys = {
         "product": lambda g: (g["product"].casefold(), g["version"]),
         "severity": lambda g: SEV_ORDER[g["severity"]],
@@ -117,7 +129,7 @@ def select_groups(groups: list[dict], query: str, verdict: str, sort: str, desc:
         "eol": lambda g: (g["eol"] or {}).get("status") or "",
         "sample": lambda g: g["sample"], "sources": lambda g: g["detected_by"],
     }
-    return sorted(selected, key=keys[sort], reverse=desc) if sort else selected
+    return sorted(groups, key=keys[sort], reverse=desc) if sort else groups
 
 
 def order_items(rows: list[dict], sort: str, desc: bool) -> list[dict]:

@@ -67,6 +67,10 @@ METRICS: dict[str, tuple[str, object]] = {
     "servers": ("Активные серверы", lambda r, d, n: is_active(r, d) and kind_of(r) == "server"),
     "workstations": ("Активные рабочие станции", lambda r, d, n: is_active(r, d) and kind_of(r) == "workstation"),
     "other_os": ("Активные, тип ОС не определён", lambda r, d, n: is_active(r, d) and kind_of(r) == "other"),
+    "visible": ("Были видны в сети", lambda r, d, n: bool(r.get("last_visible") and (n - r["last_visible"]).days <= d)),
+    "agent_installed": ("Установлен Агент администрирования", lambda r, d, n: bool(r.get("agent_build"))),
+    "av_any": ("Установлена защита среди всех объектов KSC", lambda r, d, n: _av_ok(r)),
+    "av_running": ("Защита работает", lambda r, d, n: is_active(r, d) and _av_ok(r) and not P.rtp_off(r, n) and not P.state_unknown(r, n)),
     "av_installed": ("С установленной защитой", lambda r, d, n: is_active(r, d) and _av_ok(r)),
     "no_av": ("Без защиты", lambda r, d, n: is_active(r, d) and P.no_av(r)),
     "rtp_off": ("Защита не работает", lambda r, d, n: is_active(r, d) and _av_ok(r) and P.rtp_off(r, n)),
@@ -100,13 +104,10 @@ def summarize(records: list[dict], days: int, now: datetime | None = None) -> di
     out = count_metrics(records, days, n)
     periods = []
     for d in PERIODS:
-        act = [r for r in records if is_active(r, d)]
-        periods.append({"days": d, "connected": len(act), "visible": sum(1 for r in records if r.get("last_visible") and (n - r["last_visible"]).days <= d),
-                        "av_installed": sum(1 for r in act if _av_ok(r)), "av_running": sum(1 for r in act if _av_ok(r) and not P.rtp_off(r, n) and not P.state_unknown(r, n)),
-                        "servers": sum(1 for r in act if kind_of(r) == "server"), "workstations": sum(1 for r in act if kind_of(r) == "workstation")})
+        by_period = out if d == days else count_metrics(records, d, n, ("active", "visible", "av_installed", "av_running", "servers", "workstations"))
+        periods.append({"days": d, "connected": by_period["active"],
+                        **{key: by_period[key] for key in ("visible", "av_installed", "av_running", "servers", "workstations")}})
     out["periods"] = periods
-    out["agent_installed"] = sum(1 for r in records if r.get("agent_build"))
-    out["av_any"] = sum(1 for r in records if _av_ok(r))
     return out
 
 

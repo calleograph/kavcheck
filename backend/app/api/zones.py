@@ -551,6 +551,8 @@ async def overview(request: Request, q_: str = Query("", alias="q", max_length=2
 
 @router.get("/{zid}")
 async def dashboard(zid: str, request: Request, state: str = Query("", pattern="^(|critical|vulns|protection|potential|ok)$"), severity: str = Query("", pattern="^(|critical|high|warning|none)$"),
+                    issues: Literal["", "protection", "any"] = "", eol_status: Literal["", "any", "eol", "extended", "upcoming"] = "",
+                    priority_product: str = Query("", max_length=400),
                     problem: str = Query("", pattern="^(|" + "|".join(P.PROBLEMS) + ")$"), q_: str = Query("", alias="q", max_length=200), online: str = Query("", pattern="^(|yes|no|unknown)$"),
                     activity: str = Query("active", pattern="^(active|all|inactive)$"), triage: str = Query("attention", pattern="^(attention|all|review|confirmed|false_positive|obsolete|risk_accepted)$"),
                     cve: str = Query("", max_length=100), product: str = Query("", max_length=200), ext: bool = True, source_id: str = Query("", max_length=40),
@@ -592,6 +594,7 @@ async def dashboard(zid: str, request: Request, state: str = Query("", pattern="
     stat = {**stat, "bars": {"severity": stat["severity"], "problems": stat["problems"], "vulns": stat["vulns"]}, "eol": ((await EOLR.zone_counts(db, sids, zid)).get(zid) or EOLR.EMPTY) if (await request.app.state.settings_svc.get(db, "eol")).include_in_analytics else None}  # type: ignore[attr-defined]
     stat["eol_missing"] = (await EOLR.readiness(db, sids))[1] if stat.get("eol") is not None else []          # EOL по этим источникам не рассчитан: числа выше неполные
     total, items = await ZR.hosts_page(db, zid, sids, bd=bases_days, sd=scan_days, ext=ext, default_days=int(general.activity_days), zone_days=zdays, state=state, severity=severity, problem=problem,
+                                       issues=issues, eol_status=eol_status, priority_product=priority_product,
                                        q=q_, online=online, activity=activity, triage=triage, cve=cve, product=product, source_id=source_id, sort=sort, desc=desc, offset=offset, limit=limit, ip=ip, os=os,
                                        connected_from=connected_from, connected_to=connected_to, vulns_min=vulns_min, vulns_max=vulns_max)
     states = await ZR.source_states(db, sids)

@@ -5,6 +5,7 @@ import { qs, req } from "../api";
 import { FilterBar, FilterRange } from "../components/FilterBar";
 import { ListFoot, VirtualRows, useInfinite } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
+import { VulnId } from "../components/VulnDetail";
 import { Empty, SkelRows, SortTh } from "../components/ui";
 import { fmt, isCalendarDate, num } from "../util";
 
@@ -81,7 +82,7 @@ export default function WindowsVulns({ ctx }: { ctx: Ctx }) {
       </>} moreActive={Object.keys(additional).length} chips={chips}
       onReset={() => setSp({ tab: "windows", wcls: "all" }, { replace: true })}
       count={{ n: list.initial || list.error || typing ? null : list.total, noun: ["запись", "записи", "записей"] }}
-      onRefresh={list.reload} refreshing={list.loading} report={{ onClick: () => setReport(true), disabled: list.initial || list.refreshing || typing || !!list.error }} />
+      onRefresh={list.reload} refreshing={list.loading} report={ctx.me.user.role !== "viewer" ? { onClick: () => setReport(true), disabled: list.initial || list.refreshing || typing || !!list.error } : null} />
     <div className="row tight wrap" role="group" aria-label="Оценка подверженности">
       <button className={`chip ${!state ? "on" : ""}`} type="button" aria-pressed={!state} onClick={() => set("wstate", "")}>Все оценки</button>
       {STATE_KEYS.map((k) => <button key={k} className={`chip ${state === k ? "on" : ""}`} type="button" aria-pressed={state === k}
@@ -94,7 +95,9 @@ export default function WindowsVulns({ ctx }: { ctx: Ctx }) {
           const href = row.asset_id ? `/inventory/assets/${row.asset_id}?tab=os_components` :
             row.host_id && row.source_id ? `/hosts/${row.host_id}?source_id=${encodeURIComponent(row.source_id)}` : "";
           return <tr key={row.key}><td>{href ? <Link to={href}>{row.name}</Link> : row.name}</td><td>{row.cls === "server_unknown" ? "Сервер (KSC)" : CLASSES[row.cls] || row.cls || "—"}</td>
-            <td className="mono nowrap">{row.cve || "—"}</td><td>{STATES[row.state]}</td><td>{row.status || "—"}</td><td>{row.source || "—"}</td><td>{fmt(row.observed_at)}</td></tr>;
+            <td className="mono nowrap">{row.cve ? <VulnId value={row.cve} sourceId={row.source_id} /> : "—"}</td>
+            <td><button type="button" className="link-btn" onClick={() => set("wstate", row.state)}>{STATES[row.state]}</button></td>
+            <td>{row.status || "—"}</td><td>{row.source || "—"}</td><td>{fmt(row.observed_at)}</td></tr>;
         }} /></tbody></table> : !list.error && <Empty icon="bug" title="По выбранным условиям записей нет">Для просмотра охвата выберите «Все оценки».</Empty>}
       <ListFoot list={list} />
     </div>

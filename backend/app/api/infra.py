@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import get_db
 from ..db import xact_lock
 from ..infra import connectors as K
+from ..infra.racks import rack_rows
 from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_order, findings_where, ip_rows, objects_order, objects_where
 from ..infra import netscan as NS
 from ..infra import sync as S
@@ -354,21 +355,7 @@ async def ips(filters: Annotated[IpPage, Query()], ix: Ix = Depends(inv_ctx), db
 @router.get("/infra/racks")
 async def racks(ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
     """Стойки (местоположения вида «стойка») с размещённым оборудованием по юнитам: что где стоит и где свободно."""
-    rows = list((await db.execute(select(InvLocation).where(InvLocation.kind == "rack", InvLocation.active.is_(True)).order_by(InvLocation.path))).scalars())
-    assets = list((await db.execute(select(InvAsset).where(InvAsset.location_id.in_([r.id for r in rows]), InvAsset.st_cls.in_(("use", "stock", "reserve", "repair"))))).scalars()) if rows else []
-    n = await C.names_for(db, assets, props=False)
-    by: dict[int, list] = {}
-    for a in assets:
-        by.setdefault(a.location_id, []).append({"id": a.id, "inv_no": a.inv_no, "name": C.label(a, n).rsplit(" (", 1)[0], "cls": a.cls, "unit": a.rack_unit, "units": a.rack_units or 1,
-                                                 "status": n.ref(a.status_id), "loc_detail": a.loc_detail})
-    out = []
-    for r in rows:
-        units = int((r.data or {}).get("units") or 42)
-        items = sorted(by.get(r.id, []), key=lambda x: -(x["unit"] or 0))
-        used = sum(x["units"] for x in items if x["unit"])
-        out.append({"id": r.id, "name": r.name, "path": r.path, "units": units, "used": used, "free": max(0, units - used), "items": items,
-                    "unplaced": [x for x in items if not x["unit"]]})
-    return {"items": out}
+    return {"items": await rack_rows(db, ix.acc)}
 
 
 @router.get("/assets/{aid}/infra")

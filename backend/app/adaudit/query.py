@@ -14,7 +14,7 @@ from .checks import CATEGORY_RU, SEV_RU
 from .columns import AccountColumns, EventColumns, FindingColumns
 from .group_scope import without_groups
 
-ACCOUNT_VIEWS = ("enabled", "disabled", "locked", "must_change", "expired", "new", "pne", "privileged", "inactive", "never", "with_findings", "reset", "no_logs_op")
+ACCOUNT_VIEWS = ("enabled", "disabled", "locked", "must_change", "expired", "new", "pne", "privileged", "inactive", "never", "with_findings", "with_unresolved", "reset", "no_logs_op")
 ACCOUNT_SORTS = ("name", "login", "category", "state", "pwd_last_set", "last_logon", "pwd_age", "idle", "created", "risk", "findings")
 FINDING_SORTS = ("severity", "login", "category", "title", "basis", "first_seen", "decision")
 EVENT_SORTS = ("at", "kind", "target", "by", "dc", "success")
@@ -135,7 +135,7 @@ def account_columns(table, at, cols):
     yield from range_conditions(table.findings_n, cols.findings_min, cols.findings_max)
 
 
-def accounts(run, *, include_inactive=False, q="", category="", view="", bucket="", ou="", exclude_group=(), exclude_ou=(), cols: AccountColumns | None = None):
+def accounts(run, *, include_inactive=False, q="", category="", view="", bucket="", ou="", ou_exact=False, exclude_group=(), exclude_ou=(), cols: AccountColumns | None = None):
     pol = run.policy or {}
     at = run.started_at
     stmt = select(A).where(A.run_id == run.id, *scope_exclusions(A, exclude_group, exclude_ou))
@@ -144,7 +144,7 @@ def accounts(run, *, include_inactive=False, q="", category="", view="", bucket=
     text = any_of(q, A.login, A.name, A.upn, A.description, A.department, A.ou)
     if text is not None:
         stmt = stmt.where(text)
-    unit = column_like(A.ou, ou)
+    unit = A.ou == ou if ou_exact else column_like(A.ou, ou)
     if unit is not None:
         stmt = stmt.where(unit)
     if category:
@@ -162,6 +162,7 @@ def accounts(run, *, include_inactive=False, q="", category="", view="", bucket=
         "inactive": A.idle_days > int(pol.get("inactive_days") or 90),
         "never": A.last_logon.is_(None),
         "with_findings": A.findings_n > 0,
+        "with_unresolved": A.guid.in_(select(F.guid).outerjoin(D, D.key == F.key).where(F.run_id == run.id, unresolved())),
         "reset": A.guid.in_(select(F.guid).where(F.run_id == run.id, F.code == "reset")),
     }.get(view)
     return stmt.where(condition) if condition is not None else stmt
@@ -208,7 +209,7 @@ def severity_condition(severity):
     return F.severity.in_(("critical", "high")) if severity == "high_or_critical" else F.severity == severity
 
 
-def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", status="", category="", decision="", carried=False, fresh=False,
+def findings(run, *, include_inactive=False, q="", ou="", ou_exact=False, code="", severity="", status="", category="", decision="", carried=False, fresh=False,
              reopened=False, state="", exclude_group=(), exclude_ou=(), cols: FindingColumns | None = None):
     stmt = (select(F, D, A.ou, A.enabled, A.locked, A.expires)
             .outerjoin(D, D.key == F.key).outerjoin(A, and_(A.run_id == F.run_id, A.guid == F.guid))
@@ -216,7 +217,7 @@ def findings(run, *, include_inactive=False, q="", ou="", code="", severity="", 
     text = any_of(q, F.login, F.name, A.ou)
     if text is not None:
         stmt = stmt.where(text)
-    unit = column_like(A.ou, ou)
+    unit = A.ou == ou if ou_exact else column_like(A.ou, ou)
     if unit is not None:
         stmt = stmt.where(unit)
     for col, val in ((F.code, code), (F.status, status), (F.category, category)):
@@ -292,6 +293,15 @@ def event_query(run, *, include_inactive=False, kind="", success=None, q="", exc
         if clean(cols.event_dc):
             stmt = stmt.where(column_like(E.dc, cols.event_dc.strip()))
     return stmt
+
+
+async def run_history(db, *, successful=False, include_inactive=False):
+    stmt = select(R)
+    if successful:
+        stmt = stmt.where(R.status == "ok")
+    rows = (await db.scalars(stmt.order_by(R.started_at.desc(), R.id.desc()).limit(120))).all()
+    counts = {} if successful or include_inactive else await totals(db, [r for r in rows if r.status == "ok"])
+    return rows, counts
 
 
 async def totals(db, runs, *, include_inactive=False, exclude_group=(), exclude_ou=()):

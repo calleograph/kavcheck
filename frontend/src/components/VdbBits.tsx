@@ -1,6 +1,8 @@
 import { StaticTable } from "./TableSort";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { CompactList } from "./CompactList";
+import { ReportButton } from "./FilterBar";
 import { Icon } from "./Icons";
 import { SkelRows } from "./ui";
 import { api, type ApiError, type VdbStatus, type VdbVulnRow } from "../api";
@@ -27,6 +29,21 @@ export function CvssCell({ v }: { v: { score: number | null; score_version: stri
 export function LevelBadge({ v }: { v: { severity: string; severity_ru: string; severity_basis?: string } }) {
   if (!v.severity) return <span className="muted small" title="Ни числовой оценки CVSS, ни уровня источники не назвали">—</span>;
   return <span className={`sev ${SEV_CLS[v.severity] ?? "na"}`} title={v.severity_basis === "source" ? "Уровень назван источником, числовой оценки CVSS нет" : undefined}>{v.severity_ru}{v.severity_basis === "source" && <span className="mark">*</span>}</span>;
+}
+/** Переход к установкам каталога по источнику и версии. */
+export function catalogProductHref(productKey: string, sourceId?: string, version?: string) {
+  const params = new URLSearchParams();
+  if (sourceId) params.set("source", sourceId);
+  if (version !== undefined) params.set("v", version);
+  const query = params.toString();
+  return `/software/p/${encodeURIComponent(productKey)}${query ? `?${query}` : ""}`;
+}
+
+export function VdbAssessment({ v, onOpen, level, sourceId }: { v: VdbVulnRow; onOpen?: () => void; level?: boolean; sourceId?: string }) {
+  const badge = level ? <LevelBadge v={v} /> : <CvssCell v={v} />;
+  return onOpen
+    ? <button className="link-btn" type="button" onClick={onOpen} aria-label={`Основание оценки · ${v.key}`}>{badge}</button>
+    : <Link to={`/vdb?${new URLSearchParams({ tab: "search", q: v.key, v: v.key, ...(sourceId ? { source_id: sourceId } : {}) })}`} className="link-btn" aria-label={`Основание оценки · ${v.key}`}>{badge}</Link>;
 }
 export function SevBadge({ v }: { v: { severity: string; severity_ru: string; score?: number | null } }) {
   return <span className={`sev ${SEV_CLS[v.severity] ?? "warn"}`}>{v.severity_ru}{v.score != null && <b className="score">{v.score.toFixed(1)}</b>}</span>;
@@ -66,12 +83,12 @@ export function ProductVulns({ productKey, sourceId, canReport, onCheck, onHosts
     <div className="card flush" id="vdb">
       <div className="card-head"><h2>Известные уязвимости (внешние базы)</h2><span className="muted small">NVD, CISA KEV, OSV, БДУ — потенциальные, не подтверждённые KSC</span><div className="spacer" />
         {onHosts && d && d.total > 0 && <button className="btn mini" onClick={onHosts}><Icon name="monitor" size={15} />Где установлено</button>}
-        {canReport && d && d.total > 0 && <button className="btn mini primary" onClick={onCheck}><Icon name="target" size={15} />Проверить инфраструктуру ({d.total})</button>}</div>
+        {canReport && d && d.total > 0 && <ReportButton title="Уязвимости продукта и затронутые устройства" onClick={onCheck} count={d.total} />}</div>
       {err ? <div className="alert error pad"><Icon name="alert" /><div className="alert-body">{err}</div></div> : !d ? <div className="pad"><SkelRows rows={3} cols={3} /></div> : !d.total ? (
         <p className="muted small pad">Для установленных версий продукта уязвимости во внешних базах не найдены (или базы ещё не загружены: Администрирование → Источники данных → Уязвимости и EOL).</p>) : (
         <div className="table-scroll"><StaticTable className="table compact"><thead><tr><th>Уязвимость</th><th>CVSS</th><th>Критичность</th><th>Результат</th><th>Версии на компьютерах</th></tr></thead>
-          <tbody>{d.items.map((v) => <tr key={v.key}><td><Link className="mono strong-link" to={`/vdb?tab=search&q=${encodeURIComponent(v.key)}&v=${encodeURIComponent(v.key)}`}>{v.key}</Link><span className="sub">{v.title}</span></td>
-            <td className="nowrap"><CvssCell v={v} /></td><td className="nowrap"><LevelBadge v={v} />{v.exploited && <> <Kev /></>}</td><td>{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td><td className="mono small">{v.versions.slice(0, 4).join(", ")}{v.versions.length > 4 ? "…" : ""}</td></tr>)}</tbody></StaticTable></div>)}
+          <tbody>{d.items.map((v) => <tr key={v.key}><td><Link className="mono strong-link" to={`/vdb?${new URLSearchParams({ tab: "search", q: v.key, v: v.key, ...(sourceId ? { source_id: sourceId } : {}) })}`}>{v.key}</Link><span className="sub">{v.title}</span></td>
+            <td className="nowrap"><VdbAssessment v={v} sourceId={sourceId} /></td><td className="nowrap"><VdbAssessment v={v} sourceId={sourceId} level />{v.exploited && <> <Kev /></>}</td><td>{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td><td className="mono small"><CompactList items={v.versions} max={4} label="версии" render={version => <Link to={catalogProductHref(productKey, sourceId, version)} title="Показать компьютеры с этой версией">{version || "Без версии"}</Link>} /></td></tr>)}</tbody></StaticTable></div>)}
     </div>
   );
 }

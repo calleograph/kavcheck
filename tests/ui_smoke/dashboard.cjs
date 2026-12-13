@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const base = process.env.KC_URL ?? "http://127.0.0.1:44920";
 const source = {id:"demo", name:"Учебный", host:"example.local", database:"Тест", port:1433, is_active:true, features:{}};
+const other = {...source, id:"example-2", name:"Резервный", host:"backup.example.local"};
 const generated_at = "2026-01-21T11:00:00Z";
 const periods = [7,30,60,90].map((days,i) => ({days, connected:[624,850,1020,1110][i], visible:540+i*64, av_installed:[617,843,1013,1103][i], av_running:[591,809,964,1030][i]}));
 const points = [610,604,508,480,600,632,702,705,710,598,602,710,750,762,783,816,702,688,820,850]
@@ -14,7 +15,7 @@ function summary(days) {
   return {days, generated_at, labels:{}, scope:{sources:1,ok:1,duplicates:{}}, periods, totals,extra:{agent_installed:1188,av_any:1179},
     security:{vulns:213,hosts_crit:69, ext_crit_hosts:23, kes_patch:{confirmed:1,possible:4},eol:{os_devices:27,os_items:4,app_items:8,app_devices:36}},
     licenses:{totals:license,groups:[{...license,key:"demo",product:"Пример",state:"active",expires_at:license.next_expiry,origin:[],notes:[],sources:[source]}]},
-    sources:[{...source,...totals,ksc_version:"15",synced_at:generated_at,license}],trend:{points,since:points[0].day},
+    sources:[{...source,...totals,ksc_version:"15",synced_at:generated_at,license},{...other, active:5, snapshot:true,synced_at:generated_at}],trend:{points,since:points[0].day},
     pentest:{jobs:10,findings:16,confirmed:2}};
 }
 (async () => {
@@ -30,7 +31,7 @@ function summary(days) {
       let json = {items:[],total:0};
       if (path.endsWith("/auth/me")) json = {user:{id:"example",role,display_name:"Тест",is_admin:role==="admin",is_security:role==="admin"},
         csrf_token:"example", site_name:"KAV Checker", activity_days:30, default_theme:"night"};
-      if (path.endsWith("/auth/sources")) json = {current:source.id, items:[source]};
+      if (path.endsWith("/auth/sources")) json = {current:source.id, items:[source,other]};
       if (path.endsWith("/overview")) {
         if (state === "error") return route.fulfill({ status:503, json:{ detail:"Временный сбой" } });
         json = summary(Number(url.searchParams.get("days")));
@@ -46,9 +47,11 @@ function summary(days) {
       }
       if (path.endsWith("/reports")) json = {items:[{id:"example",title:"Отчёт по устройствам",status:"done",created_at:generated_at}]};
       if (path.endsWith("/overview/hosts")) {
-        const total = {license_expired:6,never:15,eol_apps:36}[url.searchParams.get("metric")];
+        const metric = url.searchParams.get("metric");
+        const total = {license_expired:6,never:15,eol_apps:36,active:5,visible:540}[metric];
+        const src = route.request().headers()["x-source-id"] === other.id ? other : source;
         json = {total,items:Array.from({length:total},(_,i) => ({host_id:i+1,name:`pc-${i+1}.example.local`,
-          ip:`192.0.2.${i+1}`,os:"Пример ОС",group:"Пример",last_connected:url.searchParams.get("metric")==="never"?null:generated_at,source:source.name,source_id:source.id,online:false}))};
+          ip:`192.0.2.${i+1}`,os:"Пример ОС",group:"Пример",last_connected:url.searchParams.get("metric")==="never"?null:generated_at,source:src.name,source_id:src.id,online:false}))};
       }
       await route.fulfill({ json });
     });
@@ -91,6 +94,31 @@ function summary(days) {
       await dialog.getByRole("button",{name:/Сформировать отчёт/}).waitFor();
       if (process.env.KC_SHOTS && metric === "license_expired") await page.screenshot({animations:"disabled",path:`${process.env.KC_SHOTS}/license.png`});
       await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"hidden"});
+    }
+    for (const [label, expectedSource, expectedMetric] of [
+      [/Видны в сети за 7 сут/, source.id, "visible"],
+      [/Резервный · Активные компьютеры/, other.id, "active"],
+    ]) {
+      const loaded = page.waitForRequest(r => r.url().includes("/overview/hosts?"));
+      await page.getByRole("button", { name: label }).click();
+      const request = await loaded;
+      const params = new URL(request.url()).searchParams;
+      assert.equal(params.get("metric"), expectedMetric);
+      assert.equal(params.get("days"), "7");
+      assert.equal(request.headers()["x-source-id"], expectedSource);
+      await dialog.getByRole("link", { name:"pc-1.example.local", exact:true }).waitFor();
+      const preview = page.waitForRequest(r => r.url().endsWith("/quick/preview"));
+      await dialog.getByRole("button", { name:"Сформировать отчёт" }).click();
+      const body = (await preview).postDataJSON();
+      assert.deepEqual(body.source_ids, [expectedSource]);
+      assert.equal(body.params.days, 7);
+      assert.equal(body.params.metric, expectedMetric);
+      const report = page.getByRole("dialog", { name: /^Сводка:/ });
+      await report.getByRole("button", { name: "Закрыть", exact: true }).click();
+      await report.waitFor({state:"hidden"});
+      if (process.env.KC_SHOTS && expectedSource === other.id) await page.screenshot({animations:"disabled",path:`${process.env.KC_SHOTS}/source-hosts.png`});
+      await dialog.getByRole("button", { name: "Закрыть", exact: true }).click();
       await dialog.waitFor({state:"hidden"});
     }
     const refresh = page.getByRole("button",{name:"Обновить",exact:true});

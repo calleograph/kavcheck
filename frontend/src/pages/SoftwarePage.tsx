@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, type Product, type ReportParams, type ScopedSourceError } from "../api";
 import { NoSource, type Ctx } from "../App";
-import { FilterBar, FilterRange } from "../components/FilterBar";
+import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
 import { HostsDrawer, INSTALL_HOST_SORT_KEYS, type DrawerHost, type PanelQuery } from "../components/HostsDrawer";
 import { Icon } from "../components/Icons";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
@@ -83,6 +83,7 @@ function Registry({ ctx }: { ctx: Ctx }) {
   const recSource = sp.get("rec_source") ?? sid;
   const rec = sp.get("rec"); const found = sp.get("found");
   const setParam = (k: string, v: string | null, extra: Record<string, string> = {}) => setSp((x) => { if (v === null) { x.delete(k); Object.keys(extra).forEach((e) => x.delete(e)); } else { x.set(k, v); Object.entries(extra).forEach(([e, ev]) => x.set(e, ev)); } return x; });
+  const openRecord = (p: Product) => setParam("rec", String(p.product_id), { rn: `${p.name} ${p.version}`, rec_source: p.source_id ?? sid });
   return (
     <>
       <FilterBar search={{ value: q, onChange: setQ, placeholder: "Название или часть названия", label: "Поиск по названию" }}
@@ -127,11 +128,13 @@ function Registry({ ctx }: { ctx: Ctx }) {
                 <tr className={selected[pkey(p)] ? "sel" : ""}>
                   <td className="check"><input type="checkbox" checked={!!selected[pkey(p)]} onChange={() => toggle(p)} aria-label={`Выбрать ${p.name} ${p.version}`} disabled={!p.installs} /></td>
                   <ExpandCell id={`s${pkey(p)}`} open={ex.has(pkey(p))} onToggle={() => ex.toggle(pkey(p))} label={`${p.name} ${p.version}`} />
-                  <td>{p.name}<span className="sub">{[p.platform, p.source].filter(Boolean).join(" · ")}</span></td>
-                  <td><span className="mono">{p.version}</span>{p.upstream_version !== p.version && <span className="sub mono">upstream {p.upstream_version}</span>}</td>
+                  <td><button type="button" className="link-btn strong-link" onClick={() => p.hosts ? openRecord(p) : ex.toggle(pkey(p))}
+                    aria-expanded={p.hosts ? undefined : ex.has(pkey(p))}>{p.name}</button><span className="sub">{[p.platform, p.source].filter(Boolean).join(" · ")}</span></td>
+                  <td><button type="button" className="link-btn mono" onClick={() => p.hosts ? openRecord(p) : ex.toggle(pkey(p))}
+                    aria-label={`Версия ${p.name} ${p.version || "не указана"}`}>{p.version || "—"}</button>{p.upstream_version !== p.version && <span className="sub mono">upstream {p.upstream_version}</span>}</td>
                   <td className="small hide-sm">{p.publisher || <span className="muted">—</span>}</td>
-                  <td className="num">{num(p.installs)}</td>
-                  <td className="num">{p.installs ? <button type="button" className="count-btn" onClick={() => setParam("rec", String(p.product_id), { rn: `${p.name} ${p.version}`, rec_source: p.source_id ?? sid })} title="Показать компьютеры">{num(p.hosts)}</button> : num(p.hosts)}</td>
+                  <td className="num"><CountButton n={p.installs} onClick={() => openRecord(p)} label={`Компьютеры и установки · ${p.name} ${p.version}`} /></td>
+                  <td className="num"><CountButton n={p.hosts} onClick={() => openRecord(p)} label={`Показать компьютеры · ${p.name} ${p.version}`} /></td>
                   <td className="nowrap small hide-sm">{fmtDate(p.first_seen)}</td>
                 </tr>
                 <ExpandedRow id={`s${pkey(p)}`} open={ex.has(pkey(p))} colSpan={8}>

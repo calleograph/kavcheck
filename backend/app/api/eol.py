@@ -15,8 +15,7 @@ from ..bi.read import attach_owners
 from ..eol import catalog as E
 from ..eol import compute as C
 from ..eol import read as R
-from ..eol.classify import STATUS_RU, classify
-from ..models import EolFinding, EolHost, EolHostStat, EolMapping, EolProduct, EolRelease, EolState, KscSource, VdbSource
+from ..models import EolFinding, EolHostStat, EolMapping, EolProduct, EolRelease, EolState, KscSource, VdbSource
 from ..services.audit import write_audit
 from .schemas import EolFindingColumns
 
@@ -66,13 +65,14 @@ async def summary(request: Request, zone: str = Query("", max_length=40), source
     else:                                         # устройство может входить в несколько зон: общий итог считается отдельно, без повторов
         z = await _distinct_hosts(db, sids)
     unknown = int((await db.execute(select(func.count()).select_from(EolFinding).where(EolFinding.source_id.in_(sids), EolFinding.status == "unknown"))).scalar_one())
-    und_q = select(func.count(), func.coalesce(func.sum(EolFinding.hosts_active), 0)).where(EolFinding.source_id.in_(sids), EolFinding.kind == "os", EolFinding.status == R.UNDETERMINED, EolFinding.hosts_active > 0)
-    if zone:                                                  # в зоне — по устройствам зоны
-        zu = [(f, na) for f, _n, na in await R.zone_findings(db, sids, zone, q="", kind="os", product="", publisher="", severity="", status=R.UNDETERMINED) if na > 0]
-        os_undetermined = {"items": len(zu), "devices": sum(na for _f, na in zu)}
+    if zone:
+        zu = await R.zone_findings(db, sids, zone, q="", kind="os", product="", publisher="", severity="", status=R.UNDETERMINED)
+        n_und = sum(1 for _f, _n, na in zu if na > 0)
     else:
-        n_und, dev_und = (await db.execute(und_q)).one()
-        os_undetermined = {"items": int(n_und), "devices": int(dev_und)}
+        n_und = await db.scalar(select(func.count()).select_from(EolFinding).where(
+            EolFinding.source_id.in_(sids), EolFinding.kind == "os", EolFinding.status == R.UNDETERMINED, EolFinding.hosts_active > 0))
+    dev_und = (await R.affected_hosts(db, sids, {}, bucket=R.UNDETERMINED, zone=zone, limit=0))["total"] if n_und else 0
+    os_undetermined = {"items": n_und, "devices": dev_und}
     states = {st.source_id: st for st in (await db.execute(select(EolState).where(EolState.source_id.in_(sids)))).scalars()}
     soon = int(cfg.soon_days)
     current = {}
@@ -144,30 +144,16 @@ async def products(q: str = Query("", max_length=200), category: str = Query("",
 @router.get("/products/{name}")
 async def product(name: str, su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Продукт: ветки с датами поддержки (как их публикует endoflife.date), состояние на сегодня, что из этого есть в инфраструктуре."""
-    p = await db.get(EolProduct, name)
-    if p is None:
+    result = await E.product_card(db, [s.id for s in srcs], name)
+    if result is None:
         raise HTTPException(status_code=404, detail="Продукт не найден в базе EOL")
-    today = date.today()
-    rels = (await db.execute(select(EolRelease).where(EolRelease.product == name).order_by(EolRelease.position))).scalars().all()
-    sids = [s.id for s in srcs]
-    found = {}
-    for f in (await db.execute(select(EolFinding).where(EolFinding.source_id.in_(sids), EolFinding.eol_product == name))).scalars():
-        found.setdefault(f.eol_release, []).append(f)
-    out = []
-    for r in rels:
-        lc = classify(r, p.labels, today)
-        fs = found.get(r.name, [])
-        out.append({"name": r.name, "label": r.label, "codename": r.codename, "release_date": r.release_date, "lts": r.is_lts, "eoas_from": r.eoas_from, "eol_from": r.eol_from, "eoes_from": r.eoes_from,
-                    "discontinued_from": r.discontinued_from, "latest": r.latest_name, "status": lc.status, "status_ru": STATUS_RU.get(lc.status, lc.status), "severity": lc.severity, "condition": lc.condition,
-                    "installed_hosts": sum(f.hosts_active for f in fs), "installed_items": len(fs)})
-    return {"name": p.name, "label": p.label or p.name, "category": p.category, "tags": p.tags, "labels": p.labels, "links": p.links, "identifiers": p.identifiers, "aliases": p.aliases, "releases": out,
-            "updated_at": p.updated_at}
+    return result
 
 
 # ------------------------------------------------------------------------------------------------ EOL в инфраструктуре
 @router.get("/infra")
 async def infra(q: str = Query("", max_length=200), kind: str = Query("", pattern=r"^(app|os)?$"), product: str = Query("", max_length=120), publisher: str = Query("", max_length=200),
-                severity: str = Query("", pattern=r"^(critical|high|warning)?$"), status: str = Query("", pattern=r"^(eol|extended|upcoming|unknown|undetermined)?$"), zone: str = Query("", max_length=40),
+                severity: str = Query("", pattern=r"^(critical|high|warning)?$"), status: str = Query("", pattern=r"^(eol|extended|upcoming|unknown|undetermined|problems)?$"), zone: str = Query("", max_length=40),
                 source_id: str = Query("", max_length=40), all_hosts: bool = False, sort: str = Query("hosts", pattern=r"^(hosts|severity|eol_from|title|release|source)$"), desc: bool = True,
                 offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope),
                 db: AsyncSession = Depends(get_db), columns: EolFindingColumns = Depends()):
@@ -195,6 +181,18 @@ async def infra_hosts(source_id: str = Query(..., max_length=40), kind: str = Qu
     out = await R.finding_hosts(db, sid, kind, subject, version, q=q, zone=zone, active_only=not all_hosts, offset=offset, limit=limit, sort=sort, desc=desc)
     await attach_owners(db, out["items"], source_id=sid, pd=su.is_analyst)
     return out
+
+
+@router.get("/infra/affected")
+async def affected(bucket: R.HostBucket = "", product: str = Query("", max_length=120), release: str = Query("", max_length=120),
+                   q: str = Query("", max_length=200), zone: str = Query("", max_length=40),
+                   offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                   sort: R.FindingHostSort = "name", desc: bool = False,
+                   su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
+    if bool(bucket) == bool(product) or (release and not product):
+        raise HTTPException(status_code=422, detail="Выберите показатель EOL или продукт")
+    return await R.affected_hosts(db, [s.id for s in srcs], _names(srcs), bucket=bucket, product=product,
+                                  release=release, zone=zone, q=q, sort=sort, desc=desc, offset=offset, limit=limit)
 
 
 @router.get("/hosts/{source_id}/{host_id}")

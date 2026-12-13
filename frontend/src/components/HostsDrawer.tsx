@@ -53,7 +53,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
   const cardLink = (h: DrawerHost) => h.href === undefined ? (h.source_id ? `/devices?card=${h.source_id}:${h.host_id}` : `/hosts/${h.host_id}`) : h.href;
   const detailClass = filters ? "" : "hide-sm";
   const reportAction = report && { onClick: () => report.onClick(query), disabled: report.disabled || applied !== q.trim() ||
-    (!!filters && (list.initial || list.refreshing || !!list.error)),
+    list.initial || list.refreshing || !!list.error,
     title: report.title ?? "Сформировать отчёт по устройствам этого списка" };
   return (
     <Modal side title={title} lede={lede} onClose={onClose} scrollRef={scroll}>
@@ -70,7 +70,7 @@ export function HostsDrawer({ title, lede, listKey, deps, fetchPage, onClose, ac
       {!!sourceErrors?.length && <div className="alert warn" role="status"><div className="alert-body">Данные получены не из всех источников.
         <ul>{sourceErrors.map((reason) => <li key={reason}>{reason}</li>)}</ul></div></div>}
       {list.initial ? <SkelRows rows={8} cols={5} /> : !list.items.length ? <Empty icon="monitor" title="Устройств нет">{applied ? "По этому запросу в списке ничего не найдено." : "По этим условиям устройств не найдено."}</Empty> : (
-        <div className={filters ? "table-scroll flat" : undefined} role={filters ? "region" : undefined} aria-label={filters ? "Список компьютеров" : undefined} tabIndex={filters ? 0 : undefined}>
+        <div className="table-scroll flat" role="region" aria-label="Список компьютеров" tabIndex={0}>
         <table className="table compact virt">
           <thead><tr>{th("name", "Компьютер")}{hasState && th("online", "Состояние")}{withVersions && th("app_version", "Установленная версия", "", "Если версий несколько, используется наименьшая")}{showOs && th("os", "ОС", detailClass)}
             {th("group", multiSource && !filters ? "Группа и зоны" : "Группа KSC", detailClass)}

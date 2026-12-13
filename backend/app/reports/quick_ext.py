@@ -15,7 +15,8 @@ from ..vdb import match as M
 from ..vdb.normalize import SEV_RANK, SEV_RU
 from ..vdb.plan import EOL_NAMES, PlanFilters, plan_page
 from ..vdb.classify import CATEGORY_RU
-from ..vdb.search import CatalogFilters, catalog_query, version_matches
+from ..vdb.sources import INFO
+from ..vdb.search import CatalogFilters, catalog_query, product_findings, version_matches
 from . import audit
 from .quick import Ctx, col, metric, apply_scope, host_part, scope_conditions, scope_notes
 
@@ -63,7 +64,7 @@ async def _build_plan(ctx: Ctx, f: PlanFilters) -> dict:
             for r in batch["items"]:
                 rows.append({**r, "eol_state": (r["eol"] or {}).get("status_ru", ""), "version_list": ", ".join(v["version"] for v in r["versions"])})
     conditions = [{"label": "Источник KSC", "text": ctx.source_name}]
-    for key, title in {"q": "Продукт", "version": "Затронутая версия", "vulns_min": "Уязвимостей от", "vulns_max": "Уязвимостей до",
+    for key, title in {"product_key": "Ключ продукта", "q": "Продукт", "version": "Затронутая версия", "vulns_min": "Уязвимостей от", "vulns_max": "Уязвимостей до",
                        "kev_min": "В KEV от", "kev_max": "В KEV до", "hosts_min": "Компьютеров от", "hosts_max": "Компьютеров до"}.items():
         if (value := getattr(f, key)) is not None and value != "":
             conditions.append({"label": title, "text": str(value)})
@@ -135,7 +136,25 @@ def summarize_hosts(out: list[dict]) -> list[dict]:
     return host_rows
 
 
+async def _build_sources(ctx: Ctx, keys: list[str]) -> dict:
+    async with ctx.sm() as db:
+        by_key = {r.key: r for r in await db.scalars(select(VdbSource).where(VdbSource.key.in_(keys)))}
+    records = [by_key[key] for key in dict.fromkeys(keys) if key in by_key]
+    status = {"ok": "Загружен", "running": "Идёт загрузка", "error": "Ошибка"}
+    rows = [{"title": INFO[r.key]["title"], "status": status.get(r.status, "Не загружался") if r.enabled else "Выключен",
+             "last_ok_at": r.last_ok_at, "records": r.records,
+             "duration": round(r.last_duration_ms / 1000, 1) if r.last_duration_ms is not None else None}
+            for r in records]
+    return {"title": "Источники базы уязвимостей", "conditions": [],
+            "metrics": [metric("sources", "Источников", len(rows))], "notes": [], "severity": None,
+            "tables": [{"id": "vdb_sources", "title": "Источники и обновление", "rows": rows,
+                        "columns": [col("title", "Источник"), col("status", "Состояние"), col("last_ok_at", "Последняя загрузка (UTC)", "date"),
+                                    col("records", "Записей", "num"), col("duration", "Длительность, с", "num")]}]}
+
+
 async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
+    if ctx.sm is not None and p.get("source_keys") is not None:
+        return await _build_sources(ctx, p["source_keys"])
     if ctx.sm is None or ctx.source_id is None:
         raise KscError("params", "Отчёт по внешним базам недоступен: нет доступа к локальной базе уязвимостей")
     if p.get("plan_filters") is not None:
@@ -160,18 +179,21 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             if criteria.findings_order and keys:
                 fp = VdbFindingProduct
                 stmt = select(fp.vuln_key, fp.name).where(fp.source_id == ctx.source_id, fp.vuln_key.in_(keys)).order_by(fp.vuln_key, fp.name)
+                if criteria.product_key:
+                    stmt = stmt.where(fp.product_key == criteria.product_key)
                 for key, name in await db.execute(stmt):
                     products.setdefault(key, []).append(name)
+            scoped = await product_findings(db, ctx.source_id, criteria.product_key, keys)
             catalog_rows = [{"key": v.vuln_key, "title": v.title, "severity": SEV_RU[next((k for k, rank in SEV_RANK.items() if rank == v.sev_rank), "")],
                              "score": v.score, "software": "; ".join(products.get(v.vuln_key, [])) if criteria.findings_order else v.products_text,
                              "sources": v.sources, "published": v.published, "first_seen_at": f.first_seen_at if f is not None else None,
-                             "status": M.STATUS_RU.get(f.status, f.status) if f is not None else "Не найдено",
-                             "installs": f.installs if f is not None else None} for v, f in matches]
+                             "status": M.STATUS_RU.get(found.status, found.status) if (found := scoped.get(v.vuln_key, f)) is not None else "Не найдено",
+                             "installs": found.installs if found is not None else None} for v, f in matches]
         if p.get("all_known"):              # отчёт по зоне: все известные находки источника (оценка по каталогу), без выбора уязвимостей
             keys = list((await db.execute(select(VdbFinding.vuln_key).where(VdbFinding.source_id == ctx.source_id))).scalars().all())
         if missing:
             notes.append(f"В локальной базе нет уязвимости с идентификатором: {', '.join(missing)}. Обновите базу (Администрирование → База уязвимостей) или проверьте идентификатор.")
-        if pkeys:
+        if pkeys and not p.get("vuln_keys") and criteria is None:
             sel = [x for x in prods if x.key in set(pkeys)]
             keys = sorted(set(keys) | {a.vuln_key for a in await M.reverse_affected(db, sel, maps)})
         affs = await M.affected_for(db, keys)
@@ -184,7 +206,12 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             for row in catalog_rows:
                 if products := products_by_key.get(row["key"]):
                     row["software"] = "; ".join(sorted(products))
-        matches = [m for m in M.matches_from(matcher, affs) if m.status in want and (not pkeys or m.product_key in set(pkeys))]
+        product_selection = set(pkeys)
+        if criteria and criteria.product_key:
+            product_selection = {criteria.product_key} if not pkeys else product_selection & {criteria.product_key}
+        filter_products = bool(pkeys or criteria and criteria.product_key)
+        matches = [m for m in M.matches_from(matcher, affs)
+                   if m.status in want and (not filter_products or m.product_key in product_selection)]
         meta = {v.vuln_key: v for i in range(0, len(keys), 400) for v in (await db.execute(select(VdbVuln).where(VdbVuln.vuln_key.in_(keys[i:i + 400])))).scalars().all()}
         states = {s.key: s for s in (await db.execute(select(VdbSource))).scalars().all()}
         aff_ids: dict[str, set[str]] = {}
@@ -261,6 +288,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
              ("программы: " + ", ".join(x.name for x in prods if x.key in set(pkeys))[:300]) if pkeys else "—"},
              {"label": "Источники сведений", "text": ", ".join(f"{k.upper()} (обновлено {s.last_ok_at:%d.%m.%Y %H:%M} UTC)" for k, s in sorted(states.items()) if s.enabled and s.last_ok_at) or "локальная база пуста — загрузите источники"},
              {"label": "Статусы сопоставления", "text": ", ".join(M.STATUS_RU[s] for s in M.AFFECTED if s in want)}]
+    if keys and pkeys:
+        conds.append({"label": "Уязвимости", "text": ", ".join(keys[:10])})
     conds += scope_conditions(p, ctx)
     if p.get("min_severity"):
         conds.append({"label": "Опасность не ниже", "text": SEV_RU[p["min_severity"]]})

@@ -195,7 +195,7 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         descr_ids = sorted(eligible.intersection(descr_ids) if descr_ids else eligible)
         if len(descr_ids) > 5000:
             raise KscError("too_many_rows", f"Уязвимостей в выборке {len(descr_ids)}. Уточните фильтры до 5 000 уязвимостей.")
-    unidentified_product = bool(p.get("describe_hosts") and V.PRODUCT_NOT_IDENTIFIED in names)
+    unidentified_product = V.PRODUCT_NOT_IDENTIFIED in names
     if unidentified_product:
         names = [name for name in names if name != V.PRODUCT_NOT_IDENTIFIED]
     if p.get("describe_products"):
@@ -219,10 +219,10 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         raw = []
     else:
         extra_scope = {}
-        if p.get("describe_hosts") or p.get("describe_products"):
-            extra_scope["cve_like"] = p.get("cve_like") or ""
-        if p.get("describe_hosts"):
-            extra_scope["product_like"] = p.get("product_like") or ""
+        if p.get("cve_like"):
+            extra_scope["cve_like"] = p["cve_like"]
+        if p.get("product_like") and not p.get("describe_products"):
+            extra_scope["product_like"] = p["product_like"]
         if unidentified_product:
             extra_scope["unidentified_product"] = True
         # В списках компьютеров и программ опасность относится к группе обнаружений.
@@ -247,10 +247,11 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         used = [r for r in used if needle(*(hosts[int(r["host_id"])][k] for k in ("name", "fqdn", "ip")))]
     if gneedle:
         used = [r for r in used if gneedle(hosts[int(r["host_id"])]["group"])]
-    pneedle = matcher(p.get("product_like"))
-    if pneedle and not (p.get("describe_hosts") or p.get("describe_products")):
-        used = [r for r in used if pneedle(r.get("product") or r.get("app_name") or "")]
     names = await V.names_for(client, sorted({int(r["descr_id"]) for r in used}))
+    if find := any_field(p.get("finding_search")):
+        used = [r for r in used if find(r.get("kla_id"), r.get("product"), r.get("app_name"), r.get("product_version"), r.get("app_version"),
+                                      *names.get(int(r["descr_id"]), {}).get("cve", []),
+                                      *(f"KB{k}" if k.isdigit() else k for k in names.get(int(r["descr_id"]), {}).get("kb", [])))]
     rows: list[dict] = []
     for r in used:
         hr = hosts[int(r["host_id"])]
@@ -292,6 +293,8 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     conds = [{"label": "Что проверено", "text": ("уязвимости: " + (", ".join(cves) if cves else ", ".join(sel[:10]) or "выбранные") if descr_ids else
                                              "уязвимые программы: " + (", ".join(sorted({r['product'] for r in rows})[:10]) or "выбранные") if p.get("vp_ids") or p.get("product_names") else
                                              f"все действующие уязвимости на выбранных компьютерах ({len(p.get('host_ids') or [])})")}]
+    if search := p.get("finding_search"):
+        conds.append({"label": "Поиск обнаружений", "text": search})
     if p.get("severity"):
         group_severity = p.get("describe_hosts") or p.get("describe_products")
         conds.append({"label": "Опасность хотя бы одного обнаружения" if group_severity else "Опасность", "text": SEV_RU[p["severity"]]})
@@ -525,6 +528,8 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                 ext, info = await host_ext_items(db, client, ctx.source_id, hid, soft=soft_by.get(hid, []))
                 ext_info = ext_info or info
                 rows_h = HV.merge(ksc, ext)                          # отсортирован: самые важные первыми
+                if filters := p.get("host_vuln_filters"):
+                    rows_h = HV.filter_rows(rows_h, **filters)
                 host_vc[hid] = Counter(x["severity"] for x in rows_h)
                 vsev.update(host_vc[hid])
                 vtotal += len(rows_h)
@@ -683,6 +688,16 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         tables.append({"id": "hardware", "title": "Аппаратная часть", "columns": [col("host", "Компьютер"), col("line", "Сводка"), col("cores", "Ядер CPU", "num"), col("ram_mb", "ОЗУ, МБ", "num"),
                                                                               col("disk_total_gb", "Диски, ГБ", "num"), col("virtual", "Виртуальная машина"), col("problems", "Недостаточно ресурсов")], "rows": hw_rows,
                        "note": "Данные инвентаризации Агента. «Нет данных» — Агент не передал сведения; это не означает отсутствия оборудования."})
+    if filters := p.get("host_vuln_filters"):
+        for key, label in (("product", "Программа"), ("version", "Версия"), ("q", "Поиск")):
+            if value := filters.get(key):
+                conds.append({"label": label, "text": value})
+        if severity := filters.get("severity"):
+            conds.append({"label": "Критичность", "text": HV.SEV_RU[severity]})
+        if verdict := filters.get("verdict"):
+            conds.append({"label": "Источник обнаружения", "text": "Подтверждено KSC" if verdict == "confirmed_ksc" else "Только внешние базы"})
+        if filters.get("kev_only"):
+            conds.append({"label": "CISA KEV", "text": "Только записи из каталога эксплуатируемых уязвимостей"})
     sev = None
     if avail["vulns"] and not ext_missing:
         sev = {"title": "Компьютеры по наивысшему уровню опасности (сумма = затронуто компьютеров)",
@@ -974,7 +989,7 @@ async def build(kind: str, client: SourceClient, params: dict, ctx: Ctx) -> dict
 
 # Таблицы, которые входят только в подробный отчёт: построчные перечни (обнаружения, компьютеры, устройства, события). В кратком остаются сводные таблицы и показатели.
 DETAIL_TABLES = {"quick_vulns": {"rows", "hosts"}, "quick_extvulns": {"rows", "hosts"}, "quick_hosts": {"hosts", "protection", "software", "vulns", "vulns_groups", "eol", "events", "hardware"}, "quick_protection": {"hosts"}, "quick_events": {"rows", "hosts"},
-                 "quick_eol": {"devices"}, "quick_devices": {"devices"}, "quick_overview": {"hosts"}, "quick_pentest": {"hosts", "ports", "hits", "skipped"}, "quick_hunt": {"coverage"}, "quick_bi": {"rows"}, "quick_catalog": {"rows"}, "quick_hier": {"rows"}, "quick_ad": {"rows"}, "quick_adaudit": {"rows"}, "quick_admin": {"rows"}, "quick_inv": {"rows"}, "quick_employee_protection": {"rows"}}
+                 "quick_eol": {"devices", "hosts"}, "quick_devices": {"devices"}, "quick_overview": {"hosts"}, "quick_pentest": {"hosts", "ports", "hits", "skipped"}, "quick_hunt": {"coverage"}, "quick_bi": {"rows"}, "quick_catalog": {"rows"}, "quick_hier": {"rows"}, "quick_ad": {"rows"}, "quick_adaudit": {"rows"}, "quick_admin": {"rows"}, "quick_inv": {"rows"}, "quick_employee_protection": {"rows"}}
 
 
 def shape(kind: str, doc: dict, p: dict) -> dict:

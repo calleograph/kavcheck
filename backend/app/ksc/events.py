@@ -113,6 +113,8 @@ def where(*, days: int, types: list[str], host_id: int | None, qtext: str, threa
     params: dict = {"hours": days * 24}
     if event_ids:
         parts.append(f"e.nId IN ({q.ids_list(event_ids[:5000])})")
+    if (columns or {}).get("linked_only"):
+        parts.append("e.nHostId IS NOT NULL")
     if host_id:
         parts.append("e.nHostId = %(host)s")
         params["host"] = int(host_id)

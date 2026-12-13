@@ -45,7 +45,7 @@ def search_condition(text: str, sids: list[uuid.UUID]):
 async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict, *, q: str = "", zone: str = "", os_q: str = "", user_q: str = "", group_q: str = "", eol: str = "",
                        all_hosts: bool = False, show_service: bool = False, sort: str = "name", desc: bool = False, offset: int = 0, limit: int = 50, now: datetime | None = None,
                        history_limit: int | None = 50, ip: str = "", connected_from: str | None = None, connected_to: str | None = None,
-                       week_min: int | None = None, week_max: int | None = None, critical_min: int | None = None, critical_max: int | None = None) -> dict:
+                       week_min: int | None = None, week_max: int | None = None, critical_min: int | None = None, critical_max: int | None = None, host_id: int | None = None, host_matches=None) -> dict:
     """Страница устройств. Отбор и сортировка — по подготовленным данным зон (индексы PostgreSQL); итоги EOL и пользователи читаются только для устройств страницы, а не агрегируются по всему источнику."""
     now = now or datetime.now(timezone.utc)
     cut = now - WEEK
@@ -61,6 +61,10 @@ async def list_devices(db: AsyncSession, sids: list[uuid.UUID], src_names: dict,
     os_text = os_display(H)
     use_eol = bool(eol) or sort == "eol" or critical_min is not None or critical_max is not None
     conditions = [e for e in (sc, any_of(os_q, H.os, os_text), any_of(group_q, H.data["group"].as_string())) if e is not None]
+    if host_matches is not None:
+        conditions.append(tuple_(H.source_id, H.host_id).in_(host_matches))
+    if host_id is not None:
+        conditions.append(H.host_id == host_id)
     if ranges := addresses(ip):
         conditions.append(or_(*(H.ip_num.between(t.lo, t.hi) for t in ranges)))
     first, stop = connected_bounds(connected_from, connected_to)
