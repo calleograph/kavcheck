@@ -6,6 +6,16 @@ import { TagInput } from "./ui";
 import { useZones } from "./ZoneBits";
 
 export const MAX_REPORT_VULNS = 300;
+type Checked = NonNullable<QuickDoc["checked"]>[number];
+const computers = (n: number) => `${num(n)} ${plural(n, "компьютер", "компьютера", "компьютеров")}`;
+
+/** Короткий ответ по одной уязвимости. «Не найдена» — только когда данных для такого вывода достаточно. */
+function verdict(r: Checked): [string, string] {
+  if (r.hosts) return [computers(r.hosts), "hit"];
+  if (!r.known) return ["нет в локальной базе", "unknown"];
+  if (r.status_ru.startsWith("Не входит")) return ["вне условий отчёта", ""];
+  return r.status_ru.startsWith("Компонент Windows") ? ["мало данных", "unknown"] : ["не найдена", ""];
+}
 
 /** Уязвимости отчёта: по одной через «+» или сразу списком из письма, бюллетеня, таблицы. У каждой — результат проверки в выбранной области. */
 export function VulnList({ value, checked, busy, onChange }: { value: string[]; checked: QuickDoc["checked"]; busy: boolean; onChange: (ids: string[]) => void }) {
@@ -25,21 +35,24 @@ export function VulnList({ value, checked, busy, onChange }: { value: string[]; 
   };
   return (
     <fieldset className="rs-block">
-      <legend>Уязвимости{value.length ? ` · ${num(value.length)}` : ""}</legend>
+      <legend>1. Какие уязвимости{value.length ? ` · ${num(value.length)}` : ""}</legend>
       {value.length > 0 && <ul className="rs-list" aria-label="Уязвимости отчёта">{value.map((v) => {
-        const r = result.get(v);
+        const r = result.get(v); const [answer, tone] = r ? verdict(r) : [busy ? "проверяем…" : "", ""];
+        const by = r ? ([["Kaspersky", r.by_ksc], ["внешние базы", r.by_ext], ["снимок Windows", r.by_win]] as [string, number][]).filter(([, n]) => n) : [];
         return <li key={v}>
-          <span className="rs-main"><b className="mono">{v}</b>{r?.title && <span className="muted" title={r.title}>{r.title}</span>}</span>
-          <span className={`rs-res ${r?.hosts ? "hit" : r && !r.known ? "unknown" : ""}`}>{r ? (r.hosts ? `${num(r.hosts)} ${plural(r.hosts, "компьютер", "компьютера", "компьютеров")}` : !r.known ? "нет в локальной базе" : r.status_ru === "Не входит в условия отчёта" ? "вне условий отчёта" : "не найдена") : busy ? "проверяем…" : ""}</span>
+          <span className="rs-cell"><span className="rs-main"><b className="mono">{v}</b>{r?.title && <span className="muted" title={r.title}>{r.title}</span>}</span>
+            {by.length > 0 && <span className="rs-by">Чем найдено: {by.map(([who, n]) => `${who} — ${num(n)}`).join(", ")}</span>}
+            {r?.note && <span className="rs-by">{r.note}</span>}</span>
+          <span className={`rs-res ${tone}`}>{answer}</span>
           <button type="button" className="rs-x" aria-label={`Убрать ${v}`} title="Убрать из отчёта" onClick={() => { onChange(value.filter((x) => x !== v)); input.current?.focus(); }}><Icon name="close" size={14} /></button>
         </li>; })}</ul>}
       <div className="rs-add">
-        <input ref={input} value={text} autoFocus={!value.length} aria-label="Добавить уязвимость" aria-describedby={id} placeholder={value.length ? "Ещё одна уязвимость или список" : "CVE-2024-3094 — или вставьте список целиком"} className="mono"
+        <input ref={input} value={text} autoFocus={!value.length} aria-label="Добавить уязвимость" aria-describedby={id} placeholder={value.length ? "Ещё номер" : "CVE-2024-3094 или 2024-3094"} className="mono"
           onChange={(e) => { setText(e.target.value); setNote(""); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim()) add(text); } }}
           onPaste={(e) => { const t = e.clipboardData.getData("text"); if (vulnIds(t).length > 1) { e.preventDefault(); add(t); } }} />
         <button type="button" className="btn" disabled={!text.trim()} onClick={() => add(text)}><Icon name="plus" size={16} />Добавить</button>
       </div>
-      <p id={id} className="muted small" role="status">{note || "CVE, БДУ, GHSA. Из вставленного текста идентификаторы выбираются сами."}</p>
+      <p id={id} className="muted small" role="status">{note || "CVE, БДУ, GHSA. Можно вставить письмо целиком: номера найдутся сами."}</p>
     </fieldset>
   );
 }
@@ -47,15 +60,15 @@ export function VulnList({ value, checked, busy, onChange }: { value: string[]; 
 export interface Area { nets: string[]; zones: string[]; host_ids: number[] }
 
 /** Где проверить: подсети, зоны ответственности и компьютеры складываются; ничего не выбрано — весь источник. */
-export function AreaFields({ value, hostNames, result, sourceId, onChange }: { value: Area; hostNames: Record<number, string>; result: QuickDoc["area"]; sourceId?: string; onChange: (patch: Partial<Area>, names?: Record<number, string>) => void }) {
+export function AreaFields({ value, hostNames, result, sourceId, step, onChange }: { value: Area; step?: boolean; hostNames: Record<number, string>; result: QuickDoc["area"]; sourceId?: string; onChange: (patch: Partial<Area>, names?: Record<number, string>) => void }) {
   const zones = useZones() ?? [];
   const empty = !value.nets.length && !value.zones.length && !value.host_ids.length;
   return (
     <fieldset className="rs-block">
-      <legend>Где проверить</legend>
+      <legend>{step ? "2. Где проверить" : "Где проверить"}</legend>
       <p className="muted small">{empty ? "Весь источник KSC. Чтобы сузить, добавьте подсети, зоны или компьютеры." : "В отчёт входят компьютеры, которые подходят хотя бы под одно из условий."}</p>
       <div className="rs-grid">
-        <div className="field">Подсети и адреса<TagInput value={value.nets} onChange={(nets) => onChange({ nets })} label="Подсети и адреса" placeholder="192.0.2.0/24, 192.0.2.10-50" /></div>
+        <div className="field">Подсети и адреса<TagInput value={value.nets} onChange={(nets) => onChange({ nets })} label="Подсети и адреса" placeholder="192.0.2.0/24" /></div>
         {zones.length > 1 && <div className="field">Зоны ответственности
           <div className="tag-input">
             {value.zones.map((z) => { const name = zones.find((x) => x.id === z)?.name ?? z; return <span key={z} className="tag">{name}<button type="button" aria-label={`Убрать ${name}`} onClick={() => onChange({ zones: value.zones.filter((x) => x !== z) })}><Icon name="close" size={12} /></button></span>; })}
@@ -66,7 +79,7 @@ export function AreaFields({ value, hostNames, result, sourceId, onChange }: { v
       </div>
       {!!result?.length && <ul className="rs-list" aria-label="Результат по области">{result.map((a, i) => <li key={i}>
         <span className="rs-main"><b>{a.area}</b><span className="muted">{a.kind}</span></span>
-        <span className={`rs-res ${a.hosts ? "hit" : ""}`}>{a.hosts ? `${num(a.hosts)} ${plural(a.hosts, "компьютер", "компьютера", "компьютеров")}, уязвимостей ${num(a.vulns)}` : "находок нет"}</span></li>)}</ul>}
+        <span className={`rs-res ${a.hosts ? "hit" : ""}`}>{a.hosts ? `${computers(a.hosts)}, уязвимостей ${num(a.vulns)}` : "находок нет"}</span></li>)}</ul>}
     </fieldset>
   );
 }

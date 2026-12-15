@@ -20,6 +20,7 @@ import { useToast } from "../components/Toast";
 import { maskMatcher } from "../mask";
 import { Empty, HiddenNote, PageHead, Segmented, SevCounts, SkelRows, SortTh, Tabs, BackLink } from "../components/ui";
 import { fmt, fmtDate, num } from "../util";
+import { CheckFromSearch, useVulnCheck, type VulnCheck } from "../components/VulnCheck";
 import WindowsVulns from "./WindowsVulns";
 import { itemSummary } from "./AuditBuilder";
 
@@ -28,7 +29,7 @@ type Report = { kind: QuickKind; title: string; lede?: string; params: Record<st
 type Sev = "" | "critical" | "high" | "warning";
 const SEV_OPTS: [Sev, string][] = [["", "Все"], ["critical", "Критические"], ["high", "Высокие"], ["warning", "Предупреждения"]];
 const VULN_FIX: Record<string, string> = { available: "Доступно", unavailable: "Сведений нет" };
-const VULN_COLUMNS: Record<string, string> = { software: "Затронутая программа", fix: "Исправление", hosts_min: "Компьютеров от", hosts_max: "Компьютеров до",
+const VULN_COLUMNS: Record<string, string> = { software: "Затронутая программа", fix: "Исправление", hosts_min: "Затронуто компьютеров от", hosts_max: "Затронуто компьютеров до",
   detections_min: "Обнаружений от", detections_max: "Обнаружений до" };
 const HOST_COLUMNS: ColumnFilter[] = [
   { key: "host_os", label: "Операционная система" },
@@ -81,10 +82,11 @@ export default function VulnsPage({ ctx }: { ctx: Ctx }) {
   useEffect(() => { if (needsEol && ctx.current) api.eol.summary("", ctx.all ? "" : ctx.current.id).then(setEol).catch(() => setEol(null)); }, [ctx.current?.id, ctx.all, needsEol]);
   const eolOn = !!eol?.base.include_in_analytics;                 // EOL включён в аналитику — отдельный тип записей рядом с CVE, без двойного подсчёта
   const eolN = eol ? eol.findings.eol + eol.findings.extended + eol.findings.upcoming + (eol.os_undetermined?.items ?? 0) : 0;
+  const check = useVulnCheck(ctx);
   const kind: "all" | "cve" | "eol" = eolOn && sp.get("type") !== "cve" && !sp.get("descr_id") ? type : "cve";
   return (
     <section>
-      <PageHead title="Уязвимости" lede="Уязвимости программ по данным KSC, оценка компонентов Windows по бюллетеням Microsoft и проверки версий." />
+      <PageHead title="Уязвимости" lede="Что Kaspersky нашёл на компьютерах. Чтобы узнать, кого затрагивают конкретные CVE, и выбрать подсети или зоны, нажмите «Проверить уязвимости».">{check.button}</PageHead>
       <Tabs scrollable label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); return p; })}
         items={[{ id: "list", label: "Уязвимости" }, { id: "products", label: "Уязвимые программы" }, { id: "hosts", label: "Компьютеры" }, { id: "windows", label: "Компоненты Windows" }, { id: "checks", label: "Проверки версий" }]} />
       {tab === "windows" ? (ctx.sourcesReady ? <WindowsVulns key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <SkelRows rows={5} cols={7} />) : !ctx.current ? <NoSource ctx={ctx} /> : <>
@@ -92,9 +94,10 @@ export default function VulnsPage({ ctx }: { ctx: Ctx }) {
         <span className="muted small">EOL — окончание поддержки программы или ОС; это отдельный тип проблем, он не входит в число CVE.</span></div>}
       {kind === "eol" && <div className="vdb-eol"><h3 className="h3">Поддержка программ и ОС</h3><EolList key={ctx.all ? "all" : ctx.current.id} ctx={ctx} sourceId={ctx.all ? "" : ctx.current.id} /></div>}
       {kind !== "eol" && <>
-      {tab === "list" ? <ListView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : tab === "hosts" ? <HostsView key={sp.get("source_id") ?? (ctx.all ? "all" : ctx.current?.id)} ctx={ctx} /> : tab === "products" ? <ProductsView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <ChecksView ctx={ctx} />}
+      {tab === "list" ? <ListView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} check={check} /> : tab === "hosts" ? <HostsView key={sp.get("source_id") ?? (ctx.all ? "all" : ctx.current?.id)} ctx={ctx} /> : tab === "products" ? <ProductsView key={ctx.all ? "all" : ctx.current?.id} ctx={ctx} /> : <ChecksView ctx={ctx} />}
       </>}
       </>}
+      {check.panel}
     </section>
   );
 }
@@ -232,7 +235,7 @@ function drawerReport(filters: Record<string, string | number | boolean | undefi
 }
 
 /** Список уязвимостей KSC (KLA/CVE): найти новую CVE, выбрать одну или несколько записей и сразу получить отчёт о затронутых компьютерах. */
-function ListView({ ctx }: { ctx: Ctx }) {
+function ListView({ ctx, check }: { ctx: Ctx; check: VulnCheck }) {
   const sid = ctx.current?.id ?? "";
   const scope = ctx.all ? "all" : sid;
   const vkey = (v: VulnDescr) => ref(v.source_id ?? sid, v.descr_id);
@@ -292,9 +295,9 @@ function ListView({ ctx }: { ctx: Ctx }) {
           <label className="field">Исправление<select value={values.fix ?? ""} onChange={(e) => setColumn("fix", e.target.value)}>
             <option value="">Все</option>{Object.entries(VULN_FIX).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select></label>
-          <FilterRange label="Компьютеров" type="number" min={0} from={values.hosts_min ?? ""} to={values.hosts_max ?? ""}
+          <FilterRange label="Затронуто компьютеров" type="number" min={0} from={values.hosts_min ?? ""} to={values.hosts_max ?? ""}
             onFrom={(v) => setColumn("hosts_min", v)} onTo={(v) => setColumn("hosts_max", v)} />
-          <FilterRange label="Обнаружений" type="number" min={0} from={values.detections_min ?? ""} to={values.detections_max ?? ""}
+          <FilterRange label="Обнаружений (компьютер × программа)" type="number" min={0} from={values.detections_min ?? ""} to={values.detections_max ?? ""}
             onFrom={(v) => setColumn("detections_min", v)} onTo={(v) => setColumn("detections_max", v)} />
           <label className="check"><input type="checkbox" className="switch" checked={all} onChange={(e) => setAll(e.target.checked)} />Учитывать давно не подключавшиеся устройства</label>
         </>}
@@ -308,12 +311,14 @@ function ListView({ ctx }: { ctx: Ctx }) {
           disabled: !list.total || list.refreshing || !!list.error || values !== columns || q !== applied,
           title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по всем найденным уязвимостям: затронутые компьютеры без повторов" } : null} />
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
+      <CheckFromSearch text={applied} min={1} check={check} />
+      <p className="muted small table-note">Одна строка — запись Kaspersky (KLA). Под одним кодом бывает несколько CVE, поэтому «Затронуто компьютеров» относится ко всей записи.</p>
       <div id="vuln-list-table" className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
         {list.initial ? <SkelRows cols={6} /> : (
           <table className="table virt">
             <thead><tr><CheckAll all={sel.allOf(ids)} some={sel.someOf(ids)} onToggle={() => sel.toggleMany(ids)} /><ExpandTh />
               <SortTh k="name" label="Уязвимость" sort={sort} desc={desc} onSort={onSort} /><SortTh k="risk" label="Опасность" sort={sort} desc={desc} onSort={onSort} /><SortTh k="products" label="Программы" sort={sort} desc={desc} onSort={onSort} className="hide-sm" />
-              <SortTh k="hosts" label="Компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><SortTh k="patchable" label="Исправление" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th><span className="sr-only">Действия</span></th></tr></thead>
+              <SortTh k="hosts" label="Затронуто компьютеров" sort={sort} desc={desc} onSort={onSort} className="num" /><SortTh k="total" label="Обнаружений" sort={sort} desc={desc} onSort={onSort} className="num hide-sm" /><SortTh k="patchable" label="Исправление" sort={sort} desc={desc} onSort={onSort} className="hide-sm" /><th><span className="sr-only">Действия</span></th></tr></thead>
             <VirtualRows group list={list} colSpan={9} estimate={58} row={(v) => (
               <>
                 <tr className={sel.has(vkey(v)) ? "sel" : ""}>
@@ -323,7 +328,7 @@ function ListView({ ctx }: { ctx: Ctx }) {
                     {v.source && <span className="sub">{v.source}</span>}<span className="sub mono">{v.cve.length ? <CompactList items={v.cve} label="CVE" render={(id) => <VulnId value={id} sourceId={v.source_id ?? sid} />} /> : "без CVE"}</span></td>
                   <td><SeverityButton severity={v.severity} label={`Основание критичности ${v.kla_id}`} open={ex.has(vkey(v))} onClick={() => ex.toggle(vkey(v))}>{v.severity_label}</SeverityButton></td>
                   <td className="small hide-sm"><CompactList items={v.products} label="программы" render={(name) => <button type="button" className="link-btn" onClick={() => ex.toggle(vkey(v))} title="Подробности об уязвимости и затронутых версиях">{name}</button>} /></td>
-                  <td className="num"><CountButton n={v.hosts} onClick={() => setPanel({ row: v })} label="Показать компьютеры с этой уязвимостью" /></td><td className="num hide-sm"><CountButton n={v.total} label="Показать компьютеры и обнаружения" onClick={() => setPanel({ row: v })} /></td>
+                  <td className="num"><CountButton n={v.hosts} onClick={() => setPanel({ row: v })} label="Показать компьютеры с этой уязвимостью" />{v.cve.length > 1 && <span className="sub">на все {num(v.cve.length)} CVE</span>}</td><td className="num hide-sm"><CountButton n={v.total} label="Показать компьютеры и обнаружения" onClick={() => setPanel({ row: v })} /></td>
                   <td className="hide-sm">{v.patchable ? <button className="link-btn" type="button" onClick={() => setPanel({ row: v, patchable: true })}>доступно</button> : <span className="muted small">нет</span>}</td>
                   <td className="actions">{canReport && <button type="button" className="btn mini ghost row-act" title="Отчёт по этой уязвимости: затронутые компьютеры" onClick={() => setReport(reportFor([vkey(v)], `Отчёт по уязвимости ${v.cve[0] ?? v.kla_id}`))}><Icon name="file" size={15} />Отчёт</button>}</td>
                 </tr>

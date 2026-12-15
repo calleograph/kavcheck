@@ -62,6 +62,7 @@ export const BI_VIEWS: [string, string][] = [["owners", "Устройства и
 const SECTIONS: [string, string][] = [["protection", "Состояние защиты"], ["software", "Установленное ПО"], ["vulns", "Уязвимости"], ["eol", "EOL"], ["events", "События безопасности (30 суток)"], ["hardware", "Аппаратная часть"]];
 const FORMATS: [string, string][] = [["xlsx", "Excel (XLSX)"], ["csv", "CSV"], ["pdf", "PDF"], ["html", "HTML для руководства"]];
 const PREVIEW_SHOWN = 60;
+const MAIN_COLS = ["name", "ip", "vuln_key", "found_by", "status_ru", "program", "fix"];      // кто, чем затронут, откуда известно, что делать
 export const LEVELS: [string, string][] = [["critical", "Критические"], ["high", "Высокие"], ["medium", "Средние"], ["low", "Низкие"], ["info", "Информационные"]];
 const SEV_NAMES = LEVELS.map((l) => l[0]);
 /** Начальный выбор из условий страницы. Если уровни не заданы, остаются критические. */
@@ -249,6 +250,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const vulns = (params.vuln_keys as string[] | undefined) ?? [];
   const idle = !!options.vulns && !vulns.length;                     // список уязвимостей пуст: считать нечего
   const [revision, retry] = useState(0);
+  const [howOpen, setHowOpen] = useState(false);                     // не сворачивается при пересчёте после смены столбцов
   const [data, setData] = useState<QuickPreview | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string>("");
@@ -292,10 +294,25 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
     plural(data.total, "источник", "источника", "источников") : params.view === "workplaces" ?
     plural(data.total, "связь", "связи", "связей") : params.view === "devices" ?
     plural(data.total, "устройство", "устройства", "устройств") : plural(data.total, "сотрудник", "сотрудника", "сотрудников")) : null;
-  const cols = (data?.columns ?? []).slice(0, 7);
+  const main = kind === "quick_extvulns" && !extra.columns ? MAIN_COLS.flatMap((k) => data?.columns.find((c) => c.key === k) ?? []) : [];
+  const cols = main.length === MAIN_COLS.length ? main : (data?.columns ?? []).slice(0, 7);
   const showScope = options.scope !== false && !options.zone;
   const zoneCats = (params.categories as string[] | undefined) ?? [];
   const days = Number(params.active_days ?? activityDays);
+  const builder = doc && BUILDABLE.includes(kind) ? <Builder kind={kind} base={base} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} /> : null;
+  const how = doc && <>
+    <dl className="qr-cond">{doc.conditions.map((c) => <div key={c.label}><dt>{c.label}</dt><dd>{c.text}</dd></div>)}</dl>
+    <div className="qr-metrics">{doc.metrics.filter((m) => m !== hosts).map((m) => (
+      <div key={m.key} className="qr-metric" title={m.hint}><b className={m.tone === "danger" ? "bad-text" : ""}>{typeof m.value === "number" ? num(m.value) : m.value}</b><span>{m.label}</span></div>))}</div>
+    {doc.detection_categories && <div className="detection-breakdown"><h3>Виды срабатываний</h3><DetectionDonut categories={doc.detection_categories} /></div>}
+    {doc.severity && doc.severity.levels.some((l) => l.value > 0) && (
+      <div className="qr-sev" aria-label={doc.severity.title}>
+        <div className="qr-sev-bar">{doc.severity.levels.filter((l) => l.value > 0).map((l) => <span key={l.key} className={`qs-${l.key}`} style={{ flexGrow: l.value }} title={`${l.label}: ${l.value} (${l.hint})`} />)}</div>
+        <ul className="qr-sev-legend">{doc.severity.levels.map((l) => <li key={l.key} className={l.value ? "" : "zero"}><span className={`dot-sev qs-${l.key}`} />{l.label}: <b>{num(l.value)}</b></li>)}</ul>
+        <p className="muted small">{doc.severity.title}</p>
+      </div>)}
+    {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
+  </>;
   return (
     <Modal side wide title={title} lede={lede} onClose={onClose}
       footer={canReport ? <div className="qr-actions">
@@ -310,7 +327,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           {!data && <button className="btn mini" onClick={() => retry(n => n + 1)}>Повторить просмотр</button>}</div>}
         {msg && <div className="alert info" role="status">{busy ? <span className="spin accent" /> : <Icon name="check" />}<div className="alert-body">{msg}</div></div>}
         {options.vulns && <VulnList value={vulns} checked={doc?.checked} busy={!data && !err} onChange={(ids) => { setExtra({ ...extra, vuln_keys: ids, search_filters: undefined, product_keys: undefined }); onVulns?.(ids); }} />}
-        {options.area && <AreaFields value={{ nets: [], zones: [], host_ids: [], ...(extra as Partial<Area>) }} hostNames={hostNames} result={doc?.area} sourceId={sourceIds[0]}
+        {options.area && <AreaFields value={{ nets: [], zones: [], host_ids: [], ...(extra as Partial<Area>) }} hostNames={hostNames} result={doc?.area} step={!!options.vulns} sourceId={sourceIds[0]}
           onChange={(patch, names) => { if (names) setHostNames({ ...hostNames, ...names }); setExtra({ ...extra, ...patch }); }} />}
         {!data && !err && !idle && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents || windowsVulns ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
         {data?.unsupported && <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет нужных объектов KSC ({data.unsupported.join(", ")}): отчёт недоступен.</div></div>}
@@ -325,24 +342,15 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
         {options.hier && <HierOptions base={base} params={params} depts={options.hierDepts ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} aside={options.aside} />}
         {options.levels && <SeverityLevels value={(params.levels as string[] | undefined) ?? ["critical"]} onChange={(v) => setExtra({ ...extra, levels: v })} />}
         {doc && (<>
+          {options.vulns && <h3 className="qr-h">3. Результат</h3>}
           <div className="qr-hero">
             <span className="qr-big">{hostsUnavailable ? "Нет данных" : hosts && !employeeTotal ? num(Number(hosts.value)) : num(data!.total)}</span>
             <span className="qr-cap">{hostsUnavailable ? "по выбранным источникам" : employeeTotal ?? (hosts ? (kind === "quick_eol" ? plural(Number(hosts.value), "устройство с проблемой поддержки", "устройства с проблемой поддержки", "устройств с проблемой поддержки") : kind === "quick_vulns" || kind === "quick_extvulns" || kind === "version_audit" ? plural(Number(hosts.value), "затронутый компьютер", "затронутых компьютера", "затронутых компьютеров") : kind === "quick_devices" ? plural(Number(hosts.value), "устройство", "устройства", "устройств") : kind === "quick_overview" ? plural(Number(hosts.value), "компьютер в списке", "компьютера в списке", "компьютеров в списке") : plural(Number(hosts.value), "компьютер", "компьютера", "компьютеров")) : plural(data!.total, "строка", "строки", "строк"))}
               {hosts?.hint && <span className="muted small"> · {hosts.hint}</span>}</span>
           </div>
-          {BUILDABLE.includes(kind) && <Builder kind={kind} base={base} params={params} columnsAll={doc.columns_all ?? []} onChange={(patch) => setExtra({ ...extra, ...patch })} canSave={canReport} />}
+          {!options.vulns && builder}
           {data && (kind === "quick_extvulns" || kind === "quick_vulns" || kind === "version_audit" || kind === "quick_eol") && <AffectedHosts rows={data.items} total={data.total} expected={hosts ? Number(hosts.value) : null} link={sourceIds.length <= 1 && kind !== "quick_eol"} onClose={onClose} />}
-          <dl className="qr-cond">{doc.conditions.map((c) => <div key={c.label}><dt>{c.label}</dt><dd>{c.text}</dd></div>)}</dl>
-          <div className="qr-metrics">{doc.metrics.filter((m) => m !== hosts).map((m) => (
-            <div key={m.key} className="qr-metric" title={m.hint}><b className={m.tone === "danger" ? "bad-text" : ""}>{typeof m.value === "number" ? num(m.value) : m.value}</b><span>{m.label}</span></div>))}</div>
-          {doc.detection_categories && <div className="detection-breakdown"><h3>Виды срабатываний</h3><DetectionDonut categories={doc.detection_categories} /></div>}
-          {doc.severity && doc.severity.levels.some((l) => l.value > 0) && (
-            <div className="qr-sev" aria-label={doc.severity.title}>
-              <div className="qr-sev-bar">{doc.severity.levels.filter((l) => l.value > 0).map((l) => <span key={l.key} className={`qs-${l.key}`} style={{ flexGrow: l.value }} title={`${l.label}: ${l.value} (${l.hint})`} />)}</div>
-              <ul className="qr-sev-legend">{doc.severity.levels.map((l) => <li key={l.key} className={l.value ? "" : "zero"}><span className={`dot-sev qs-${l.key}`} />{l.label}: <b>{num(l.value)}</b></li>)}</ul>
-              <p className="muted small">{doc.severity.title}</p>
-            </div>)}
-          {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
+          {options.vulns ? <details className="disclosure" open={howOpen} onToggle={(e) => setHowOpen(e.currentTarget.open)}><summary>Как посчитано, столбцы и шаблон файла</summary><div className="qr-how">{builder}{how}</div></details> : how}
           {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
         </>)}
         {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{windowsVulns ? "По выбранным условиям записей нет. В отчёт войдут показатели оценки." : osComponents ? "В отчёт войдут условия отбора и сведения о полноте сбора." : kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : doc?.checked?.length ? "Затронутых компьютеров в выбранной области не найдено. В отчёт войдёт результат по каждой уязвимости." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}

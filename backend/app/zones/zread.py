@@ -125,6 +125,8 @@ async def totals(db: AsyncSession, sids: list[uuid.UUID] | None) -> dict:
 # ------------------------------------------------------------------------------------------------ таблица компьютеров
 def _token_like(col, text: str):
     """Подстрока или маска среди элементов списка «|a|b|c|» (значения хранятся строчными): маска сопоставляется с элементом, а не со всей строкой."""
+    if cve := msearch.cve_id(text):
+        return col.like(f"%|{cve.lower()}|%")
     p = msearch.local_like(text)
     if p is None:
         return literal(True)
@@ -230,7 +232,8 @@ def host_conditions(x: X, sids: list[uuid.UUID] | None, *, state: str = "", seve
         elif triage != "all":
             d.append(ZcDetection.tstatus == triage)
         for text, col in ((cve, ZcDetection.keys), (product, ZcDetection.prod)):
-            c = msearch.column_like(col, text)
+            number = msearch.cve_id(text) if text is cve else None
+            c = (literal(" ") + func.lower(col) + " ").like(f"% {number.lower()} %") if number else msearch.column_like(col, text)
             if c is not None:
                 d.append(c)
         cond.append(exists().where(*d))

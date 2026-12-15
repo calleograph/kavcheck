@@ -45,6 +45,16 @@ def source_ids(request, access):
     return sorted(access.ksc_source_ids) if access.ksc_source_ids is not None else None
 
 
+async def evidence(db, source_id, cves):
+    """Сохранённые оценки CVE по снимкам Windows компьютеров источника и компьютеры, чей снимок уже сопоставлен с каталогом Microsoft."""
+    linked = (A.ksc_source_id == source_id, A.ksc_host_id.is_not(None), A.st_cls.in_(ST_ACTIVE))
+    rows = (await db.execute(select(A.ksc_host_id.label("host_id"), C.name.label("cve"), C.possible, C.state, C.version, C.status, S.observed_at)
+                             .join(C, C.asset_id == A.id).join(S, S.asset_id == A.id)
+                             .where(*linked, C.kind == "assessment", C.name.in_(cves)))).mappings().all()
+    covered = set(await db.scalars(select(A.ksc_host_id).join(S, S.asset_id == A.id).where(*linked, S.msrc_assessed_at.is_not(None))))
+    return [dict(r) for r in rows], covered
+
+
 async def page(db, access, sources, filters, offset, limit):
     wanted = ("server", "vm") if filters.cls == "servers" else (filters.cls,) if filters.cls else COMPUTERS
     ids = None if sources is None else [UUID(s) for s in sources]

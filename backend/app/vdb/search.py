@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from ..models import EolFinding, VdbFinding as F, VdbFindingProduct as FP, VdbVuln as V
-from ..search import any_of, clean, is_mask, local_like
+from ..search import any_of, clean, cve_id, is_mask, local_like
 from . import match as M
 from .normalize import SEV_RANK, norm
 
@@ -58,8 +58,10 @@ def score_filter(stmt, score_min, score_max, no_score):
 
 
 def _text(term: str):
-    p = local_like(term)
     ids = V.ids_text
+    if cve := (cve_id(term) or "").lower():      # полный номер — только сама уязвимость, а не номера, которые с него начинаются, и не упоминания в чужих описаниях
+        return or_(ids.like(cve), ids.like(f"{cve} %"), ids.like(f"% {cve}"), ids.like(f"% {cve} %"))
+    p = local_like(term)
     fields = [func.lower(V.title).like(p, escape="\\"), V.products_text.like(p, escape="\\"), func.lower(V.description).like(p, escape="\\")]
     values = (p, f"% {p}", f"{p} %", f"% {p} %") if is_mask(term) else (p,)
     return or_(*fields, *(ids.like(x, escape="\\") for x in values))

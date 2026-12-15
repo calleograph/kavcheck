@@ -7,7 +7,7 @@ import { ListFoot, VirtualRows, useInfinite } from "../components/Infinite";
 import { QuickReportPanel } from "../components/QuickReport";
 import { VulnId } from "../components/VulnDetail";
 import { Empty, SkelRows, SortTh } from "../components/ui";
-import { fmt, isCalendarDate, num } from "../util";
+import { fmt, isCalendarDate, num, vulnId } from "../util";
 
 const STATES = { possible: "Возможная подверженность", review: "Требует проверки", no_data: "Недостаточно данных" };
 const CLASSES: Record<string, string> = { servers: "Серверы и виртуальные машины", server: "Физические серверы", vm: "Виртуальные машины", workstation: "Рабочие станции", laptop: "Ноутбуки" };
@@ -19,11 +19,11 @@ type Counts = Record<keyof typeof STATES, number>;
 
 function CveInput({ applied, apply }: { applied: string; apply: (value: string) => void }) {
   const [draft, setDraft] = useState(applied);
-  const cve = draft.trim().toUpperCase();
+  const cve = (vulnId(draft) || draft.trim()).toUpperCase();
   const valid = !cve || /^CVE-[0-9]{4}-[0-9]{4,}$/.test(cve);
   return <form className="field" onSubmit={(e) => { e.preventDefault(); if (valid) apply(cve); }}>
     <label htmlFor="windows-vuln-cve">CVE</label>
-    <div className="row tight"><input id="windows-vuln-cve" type="search" maxLength={32} placeholder="CVE-ГГГГ-номер" value={draft}
+    <div className="row tight"><input id="windows-vuln-cve" type="search" maxLength={32} placeholder="CVE-2026-12345" value={draft}
       aria-invalid={!valid} aria-describedby={valid ? undefined : "windows-cve-format"}
       onChange={(e) => { setDraft(e.target.value); if (!e.target.value && applied) apply(""); }} />
       <button type="submit" className="btn mini" disabled={!valid || cve === applied}>Найти</button></div>

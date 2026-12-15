@@ -8,6 +8,7 @@ from typing import Callable
 
 from sqlalchemy import func, or_
 
+_CVE = re.compile(r"(CVE-)?((?:19|20)\d{2}-\d{4,19})", re.I)
 MAX_LEN = 200
 MAX_STARS = 6
 
@@ -28,6 +29,12 @@ def clean(text: str | None) -> str:
 
 def is_mask(text: str | None) -> bool:
     return "*" in (text or "")
+
+
+def cve_id(text: str | None) -> str | None:
+    """Полный номер CVE, в том числе без приставки: «2026-14274» → «CVE-2026-14274». Такой номер ищется точно: CVE-2026-142748 — другая уязвимость. Начало номера — маской: CVE-2026-142*."""
+    m = _CVE.fullmatch((text or "").strip())
+    return f"CVE-{m[2]}" if m else None
 
 
 def mssql_like(text: str | None, mode: str = "contains") -> str | None:
@@ -70,6 +77,9 @@ def matcher(text: str | None, mode: str = "contains") -> Callable[[str], bool] |
     t = clean(text).lower()
     if not t:
         return None
+    if t.startswith("cve-") and cve_id(t):
+        rx = re.compile(re.escape(t) + r"(?!\d)")
+        return lambda s: rx.search((s or "").lower()) is not None
     if not is_mask(t):
         return (lambda s: (s or "").lower().startswith(t)) if mode == "prefix" else (lambda s: t in (s or "").lower())
     rx = re.compile("^" + ".*".join(re.escape(p) for p in t.split("*")) + "$", re.S)

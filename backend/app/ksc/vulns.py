@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from ..search import any_field, matcher, mssql_like
+from ..search import any_field, cve_id, matcher, mssql_like
 from . import hosts as H
 from . import queries as q
 from .driver import SourceClient
@@ -16,9 +16,9 @@ SEVERITY_KEY = {1: "warning", 2: "high", 4: "critical"}
 
 def vuln_where(*, cve: str = "", product: str = "", product_id: int | None = None, product_name: str | None = None, severity: int | None = None, descr_id: int | None = None) -> tuple[str, dict]:
     where, params = [q.VULNS_WHERE], {}
-    if mssql_like(cve):
+    if like := cve_id(cve) or mssql_like(cve):
         where.append(q.VULN_CVE_EXISTS)
-        params["cve"] = mssql_like(cve)
+        params["cve"] = like
     if descr_id is not None:
         where.append(q.VULN_DESCR_EQ)
         params["descr_id"] = descr_id
@@ -100,9 +100,9 @@ async def page(client: SourceClient, *, offset: int, limit: int, host: str = "",
     if mssql_like(host):
         where.append("h.wstrDisplayName LIKE %(host)s")
         params["host"] = mssql_like(host)
-    if mssql_like(cve):
+    if like := cve_id(cve) or mssql_like(cve):
         where.append("n.wstrName LIKE %(cve)s")
-        params["cve"] = mssql_like(cve)
+        params["cve"] = like
     if mssql_like(product):
         where.append("(p.wstrDisplayName LIKE %(prod)s OR vp.wstrName LIKE %(prod)s)")
         params["prod"] = mssql_like(product)
@@ -133,16 +133,16 @@ async def names_for(client: SourceClient, descr_ids: list[int]) -> dict[int, dic
     return out
 
 
-async def resolve_cves(client: SourceClient, cves: list[str]) -> dict[str, int | None]:
-    """Идентификаторы уязвимостей KSC по списку CVE; None — такого CVE в KSC нет."""
+async def resolve_cves(client: SourceClient, cves: list[str]) -> dict[str, list[int]]:
+    """Идентификаторы уязвимостей KSC по списку CVE: одна CVE бывает в нескольких записях KLA (по программам); пустой список — такого CVE в KSC нет."""
     found: dict[str, list[int]] = {}
-    clean = [c.strip().upper() for c in cves if c and c.strip()][:200]
+    clean = [c.strip().upper() for c in cves if c and c.strip()][:300]
     for k in range(0, len(clean), 100):
         chunk = clean[k:k + 100]
         names = ", ".join(f"%(c{i})s" for i in range(len(chunk)))
         for r in await client.run(q.VULN_DESCR_BY_CVE.format(names=names), {f"c{i}": c for i, c in enumerate(chunk)}, max_rows=100_000):
             found.setdefault(str(r["name"]).upper(), []).append(int(r["descr_id"]))
-    return {c: (found[c][0] if c in found else None) for c in clean}
+    return {c: sorted(set(found.get(c, []))) for c in clean}
 
 
 async def detail_rows(client: SourceClient, *, descr_ids: list[int], vp_ids: list[int], product_names: list[str], host_ids: list[int], severity: int | None, patchable: bool,
@@ -172,7 +172,7 @@ async def detail_rows(client: SourceClient, *, descr_ids: list[int], vp_ids: lis
         params["sev"] = severity
     if patchable:
         extra.append("o.bPatchesAvailable = 1")
-    if like := mssql_like(cve_like):
+    if like := cve_id(cve_like) or mssql_like(cve_like):
         extra.append(q.VULN_CVE_EXISTS)
         params["cve"] = like
     if like := mssql_like(product_like):
@@ -230,7 +230,7 @@ async def descr_list(client: SourceClient, *, active_days: int | None, exclude_s
 
 
 def select_descriptions(rows: list[dict], columns: dict) -> list[dict]:
-    needle = any_field(columns.get("vuln_search"))
+    needle = any_field(cve_id(columns.get("vuln_search")) or columns.get("vuln_search"))
     software = any_field(columns.get("software"))
     severity = columns.get("severity")
     fix = columns.get("fix") or ("available" if columns.get("patchable") else "")

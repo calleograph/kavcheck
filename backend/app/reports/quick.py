@@ -24,7 +24,7 @@ from ..ksc import protection as P
 from ..ksc import queries as q
 from ..ksc import vulns as V
 from ..ksc.driver import KscError, SourceClient
-from ..search import any_field, matcher
+from ..search import any_field, cve_id, matcher
 
 QUICK_KINDS = ("quick_catalog", "quick_triage", "quick_detections", "quick_sessions", "quick_vulns", "quick_hosts", "quick_protection", "quick_events", "quick_extvulns", "quick_eol", "quick_devices", "quick_overview", "quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")
 NO_KSC = ("quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")          # строятся без источника KSC (своя внутренняя база)
@@ -55,6 +55,7 @@ class Ctx:
     source_id: object | None = None
     zone_name: str = ""
     zone_hosts: set | None = None                      # компьютеры выбранной зоны (фильтр «Зона ответственности»); None — без отбора
+    windows: bool = False                              # показать оценки снимков Windows из «Инвентаризации» (права автора проверены в API)
     zone_sets: list = field(default_factory=list)      # зоны области отчёта (`zones`): (название, идентификаторы компьютеров)
     hw_cfg: object | None = None                       # настройки контроля аппаратных ресурсов Linux-серверов (None — без оценки)
     source_ids: list | None = None                     # источники отчёта, не привязанного к одному (EOL); None — только source_id
@@ -164,8 +165,8 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     cves = [c for c in (p.get("cves") or []) if c]
     if cves:
         res = await V.resolve_cves(client, cves)
-        missing = [c for c, i in res.items() if i is None]
-        descr_ids += [i for i in res.values() if i]
+        missing = [c for c, ids in res.items() if not ids]
+        descr_ids += [i for ids in res.values() for i in ids]
         if missing:
             notes.append(f"В KSC нет уязвимости с идентификатором: {', '.join(missing)}. По ним в отчёте данных нет.")
     sev = {"critical": 4, "high": 2, "warning": 1}.get(p.get("severity") or "")
@@ -249,7 +250,7 @@ async def build_vulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if gneedle:
         used = [r for r in used if gneedle(hosts[int(r["host_id"])]["group"])]
     names = await V.names_for(client, sorted({int(r["descr_id"]) for r in used}))
-    if find := any_field(p.get("finding_search")):
+    if find := any_field(cve_id(p.get("finding_search")) or p.get("finding_search")):
         used = [r for r in used if find(r.get("kla_id"), r.get("product"), r.get("app_name"), r.get("product_version"), r.get("app_version"),
                                       *names.get(int(r["descr_id"]), {}).get("cve", []),
                                       *(f"KB{k}" if k.isdigit() else k for k in names.get(int(r["descr_id"]), {}).get("kb", [])))]

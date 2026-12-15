@@ -107,3 +107,13 @@ async def test_admin_users_mask(client):
     assert [u["username"] for u in (await names("*wer")).json()["items"]] == ["viewer"]
     assert (await names("*")).json()["items"].__len__() == 2 and (await names("dm")).json()["items"].__len__() == 1 and (await names("%")).json()["items"] == []
     assert (await names("a*b*c*d*e*f*g*h")).status_code == 422
+
+
+def test_full_cve_number_is_exact_and_prefix_is_optional():
+    from app.search import any_field, cve_id
+
+    assert cve_id(" 2026-14274 ") == cve_id("cve-2026-14274") == "CVE-2026-14274"
+    assert [cve_id(x) for x in ("", None, "CVE-2026-*", "2026-12-15", "CVE-2026-142", "pc-2026-14274")] == [None] * 6
+    find = any_field("CVE-2026-14274")
+    assert find("cve-2026-14274") and find("CVE-2026-1, CVE-2026-14274") and not find("CVE-2026-142748")
+    assert any_field("CVE-2026-14274*")("CVE-2026-142748")                    # начало номера — маской

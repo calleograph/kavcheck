@@ -479,6 +479,8 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         params = QUICK_PARAMS[body.kind].model_validate(body.params).model_dump()
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
+    if body.kind == "quick_extvulns" and params.get("vuln_keys"):
+        params["_windows"] = await windows_evidence(request, db, su)
     params["pd"] = su.is_analyst                       # почта владельца — как на странице: не для роли «Просмотр»
     general = await request.app.state.settings_svc.get(db, "general")
     rcfg = await request.app.state.settings_svc.get(db, "reports")
@@ -506,7 +508,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
     async def make() -> dict:
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), exclude_slaves=rcfg.exclude_slave_servers, max_rows=rcfg.max_rows,
                         protection_loader=lambda: _cached_protection(request, src, rcfg.exclude_slave_servers, hw), hw_cfg=hw, sm=request.app.state.session_maker, source_id=src.id,
-                        zone_hosts=zset, zone_name=zname, zone_sets=zsets, features=(src.last_check or {}).get("features") or {}, light=body.kind == "quick_hosts")
+                        zone_hosts=zset, zone_name=zname, zone_sets=zsets, windows=bool(params.get("_windows")), features=(src.last_check or {}).get("features") or {}, light=body.kind == "quick_hosts")
         doc = await quick.build(body.kind, client, params, ctx)
         main = doc["tables"][0]
         # в кэше и ответе — только документ без строк и первые строки основной таблицы
@@ -535,6 +537,14 @@ def _answer(doc: dict, fetched_at) -> dict:
     main = doc["tables"][0]
     return {"doc": quick.brief(doc), "items": main["rows"][:PREVIEW_ROWS], "total": len(main["rows"]), "columns": main["columns"], "fetched_at": fetched_at, "preview_rows": PREVIEW_ROWS,
             "html_row_limit": quick_export.HTML_ROW_LIMIT}
+
+
+async def windows_evidence(request: Request, db: AsyncSession, su: SessionUser) -> bool:
+    """Можно ли показать в отчёте по уязвимостям оценки снимков Windows: они из «Инвентаризации», нужен просмотр без ограничения по местоположениям."""
+    from ..inventory.core import access_for  # noqa: PLC0415
+
+    acc = await access_for(db, su, await request.app.state.settings_svc.get(db, "inventory"))
+    return acc.can("view") and not acc.scopes
 
 
 async def inv_params(request: Request, db: AsyncSession, su: SessionUser, raw: dict) -> dict:

@@ -12,7 +12,7 @@ LAYOUTS: dict[str, list[dict]] = {
     "quick_extvulns": [{"id": "hosts", "section": "summary", "title": "Потенциально затронутые компьютеры"},
                        {"id": "area", "section": "summary", "title": "По подсетям, зонам и компьютерам", "inline": True}, {"id": "vulns", "section": "detail", "title": "Уязвимости"},
                        {"id": "programs", "section": "detail", "title": "Программы и версии"}, {"id": "rows", "section": "detail", "title": "Обнаружения (подробно)",
-                        "pdf_cols": ["severity_ru", "vuln_key", "kev", "name", "ip", "program", "installed_version", "status_ru", "basis"]}],
+                        "pdf_cols": ["severity_ru", "vuln_key", "found_by", "name", "ip", "program", "installed_version", "status_ru", "basis"]}],
     "quick_devices": [{"id": "by_os", "section": "summary", "title": "Распределение по операционным системам"}, {"id": "devices", "section": "detail", "title": "Устройства (подробно)"}],
     "quick_overview": [{"id": "sources", "section": "summary", "title": "Источники данных"}, {"id": "periods", "section": "summary", "title": "Активность по периодам"},
                        {"id": "licenses", "section": "summary", "title": "Лицензии Kaspersky"}, {"id": "hosts", "section": "detail", "title": "Компьютеры (список)"}],

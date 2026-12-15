@@ -109,6 +109,8 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         return True
     if j.kind == "quick_extvulns" and (j.params or {}).get("source_keys") is not None:
         return True
+    if j.kind == "quick_extvulns" and (j.params or {}).get("_windows") and not (inventory and inventory.can("view") and not inventory.scopes):
+        return False                                       # в файле есть оценки снимков Windows из инвентаризации
     ids = job_sources(j)
     return bool(ids) and all(su.can_use_source(uuid.UUID(i)) for i in ids)
 
@@ -127,7 +129,7 @@ async def _job(db: AsyncSession, job_id: uuid.UUID, su: SessionUser, request: Re
         # Автор повторяет только условия. inv_params проверит права заново, старый файл не выдаётся.
         return j
     employee = bool(j and j.kind == "quick_employee_protection" and await employee_allowed(request, db, su))
-    inventory = await _inventory_access(request, db, su) if j and not su.is_admin and j.kind == "quick_inv" else None
+    inventory = await _inventory_access(request, db, su) if j and j.kind in ("quick_inv", "quick_extvulns") else None
     if j is None or not can_see(su, j, await _hier_cfg(request, db) if j.kind in ("quick_hier", "quick_ad") else None, employee, inventory):
         raise HTTPException(status_code=404, detail="Отчёт не найден")
     return j
@@ -250,7 +252,7 @@ async def _visible_jobs(request, db, su, filters, source_only=False, dashboard_s
                 continue
             if j.kind == "quick_employee_protection" and employee is None:
                 employee = await employee_allowed(request, db, su)
-            if j.kind == "quick_inv" and inventory is None and not su.is_admin:
+            if j.kind in ("quick_inv", "quick_extvulns") and inventory is None:
                 inventory = await _inventory_access(request, db, su)
             if not can_see(su, j, hier, employee, inventory):
                 continue
@@ -354,6 +356,10 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         from .quick import inv_params  # noqa: PLC0415
 
         params = await inv_params(request, db, su, params)
+    if body.kind == "quick_extvulns" and params.get("vuln_keys"):
+        from .quick import windows_evidence  # noqa: PLC0415
+
+        params["_windows"] = await windows_evidence(request, db, su)
     if body.kind == "quick_detections":
         from ..auth.deps import source_scope
 
@@ -565,6 +571,10 @@ async def rerun(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(r
         from .quick import inv_params  # noqa: PLC0415
 
         params = await inv_params(request, db, su, params)
+    if old.kind == "quick_extvulns" and params.get("vuln_keys"):
+        from .quick import windows_evidence  # noqa: PLC0415
+
+        params["_windows"] = await windows_evidence(request, db, su)
     job = await enqueue(request, db, su, kind=old.kind, title=old.title, params=params, sources=sources, audit_action="report.rerun", extra={"from": str(old.id)})
     return job_out(job)
 

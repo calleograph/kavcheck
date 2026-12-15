@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from sqlalchemy import update
 from openpyxl import load_workbook
 
 from app.models import utcnow
@@ -91,7 +92,7 @@ async def test_report_files_match_preview(client, app):
     wb = load_workbook(d / "report.xlsx", read_only=True)
     assert wb.sheetnames == ["Сводка", "Компьютеры", "Уязвимости", "Программы", "Обнаружения", "Параметры отчёта"]
     rows = list(wb["Обнаружения"].iter_rows(values_only=True))
-    assert rows[0][:7] == ("Опасность", "Уязвимость", "Идентификаторы", "Название", "В каталоге CISA KEV", "Результат сопоставления", "Основание")
+    assert rows[0][:7] == ("Опасность", "Уязвимость", "Идентификаторы", "Название", "В каталоге CISA KEV", "Результат сопоставления", "Чем найдено")
     assert len(rows) - 1 == pv["total"] and {r[5] for r in rows[1:]} == {"Подтверждено источником"}
     html = (d / "report.html").read_text(encoding="utf-8")
     assert "НЕ подтверждены" in html and "Подтверждено источником" in html and "CVE-2099-2" in html and "<script" not in html
@@ -136,3 +137,90 @@ async def test_several_vulns_by_network_zone_and_computer(client, app):
     assert {r[0] for r in vulns} == set(both["vuln_keys"])
     html = (d / "report.html").read_text(encoding="utf-8")
     assert "Отдел А" in html and "203.0.113.0/24" in html and "Нет в локальной базе" in html
+
+
+async def test_one_answer_from_kaspersky_external_bases_and_windows_snapshots(client, app):
+    """Номер из Kaspersky, номер из внешней базы и компонент Windows — в одном отчёте, с указанием, чем найдено."""
+    from app.models import InvAsset, InvOsComponent, InvOsSnapshot
+    from tests.zc import settle
+
+    sid, runner = await _setup(client, app)
+    await seed(app)
+    now = utcnow()
+    async with app.state.session_maker() as db:
+        await store.save_batch(db, 1, [
+            Rec(source="nvd", ext_id="CVE-2024-0001", vuln_key="CVE-2024-0001", severity="critical", score=9.1, title="Chrome: учебная", published=now, modified=now,
+                affected=[Aff(vendor="google", product="chrome", v_end="121")]),
+            Rec(source="nvd", ext_id="CVE-2099-0007", vuln_key="CVE-2099-0007", severity="high", score=8, title="NET: учебная", published=now, modified=now,
+                affected=[Aff(vendor="microsoft", product=".net_framework", exact="4.8")])])
+        await store.refresh_vulns(db, {"CVE-2024-0001", "CVE-2099-0007"})
+        asset = InvAsset(inv_no="KV-77", name="pc-example", cls="workstation", st_cls="use", hostname="pc-example", ksc_source_id=uuid.UUID(sid), ksc_host_id=2)
+        db.add(asset)
+        await db.flush()
+        db.add(InvOsSnapshot(asset_id=asset.id, computer="pc-example", observed_at=now, sections={}, digest="example", msrc_assessed_at=now))
+        await db.flush()
+        db.add(InvOsComponent(asset_id=asset.id, kind="assessment", name="CVE-2099-0007", state="present", version="10.0.19045.1", version_rank=0, possible=True, status="Возможная подверженность.", start_type=""))
+        await db.commit()
+    params = {"vuln_keys": ["CVE-2024-0001", "CVE-2024-0903", "CVE-2099-0007"]}
+    p = await preview(client, params)
+    got = {c["id"]: c for c in p["doc"]["checked"]}
+    chrome = got["CVE-2024-0001"]
+    assert (chrome["hosts"], chrome["by_ksc"], chrome["by_ext"], chrome["by_win"]) == (3, 3, 1, 0)           # Kaspersky: 1, 6, 7; внешняя база — только Chrome ниже 121 на 7
+    both = next(r for r in p["items"] if r["vuln_key"] == "CVE-2024-0001" and r["host_id"] == 7)
+    assert both["found_by"] == "Внешние базы, Kaspersky" and both["status_ru"] == "Обнаружено Kaspersky" and "KLA10001, в записи CVE: 2" in both["basis"]
+    assert sum(r["host_id"] == 7 and r["vuln_key"] == "CVE-2024-0001" for r in p["items"]) == 1               # одна установка — одна строка
+    only_ksc = got["CVE-2024-0903"]
+    assert only_ksc["known"] is False and only_ksc["hosts"] == only_ksc["by_ksc"] == 2                       # нет во внешней базе, но Kaspersky нашёл
+    net = got["CVE-2099-0007"]
+    assert (net["hosts"], net["by_win"]) == (1, 1) and net["note"].startswith("Компонент Windows")
+    assert metric(p, "hosts") == len({r["host_id"] for r in p["items"]}) == 4
+
+    assert (await preview(client, {"vuln_keys": ["CVE-2024-0903"]}))["doc"]["conditions"][0]["text"] == "уязвимости: CVE-2024-0903"      # номер известен только Kaspersky
+
+    near = await preview(client, {**params, "host_ids": [2]})
+    assert {(r["host_id"], r["vuln_key"]) for r in near["items"]} == {(2, "CVE-2024-0903"), (2, "CVE-2099-0007")}
+    severe = await preview(client, {**params, "min_severity": "critical"})
+    assert {r["vuln_key"] for r in severe["items"]} == {"CVE-2024-0001"}
+    job = (await client.post("/api/v1/reports", json={"kind": "quick_extvulns", "title": "", "params": params, "source_ids": [sid]})).json()
+    await _run(app, runner, job["id"])
+    done = (await client.get(f"/api/v1/reports/{job['id']}")).json()
+    await settle(app)
+    async with app.state.session_maker() as db:                                                              # снимок есть, но вывод — за человеком: «не найдено» писать нельзя
+        await db.execute(update(InvAsset).values(ksc_host_id=6))
+        await db.execute(update(InvOsComponent).values(possible=False, state="unknown", status="Проверить вручную."))
+        await db.commit()
+    manual = (await preview(client, {"vuln_keys": ["CVE-2099-0007"], "host_ids": [6]}))["doc"]["checked"][0]
+    assert manual["hosts"] == 0 and manual["status_ru"] == "Компонент Windows: данных для ответа мало" and "проверить вручную по снимку: 1" in manual["note"], manual
+    assert done["params"].get("_windows") is True, done["params"]
+    assert done["status"] == "done" and done["rows"] == p["total"], done
+
+
+def test_report_with_windows_snapshots_is_hidden_without_inventory_access():
+    from types import SimpleNamespace as NS
+
+    from app.api.reports import can_see
+    from app.inventory.core import Access
+
+    sid = uuid.uuid4()
+    su = NS(id=uuid.uuid4(), is_admin=False, is_zone=False, is_analyst=True, is_security=False, role="analyst", all_sources=True, source_ids=None, can_use_source=lambda _s: True)
+    job = NS(kind="quick_extvulns", user_id=uuid.uuid4(), params={"_windows": True}, source_id=sid, source_ids=[str(sid)], summary={})
+    assert not can_see(su, job) and not can_see(su, job, inventory=Access(frozenset()))
+    assert not can_see(su, job, inventory=Access(frozenset({"view"}), ("/1/",)))            # видит только своё местоположение
+    assert can_see(su, job, inventory=Access(frozenset({"view"})))
+    job.params = {"_windows": False}
+    assert can_see(su, job)
+
+
+async def test_cve_in_several_kaspersky_records_keeps_every_computer(client, app):
+    from app.ksc import vulns as V
+
+    sid, _runner = await _setup(client, app)
+
+    class Src:
+        async def run(self, sql, params, max_rows):
+            return [{"name": "CVE-2024-0001", "descr_id": 5001}, {"name": "cve-2024-0001", "descr_id": 5002}]
+
+    assert await V.resolve_cves(Src(), ["CVE-2024-0001", "CVE-2024-9999"]) == {"CVE-2024-0001": [5001, 5002], "CVE-2024-9999": []}
+    for text, total in (("CVE-2024-0001", 1), ("2024-0001", 1), ("CVE-2024-000", 1), ("CVE-2024-00010", 0)):
+        r = (await client.get("/api/v1/vulnerabilities/list", params={"q": text})).json()
+        assert r["total"] == total, text

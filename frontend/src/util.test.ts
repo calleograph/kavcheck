@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { maskSecrets, vulnIds } from "./util";
+import { maskSecrets, vulnId, vulnIds } from "./util";
 
 describe("maskSecrets", () => {
   it("скрывает пароли, токены и заголовки авторизации в технических текстах", () => {
@@ -20,5 +20,10 @@ describe("vulnIds", () => {
   it("выбирает идентификаторы из вставленного текста без повторов", () => {
     expect(vulnIds("Закрыть: CVE-2024-3094, cve-2024-3094; БДУ:2024-01234 (CVE‑2021‑44228).\nDSA-5649-1")).toEqual(["CVE-2024-3094", "BDU:2024-01234", "CVE-2021-44228", "DSA-5649-1"]);
     expect(vulnIds("chrome 124, отчёт за 2024-12")).toEqual([]);
+  });
+  it("принимает номера без «CVE-», но не даты и не части других номеров", () => {
+    expect(vulnIds("2026-14274 , 2026-142748")).toEqual(["CVE-2026-14274", "CVE-2026-142748"]);
+    expect(vulnIds("до 2026-12-15, BDU:2026-01234, тел. 1-2026-14274")).toEqual(["BDU:2026-01234"]);
+    expect([vulnId(" 2026-14274 "), vulnId("CVE-2026-14274"), vulnId("2026-12"), vulnId("chrome")]).toEqual(["CVE-2026-14274", "CVE-2026-14274", "", ""]);
   });
 });

@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from ipaddress import AddressValueError, IPv4Address
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
+from ..ksc import hosts as H
 from ..ksc import queries as q
+from ..ksc import vulns as V
 from ..ksc.driver import KscError, Session, SourceClient
-from ..models import VdbFinding, VdbFindingProduct, VdbRecord, VdbSource, VdbVuln
+from ..models import VdbFinding, VdbFindingProduct, VdbRecord, VdbSource, VdbVuln, ZcHost, ZcSource
 from ..netsearch import parse_token
 from ..vdb import match as M
 from ..vdb.normalize import SEV_RANK, SEV_RU
@@ -23,11 +26,11 @@ from ..vdb.sources import INFO
 from ..vdb.store import active
 from ..vdb.search import CatalogFilters, catalog_query, product_findings, version_matches
 from . import audit
-from .quick import Ctx, col, metric, apply_scope, host_part, scope_conditions, scope_notes
+from .quick import Ctx, _days, col, metric, apply_scope, host_part, scope_conditions, scope_notes
 
 LEVEL = {4: "critical", 3: "high"}
 EXT_COLS = [col("severity_ru", "Опасность", "sev"), col("vuln_key", "Уязвимость", "mono"), col("ids", "Идентификаторы", "mono"), col("title", "Название"), col("kev", "В каталоге CISA KEV"),
-            col("status_ru", "Результат сопоставления"), col("basis", "Основание"), col("program", "Программа"), col("installed_version", "Установленная версия", "mono"),
+            col("status_ru", "Результат сопоставления"), col("found_by", "Чем найдено"), col("basis", "Основание"), col("program", "Программа"), col("installed_version", "Установленная версия", "mono"),
             col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("group", "Группа администрирования"), col("last_connected", "Последнее подключение к KSC (UTC)", "date"),
             col("active", "Связь за период"), col("online", "В сети сейчас"), col("sources", "Источники сведений"), col("fix", "Исправление")]
 SEV_LABEL = {"critical": "Критическая", "high": "Высокая", "warning": "Средняя и ниже"}
@@ -213,6 +216,99 @@ async def _build_sources(ctx: Ctx, keys: list[str]) -> dict:
                                     col("records", "Записей", "num"), col("duration", "Длительность, с", "num")]}]}
 
 
+WINDOWS_PART = re.compile(r"windows(?:_(?:server|rt|\d).*)?|(?:microsoft_)?net_framework.*|internet_information.*")
+EXT, KSC, WIN = "Внешние базы", "Kaspersky", "Снимок Windows"
+
+
+async def _kaspersky(client: SourceClient, names: dict[str, str], p: dict, ctx: Ctx, notes: list[str]) -> tuple[dict[int, dict], list[dict]]:
+    """Действующие обнаружения Kaspersky по запрошенным CVE. `names`: CVE → ключ строки отчёта."""
+    if (ctx.features.get("vulnerabilities") or {}).get("ok") is False:
+        notes.append("Kaspersky: в базе этого источника нет сведений об уязвимостях, в отчёт они не вошли.")
+        return {}, []
+    try:
+        found = await V.resolve_cves(client, list(names))
+        ids = sorted({i for v in found.values() for i in v})
+        if not ids:
+            return {}, []
+        only = [int(i) for i in p.get("host_ids") or []] if not p.get("nets") and not ctx.zone_sets else []
+        ctx.progress("чтение обнаружений Kaspersky")
+        raw = await V.detail_rows(client, descr_ids=ids, vp_ids=[], product_names=[], host_ids=only, severity=None, patchable=False, max_rows=ctx.max_rows, progress=ctx.progress, cancelled=ctx.cancelled)
+        info = await V.names_for(client, ids)
+        groups = await H.groups_map(client)
+    except KscError as exc:
+        if exc.code == "too_many_rows":
+            raise
+        notes.append(f"Kaspersky: обнаружения прочитать не удалось, в отчёт они не вошли ({exc.message}).")
+        return {}, []
+    asked: dict[int, list[str]] = {}
+    for cve, descr in found.items():
+        for i in descr:
+            asked.setdefault(i, []).append(names[cve])
+    hosts, rows = {}, []
+    for r in raw:
+        if ctx.exclude_slaves and r.get("is_slave"):
+            continue
+        hid, did = int(r["host_id"]), int(r["descr_id"])
+        if hid not in hosts:
+            hosts[hid] = H.host_row(r, groups, ctx.now)
+        nm = info.get(did, {"cve": [], "kb": []})
+        kb = ", ".join(f"KB{k}" if str(k).isdigit() else str(k) for k in nm["kb"])
+        many = f", в записи CVE: {len(nm['cve'])}" if len(nm["cve"]) > 1 else ""
+        for key in asked.get(did, []):
+            rows.append({"host_id": hid, "vuln_key": key, "product_id": r.get("inv_id") or f"ksc:{r.get('vp_id')}", "found_by": KSC, "status": "confirmed", "status_ru": "Обнаружено Kaspersky",
+                         "basis": f"Kaspersky: запись {r.get('kla_id') or did}{many}", "program": r.get("product") or r.get("app_name") or "(программа не определена)",
+                         "installed_version": r.get("app_version") or r.get("product_version") or "", "rank": {4: 4, 2: 3}.get(r.get("severity"), 2),
+                         "fix": f"доступно по данным Kaspersky{f' ({kb})' if kb else ''}" if r.get("patches_available") else ""})
+    return hosts, rows
+
+
+async def _windows(client: SourceClient, db, names: dict[str, str], ctx: Ctx) -> tuple[dict[int, dict], list[dict], set[int], dict[str, set[int]]]:
+    """Оценка компонентов Windows по снимкам: возможная подверженность, компьютеры со снимком и компьютеры, где нужна ручная проверка."""
+    from ..inventory.windows_vulns import evidence  # noqa: PLC0415
+
+    found, covered = await evidence(db, ctx.source_id, list(names))
+    rows, review = [], {}
+    for r in found:
+        key = names[r["cve"]]
+        if r["state"] != "absent" and not r["possible"]:
+            review.setdefault(key, set()).add(int(r["host_id"]))
+        elif r["possible"] and r["state"] != "absent":
+            rows.append({"host_id": int(r["host_id"]), "vuln_key": key, "product_id": "windows", "found_by": WIN, "status": "potential", "status_ru": "Возможно, по снимку Windows",
+                         "basis": f"{r['status']} Снимок от {r['observed_at']:%d.%m.%Y}.", "program": "Компоненты Windows", "installed_version": r["version"], "rank": 0, "fix": "обновление Windows"})
+    hosts: dict[int, dict] = {}
+    ids = sorted({r["host_id"] for r in rows})
+    groups = await H.groups_map(client) if ids else {}
+    for i in range(0, len(ids), 1000):
+        for h in await client.run(q.HOSTS_BY_IDS.format(ids=q.ids_list(ids[i:i + 1000])), max_rows=1000):
+            if not (ctx.exclude_slaves and h.get("is_slave")):
+                hosts[int(h["host_id"])] = H.host_row(h, groups, ctx.now)
+    return hosts, rows, covered, review
+
+
+async def _windows_hosts(db, p: dict, ctx: Ctx, area: list) -> set[int]:
+    """Компьютеры с Windows в области отчёта по подготовленным данным зон; пусто — зоны ещё не рассчитаны или таких компьютеров нет."""
+    rows = (await db.execute(select(ZcHost.host_id, ZcHost.ip_num, ZcHost.days_since).join(ZcSource, (ZcHost.source_id == ZcSource.source_id) & (ZcHost.gen == ZcSource.gen))
+                             .where(ZcHost.source_id == ctx.source_id, func.lower(ZcHost.os).like("%windows%")))).all()
+    picked = {int(i) for i in p.get("host_ids") or []}
+    return {hid for hid, ip, days in rows
+             if (hid in picked or p.get("include_inactive") or days is not None and days <= _days(p, ctx)) and (ctx.zone_hosts is None or hid in ctx.zone_hosts)
+             and (not area or any(match(hid, {"ip": str(IPv4Address(ip)) if ip else ""}) for _k, _n, match in area))}
+
+
+def windows_note(total: set[int], covered: set[int], review: set[int], allowed: bool) -> str:
+    """Что известно о компоненте Windows: список программ KSC его версию не показывает, поэтому «не найдено» без пояснения читалось бы как «не затронуто»."""
+    if not allowed:
+        return "Компонент Windows: по списку программ не определяется. Снимки Windows в отчёт не вошли, для них нужен доступ к разделу «Инвентаризация»."
+    parts = ["Компонент Windows: по списку программ не определяется"]
+    if blind := len(total - covered):
+        parts.append(f"нет снимка Windows у {blind} из {len(total)} компьютеров, по ним ответа нет")
+    if hand := len(total & review):
+        parts.append(f"проверить вручную по снимку: {hand}")
+    if not total:
+        parts.append("загрузите снимки Windows в карточках оборудования")
+    return "; ".join(parts) + ". Мера — установить обновления Windows."
+
+
 async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.sm is not None and p.get("source_keys") is not None:
         return await _build_sources(ctx, p["source_keys"])
@@ -253,8 +349,6 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                              "installs": found.installs if found is not None else None} for v, f in matches]
         if p.get("all_known"):              # отчёт по зоне: все известные находки источника (оценка по каталогу), без выбора уязвимостей
             keys = list((await db.execute(select(VdbFinding.vuln_key).where(VdbFinding.source_id == ctx.source_id))).scalars().all())
-        if missing:
-            notes.append(f"В локальной базе нет уязвимости с идентификатором: {', '.join(missing)}. Обновите базу (Администрирование → База уязвимостей) или проверьте идентификатор.")
         if pkeys and not p.get("vuln_keys") and criteria is None:
             sel = [x for x in prods if x.key in set(pkeys)]
             keys = sorted(set(keys) | {a.vuln_key for a in await M.reverse_affected(db, sel, maps)})
@@ -302,14 +396,29 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         if summ.get("excluded_not_computers"):
             notes.append(f"Не вошли записи кластеров и подчинённых серверов (не компьютеры): {summ['excluded_not_computers']}.")
     area = await area_parts(client, p, ctx)
-    if area:
-        first = {int(r["host_id"]): r for r in rows_src}
-        inside = {hid for hid, r in first.items() if any(match(hid, r) for _k, _n, match in area)}
-        rows_src = [r for r in rows_src if int(r["host_id"]) in inside]
-    picked = {int(i) for i in p.get("host_ids") or []}
-    hosts = {}
+    hosts: dict[int, dict] = {}
     for r in rows_src:
-        hosts.setdefault(r["host_id"], r)
+        hosts.setdefault(int(r["host_id"]), r)
+    # Список уязвимостей — один ответ из трёх источников: обнаружения Kaspersky, программы по внешним базам, компоненты Windows по снимкам
+    joint = bool(asked) and criteria is None and not pkeys
+    names = {k: k for raw, key in asked.items() if (k := key or raw).startswith("CVE-")} if joint else {}
+    evidence: list[dict] = []
+    covered, review, win_keys, win_hosts = set(), {}, set(), set()
+    if joint:
+        win_keys = {a.vuln_key for a in affs if a.vendor_key.startswith("microsoft") and WINDOWS_PART.fullmatch(a.product_key)}
+    if names:
+        found, rows = await _kaspersky(client, names, p, ctx, notes)
+        hosts, evidence = {**found, **hosts}, rows
+        async with ctx.sm() as db:
+            if ctx.windows:
+                found, rows, covered, review = await _windows(client, db, names, ctx)
+                hosts, evidence = {**found, **hosts}, evidence + [r for r in rows if r["host_id"] in found or r["host_id"] in hosts]
+                win_keys |= review.keys() | {r["vuln_key"] for r in rows}
+            if win_keys:
+                win_hosts = await _windows_hosts(db, p, ctx, area)
+    if area:
+        hosts = {hid: h for hid, h in hosts.items() if any(match(hid, h) for _k, _n, match in area)}
+    picked = {int(i) for i in p.get("host_ids") or []}
     keep, info = apply_scope({k: h for k, h in hosts.items() if k not in picked}, p, ctx)
     if picked:                          # выбранный поимённо компьютер проверяется и при давней связи с KSC: иначе отчёт показал бы его незатронутым
         own, own_info = apply_scope({k: h for k, h in hosts.items() if k in picked}, {**p, "include_inactive": True}, ctx)
@@ -317,7 +426,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         info = {**info, "hidden_offline": info["hidden_offline"] + own_info["hidden_offline"], "online_unavailable": info["online_unavailable"] or own_info["online_unavailable"]}
     notes += scope_notes(info, p, ctx)
     out: list[dict] = []
-    seen: set[tuple] = set()
+    seen: dict[tuple, dict] = {}
     for r in rows_src:
         if r["host_id"] not in keep:
             continue
@@ -326,20 +435,36 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             k = (r["host_id"], r["product_id"], m.vuln_key)
             if k in seen:
                 continue
-            seen.add(k)
             v = meta.get(m.vuln_key)
             rank = v.sev_rank if v else 0
             srcs = sorted(aff_ids.get(m.vuln_key, set()))
-            out.append({**hp, "vuln_key": m.vuln_key, "ids": (v.ids_text.upper() if v else m.vuln_key)[:120], "title": (v.title if v else "")[:200], "severity": _level(rank), "rank": rank,
+            seen[k] = {**hp, "vuln_key": m.vuln_key, "ids": (v.ids_text.upper() if v else m.vuln_key)[:120], "title": (v.title if v else "")[:200], "severity": _level(rank), "rank": rank,
                         "severity_ru": SEV_RU[next((k2 for k2, r2 in SEV_RANK.items() if r2 == rank), "")], "kev": "да" if v and v.exploited else "", "status": m.status,
-                        "status_ru": M.STATUS_RU[m.status], "basis": m.basis, "program": m.product_name, "installed_version": r["app_version"], "sources": ", ".join(srcs),
-                        "fix": "есть сведения об исправлении" if v and v.has_fix else "нет сведений", "product_id": r["product_id"], "score": v.score if v else None})
+                        "status_ru": M.STATUS_RU[m.status], "found_by": EXT, "basis": m.basis, "program": m.product_name, "installed_version": r["app_version"], "sources": ", ".join(srcs),
+                        "fix": "есть сведения об исправлении" if v and v.has_fix else "нет сведений", "product_id": r["product_id"], "score": v.score if v else None}
+            out.append(seen[k])
+    for e in evidence:
+        v = meta.get(e["vuln_key"])
+        rank = v.sev_rank if v and v.sev_rank else e["rank"]
+        if e["host_id"] not in keep or e["status"] not in want or rank < min_rank or p.get("exploited_only") and not (v and v.exploited):
+            continue
+        k = (e["host_id"], e["product_id"], e["vuln_key"])
+        if cur := seen.get(k):                  # та же установка уже найдена: одна строка с обоими основаниями, а не вторая находка
+            if e["found_by"] not in cur["found_by"]:
+                cur.update(found_by=f"{cur['found_by']}, {e['found_by']}", basis=f"{e['basis']}; {cur['basis']}", status=e["status"], status_ru=e["status_ru"], fix=e["fix"] or cur["fix"])
+            continue
+        seen[k] = {**host_part({**hosts[e["host_id"]], "os_version": ""}, p, ctx), **e, "ids": (v.ids_text.upper() if v else e["vuln_key"])[:120], "title": (v.title if v else "")[:200], "severity": _level(rank), "rank": rank,
+                   "severity_ru": SEV_RU[next((k2 for k2, r2 in SEV_RANK.items() if r2 == rank), "")], "kev": "да" if v and v.exploited else "", "sources": ", ".join(sorted(aff_ids.get(e["vuln_key"], set()))),
+                   "fix": e["fix"] or ("есть сведения об исправлении" if v and v.has_fix else "нет сведений"), "score": v.score if v else None}
+        out.append(seen[k])
     if len(out) > ctx.max_rows:
         raise KscError("too_many_rows", f"Обнаружений больше предела отчёта ({ctx.max_rows}): выберите меньше уязвимостей, повысьте порог опасности или сузьте статусы")
     out.sort(key=lambda x: (-int(bool(x["kev"])), -x["rank"], x["vuln_key"], x["name"].lower()))
     hosts_u = {r["host_id"] for r in out}
     installs = {(r["host_id"], r["product_id"]) for r in out}
     vulns_u = {r["vuln_key"] for r in out}
+    if unknown := [k for k in missing if k not in vulns_u]:
+        notes.append(f"В локальной базе нет уязвимости с идентификатором: {', '.join(unknown)}. Обновите базу (Администрирование → База уязвимостей) или проверьте идентификатор.")
     by_status = {s: len({r["host_id"] for r in out if r["status"] == s}) for s in M.AFFECTED}
     kev_hosts = len({r["host_id"] for r in out if r["kev"]})
     worst: dict[int, str] = {}
@@ -355,7 +480,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     elif asked:                          # в заголовке — запрошенный список, а не только то, что нашлось
         label = ", ".join(list(asked)[:3]) + (f" и ещё {len(asked) - 3}" if len(asked) > 3 else "")
     conds = [{"label": "Что проверено", "text": f"все известные уязвимости из внешних баз (с находками по каталогу источника): {len(keys)}" if p.get("all_known") else
-             ("уязвимости: " + ", ".join((keys or p.get("vuln_keys") or [])[:10])) if keys and not pkeys else
+             ("уязвимости: " + ", ".join(list(asked or keys)[:10]) + (f" и ещё {len(asked or keys) - 10}" if len(asked or keys) > 10 else "")) if (asked or keys) and not pkeys else
              ("программы: " + ", ".join(x.name for x in prods if x.key in set(pkeys))[:300]) if pkeys else "—"},
              {"label": "Источники сведений", "text": ", ".join(f"{k.upper()} (обновлено {s.last_ok_at:%d.%m.%Y %H:%M} UTC)" for k, s in sorted(states.items()) if s.enabled and s.last_ok_at) or "локальная база пуста — загрузите источники"},
              {"label": "Статусы сопоставления", "text": ", ".join(M.STATUS_RU[s] for s in M.AFFECTED if s in want)}]
@@ -387,7 +512,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                       (criteria.has_fix is not None, "Исправление", "Есть сведения" if criteria.has_fix else "Сведений нет")):
             if checked:
                 conds.append({"label": title, "text": value})
-    notes = ["Это потенциальные уязвимости, найденные KAV Checker по внешним базам (NVD, CISA KEV, OSV, БДУ ФСТЭК) и каталогу установленного ПО; они НЕ подтверждены Kaspersky Security Center. "
+    notes = ["Ответ собран из трёх источников. Kaspersky — обнаружения на компьютерах: под одной записью KLA бывает несколько CVE. Внешние базы (NVD, CISA KEV, OSV, БДУ ФСТЭК) — совпадения по названию и версии программы, "
+             "такие находки НЕ подтверждены Kaspersky Security Center. Снимок Windows — оценка сборки и компонентов по бюллетеням Microsoft. Источник и основание указаны в каждой строке."] + notes if joint else ["Это потенциальные уязвимости, найденные KAV Checker по внешним базам (NVD, CISA KEV, OSV, БДУ ФСТЭК) и каталогу установленного ПО; они НЕ подтверждены Kaspersky Security Center. "
              "Статус сопоставления и основание указаны в каждой строке; совпадение по одному названию программы подтверждением не считается."] + notes
     if by_status["clarify"] or by_status["potential"]:
         notes.append(f"Требуют ручной проверки: «потенциально затронуто» — компьютеров {by_status['potential']}, «требуется уточнение» — {by_status['clarify']} "
@@ -412,14 +538,17 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     by_vuln: dict[str, dict] = {}
     for r in out:
         g = by_vuln.setdefault(r["vuln_key"], {"vuln_key": r["vuln_key"], "ids": r["ids"], "title": r["title"], "severity_ru": r["severity_ru"], "rank": r["rank"], "kev": r["kev"], "score": r["score"],
-                                                "hosts": set(), "installs": set(), "best": "insufficient", "sources": r["sources"], "fix": r["fix"]})
+                                                "hosts": set(), "installs": set(), "best": "insufficient", "sources": r["sources"], "fix": r["fix"], KSC: set(), EXT: set(), WIN: set()})
         g["hosts"].add(r["host_id"])
+        for who in r["found_by"].split(", "):
+            g[who].add(r["host_id"])
         g["installs"].add((r["host_id"], r["product_id"]))
         g["best"] = max([g["best"], r["status"]], key=lambda s: M.STATUS_RANK[s])
-    vuln_rows = sorted(({**{k: g[k] for k in ("vuln_key", "ids", "title", "severity_ru", "kev", "score", "sources", "fix")}, "hosts": len(g["hosts"]), "installs": len(g["installs"]),
+    vuln_rows = sorted(({**{k: g[k] for k in ("vuln_key", "ids", "title", "severity_ru", "kev", "score", "sources", "fix")}, "hosts": len(g["hosts"]), "installs": len(g["installs"]), "by_ksc": len(g[KSC]), "by_ext": len(g[EXT]), "by_win": len(g[WIN]), "note": "",
                          "status_ru": M.STATUS_RU[g["best"]], "_r": g["rank"], "_k": bool(g["kev"])} for g in by_vuln.values()), key=lambda g: (-int(g["_k"]), -g["_r"], -g["hosts"]))
     for g in vuln_rows:
         g.pop("_r"), g.pop("_k")
+    none = {"hosts": 0, "installs": 0, "by_ksc": 0, "by_ext": 0, "by_win": 0, "note": ""}
     if p.get("vuln_keys") and criteria is None:      # каждая запрошенная уязвимость — строкой, даже если никого не затрагивает: «проверено, не найдено» тоже результат
         for k in keys:
             if k in by_vuln:
@@ -428,15 +557,20 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             skipped = v is not None and (v.sev_rank < min_rank or p.get("exploited_only") and not v.exploited)
             vuln_rows.append({"vuln_key": k, "ids": (v.ids_text.upper() if v else k)[:120], "title": (v.title if v else "")[:200], "severity_ru": SEV_RU[next((s for s, rank in SEV_RANK.items() if v and rank == v.sev_rank), "")],
                               "kev": "да" if v and v.exploited else "", "score": v.score if v else None, "sources": ", ".join(sorted(aff_ids.get(k, set()))), "fix": "есть сведения об исправлении" if v and v.has_fix else "нет сведений",
-                              "hosts": 0, "installs": 0, "status_ru": "Не входит в условия отчёта" if skipped else "Затронутых компьютеров не найдено"})
-        vuln_rows += [{"vuln_key": k, "ids": k, "title": "", "severity_ru": "", "kev": "", "score": None, "sources": "", "fix": "", "hosts": 0, "installs": 0, "status_ru": "Нет в локальной базе: не проверена"} for k in missing]
+                              **none, "status_ru": "Не входит в условия отчёта" if skipped else "Затронутых компьютеров не найдено"})
+        vuln_rows += [{"vuln_key": k, "ids": k, "title": "", "severity_ru": "", "kev": "", "score": None, "sources": "", "fix": "", **none, "status_ru": "Нет в локальной базе: не проверена"} for k in missing if k not in by_vuln]
+    for g in vuln_rows:
+        if g["vuln_key"] in win_keys and g["status_ru"] != "Не входит в условия отчёта":
+            g["note"] = windows_note(win_hosts, covered, review.get(g["vuln_key"], set()), ctx.windows)
+            if not g["hosts"] and (not win_hosts or win_hosts - covered or win_hosts & review.get(g["vuln_key"], set())):
+                g["status_ru"] = "Компонент Windows: данных для ответа мало"
     by_key = {g["vuln_key"]: g for g in vuln_rows}
-    checked = [{"id": raw, **{f: by_key[key or raw][f] for f in ("hosts", "status_ru", "severity_ru", "title", "kev")}, "known": key is not None} for raw, key in asked.items() if (key or raw) in by_key]
+    checked = [{"id": raw, **{f: by_key[key or raw][f] for f in ("hosts", "status_ru", "severity_ru", "title", "kev", "by_ksc", "by_ext", "by_win", "note")}, "known": key is not None} for raw, key in asked.items() if (key or raw) in by_key]
     area_rows = area_summary(area, out)
     if criteria is not None:
         metrics.append(metric("catalog", "Уязвимостей в выборке внешней базы", len(catalog_rows)))
     catalog_table = [{"id": "catalog", "title": "Уязвимости из внешней базы", "columns": CATALOG_COLS, "rows": catalog_rows}] if criteria is not None else []
-    return {"title": f"Уязвимости по внешним базам: {label}", "subtitle": "Потенциально затронутые компьютеры по сведениям NVD, CISA KEV, OSV и БДУ ФСТЭК и каталогу установленного ПО",
+    return {"title": f"{'Проверка уязвимостей' if joint else 'Уязвимости по внешним базам'}: {label}", "subtitle": "Компьютеры по данным Kaspersky, внешних баз и снимков Windows" if joint else "Потенциально затронутые компьютеры по сведениям NVD, CISA KEV, OSV и БДУ ФСТЭК и каталогу установленного ПО",
             "conditions": conds, "metrics": metrics,
             "severity": {"title": "Компьютеры по наивысшему приоритету (сумма = затронуто компьютеров; наличие уязвимости в каталоге CISA KEV приравнено к критической)",
                          "levels": [{"key": k, "label": SEV_LABEL[k], "value": lv[k], "hint": ""} for k in ("critical", "high", "warning")]},
@@ -452,7 +586,9 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                 {"id": "programs", "title": "Программы", "columns": [col("program", "Программа"), col("installed_version", "Установленная версия", "mono"), col("hosts", "Компьютеров", "num"), col("vulns", "Уязвимостей", "num"),
                                                                     col("status_ru", "Лучший статус"), col("worst", "Наивысшая опасность", "sev")], "rows": prog_rows},
                 {"id": "vulns", "title": "Уязвимости", "columns": [col("vuln_key", "Уязвимость", "mono"), col("ids", "Идентификаторы", "mono"), col("title", "Название"), col("severity_ru", "Опасность", "sev"), col("score", "CVSS", "num"),
-                                                                    col("kev", "В каталоге CISA KEV"), col("hosts", "Компьютеров", "num"), col("installs", "Установок", "num"), col("status_ru", "Лучший статус"),
+                                                                    col("kev", "В каталоге CISA KEV"), col("hosts", "Компьютеров", "num"),
+                                                                    *([col("by_ksc", "Нашёл Kaspersky", "num"), col("by_ext", "По внешним базам", "num"), col("by_win", "По снимку Windows", "num")] if joint else []),
+                                                                    col("installs", "Установок", "num"), col("status_ru", "Лучший статус"), *([col("note", "Пояснение")] if joint else []),
                                                                     col("sources", "Источники"), col("fix", "Исправление")], "rows": vuln_rows}]}
 
 
