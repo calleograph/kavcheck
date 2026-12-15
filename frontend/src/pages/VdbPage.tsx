@@ -9,13 +9,14 @@ import { Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
 import { ExpandCell, ExpandTh, ExpandedRow, XGrid, XItem, useExpanded } from "../components/ExpandRow";
 import { ListFoot, VirtualRows, useInfinite, useKept, type Chunk } from "../components/Infinite";
+import { MAX_REPORT_VULNS } from "../components/ReportScope";
 import { CheckAll, QuickReportPanel, ReportDock, useRowSel } from "../components/QuickReport";
 import { useToast } from "../components/Toast";
 import { catalogProductHref, CVSS_RANGES, Kev, LevelBadge, StatusBadge, VdbAssessment } from "../components/VdbBits";
 import { FilterBar, FilterRange, ReportButton } from "../components/FilterBar";
 import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters";
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
-import { fmt, fmtDate, num, plural } from "../util";
+import { fmt, fmtDate, num, plural, VULN_ID } from "../util";
 
 type Tab = "search" | "mine" | "sources";
 type Sev = "" | "critical" | "high" | "medium";
@@ -26,8 +27,6 @@ const CAT_TITLE: Record<VdbCategory, string> = { os: "Операционные �
 const CAT_HINT: Record<VdbCategory, string> = { os: "Windows, ядро и дистрибутивы Linux", system: "Bash, OpenSSL, OpenSSH, библиотеки, пакеты ОС, среды выполнения, драйверы", application: "Браузеры, офис, серверное ПО, базы данных, средства разработки", unclassified: "Категорию нельзя определить уверенно: назначьте вручную" };
 const STAT_OPTS: [Stat, string][] = [["", "Любая"], ["confirmed", "Подтверждено"], ["potential", "Потенциально"], ["clarify", "Требует уточнения"], ["insufficient", "Данных недостаточно"]];
 const SRC_TITLE: Record<string, string> = { nvd: "NVD", kev: "CISA KEV", osv: "OSV", bdu: "БДУ ФСТЭК", cve: "CVE.org" };
-/** Идентификатор одной уязвимости (как vdb/lookup.ID_RE): CVE, БДУ, GHSA и идентификаторы баз OSV — для него поиск идёт и во внешние базы «здесь и сейчас». */
-const VULN_ID = /^(CVE-\d{4}-\d{4,}|BDU:\d{4}-\d{5}|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|(?!CVE-)[A-Z][A-Z0-9]{1,15}-(?=[A-Z0-9.:_-]*\d)[A-Z0-9][A-Z0-9.:_-]{2,40})$/i;
 
 /** Параметры сервера для выбранного диапазона CVSS: готовый уровень или свои границы (свои важнее). */
 function scoreParams(range: string, lo: string, hi: string): { score_min?: number; score_max?: number; no_score?: boolean } {
@@ -62,7 +61,7 @@ export default function VdbPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
-type Report = { title: string; keys: string[]; products?: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
+type Report = { title: string; bag?: boolean; keys: string[]; products?: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
 const CATALOG_COLUMNS: ColumnFilter[] = [
   { key: "software", label: "Продукты" },
   { key: "finding", label: "Наша инфраструктура", options: [["not_found", "Не найдено"], ["confirmed", "Подтверждено источником"],
@@ -80,10 +79,10 @@ const PLAN_COLUMNS: ColumnFilter[] = [
   { key: "hosts_min", end: "hosts_max", label: "Компьютеров по каталогу", type: "number" },
   { key: "eol_status", label: "EOL", options: [["eol", "Поддержка закончилась"], ["extended", "Расширенная поддержка"], ["upcoming", "Скоро EOL"], ["none", "Нет сведений EOL"]] },
 ];
-function ReportHost({ ctx, report, onClose }: { ctx: Ctx; report: Report | null; onClose: () => void }) {
+function ReportHost({ ctx, report, onBag, onClose }: { ctx: Ctx; report: Report | null; onBag?: (ids: string[]) => void; onClose: () => void }) {
   if (!report) return null;
   return <QuickReportPanel kind="quick_extvulns" title={report.title} lede={report.plan ? "Приоритеты обновления по каталогу установленного ПО" : "Потенциально затронутые компьютеры по внешним базам и каталогу установленного ПО"}
-    sourceIds={ctx.current ? [ctx.current.id] : []} options={report.plan ? { scope: false } : { scope: true, ext: true, zoneFilter: true }}
+    sourceIds={ctx.current ? [ctx.current.id] : []} options={report.plan ? { scope: false } : { scope: true, ext: true, area: true, vulns: !!report.bag || report.keys.length > 0 }} onVulns={report.bag ? onBag : undefined}
     params={{ vuln_keys: report.keys, product_keys: report.products, search_filters: report.criteria, plan_filters: report.plan }} activityDays={ctx.me.activity_days} canReport={isAnalyst(ctx.me.user.role)} onClose={onClose} />;
 }
 
@@ -101,13 +100,17 @@ function SearchView({ ctx }: { ctx: Ctx }) {
   const [range, setRange] = useKept("vdb.range", ""); const [lo, setLo] = useKept("vdb.lo", ""); const [hi, setHi] = useKept("vdb.hi", "");
   const [sort, setSort] = useKept("vdb.sort", "priority"); const [desc, setDesc] = useKept("vdb.desc", true);
   const sel = useRowSel<string>(); const [report, setReport] = useState<Report | null>(null); const ex = useExpanded<string>();
+  const [bag, setBag] = useKept<string[]>("vdb.bag", []);              // список для отчёта: не сбрасывается при новом поиске
+  const inBag = (k: string) => bag.includes(k);
+  const toBag = (k: string) => setBag((b) => (b.includes(k) ? b.filter((x) => x !== k) : [...b, k].slice(0, MAX_REPORT_VULNS)));
+  const openBag = () => setReport({ bag: true, keys: bag, title: "Отчёт по списку уязвимостей" });
   const columns = useColumnFilters("vdbcatalog", CATALOG_COLUMNS);
   const canReport = isAnalyst(ctx.me.user.role);
   useEffect(() => { const t = window.setTimeout(() => { setApplied(q); setAppliedV(version); }, 350); return () => window.clearTimeout(t); }, [q, version]);
   const criteria = { ...columns.values, q: applied, version: appliedV.trim() || undefined, min_severity: sev, ...scoreParams(range, lo, hi), exploited: kev || undefined,
     has_fix: fix || undefined, affects: (mine && columns.values.finding !== "not_found") || undefined, source, published_from: pf, published_to: pt, modified_from: mf, modified_to: mt, sort, desc };
   const selectionKey = JSON.stringify(criteria);
-  useEffect(() => { sel.clear(); setReport(null); }, [sid, selectionKey]);
+  useEffect(() => { sel.clear(); setReport((r) => (r?.bag ? r : null)); }, [sid, selectionKey]);      // отчёт по списку от условий поиска не зависит
   const list = useInfinite<VdbVulnRow>(`vdb:${sid}`, [selectionKey],
     (offset, limit) => api.vdb.list({ ...criteria, offset, limit }, sid) as unknown as Promise<Chunk<VdbVulnRow>>);
   const onSort = (k: string) => { if (sort === k) setDesc(!desc); else { setSort(k); setDesc(true); } };
@@ -149,9 +152,10 @@ function SearchView({ ctx }: { ctx: Ctx }) {
           ...columns.chips]}
         onReset={() => { setQ(""); setSev(""); setKev(false); setMine(false); setVersion(""); setRange(""); setLo(""); setHi(""); setFix(false); setSource(""); setPf(""); setPt(""); setMf(""); setMt(""); setSp((p) => { columns.clear(p); return p; }); }}
         count={{ n: list.initial ? null : list.total, noun: ["уязвимость", "уязвимости", "уязвимостей"] }} onRefresh={() => list.reload()} refreshing={list.refreshing}
+        extra={canReport && <button type="button" className="btn mini" onClick={openBag} title="Добавьте одну или несколько CVE и выберите подсети, зоны или компьютеры"><Icon name="plus" size={15} />Отчёт по списку CVE{bag.length > 0 && <span className="fbar-badge" aria-label={`в списке: ${bag.length}`}>{num(bag.length)}</span>}</button>}
         report={canReport ? { onClick: reportView, disabled: list.initial || list.refreshing || !!list.error || columns.editing || q !== applied || version !== appliedV || !list.total,
           title: sel.count ? "Отчёт по отмеченным уязвимостям" : "Отчёт по найденным уязвимостям: потенциально затронутые компьютеры" } : null} />
-      {VULN_ID.test(applied.trim()) && <IdLookup ctx={ctx} id={applied.trim()} onOpen={(k) => setSp((p) => { p.set("v", k); return p; })} onReport={canReport ? (k) => setReport({ title: `Проверка инфраструктуры: ${k}`, keys: [k] }) : null} />}
+      {VULN_ID.test(applied.trim()) && <IdLookup ctx={ctx} id={applied.trim()} onOpen={(k) => setSp((p) => { p.set("v", k); return p; })} onReport={canReport ? (k) => setReport({ title: `Проверка инфраструктуры: ${k}`, keys: [k] }) : null} inBag={inBag} onBag={canReport ? toBag : null} />}
       {applied.trim().length >= 2 && !appliedV.trim() && <KscHits ctx={ctx} q={applied.trim()} />}
       {list.error && list.initial && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{list.error}</div></div>}
       {!(VULN_ID.test(applied.trim()) && !list.initial && list.total <= 1) && <div className={`table-scroll ${list.refreshing && !list.initial ? "is-busy" : ""}`}>
@@ -173,7 +177,8 @@ function SearchView({ ctx }: { ctx: Ctx }) {
                   <td className="hide-md">{v.sources.map((s) => <span key={s} className="chip tiny">{SRC_TITLE[s] ?? s}</span>)}</td>
                   <td className="nowrap small hide-md">{fmtDate(v.published)}</td>
                   <td className="hide-sm">{v.finding ? <><StatusBadge s={v.finding.status} label={v.finding.status_ru} /><span className="sub"><button type="button" className="link-btn" onClick={() => setReport({ title: `Проверка инфраструктуры · ${v.key}`, keys: [v.key] })}>{num(v.finding.installs)} уст.</button>{v.finding.new ? " · новая" : ""}</span></> : <span className="muted small">не найдено</span>}</td>
-                  <td className="actions hide-sm">{canReport && <button type="button" className="btn mini ghost row-act" onClick={() => setReport({ title: `Проверка инфраструктуры: ${v.key}`, keys: [v.key] })}><Icon name="target" size={15} />Проверить</button>}</td>
+                  <td className="actions hide-sm">{canReport && <><button type="button" className="btn mini ghost row-act" onClick={() => setReport({ title: `Проверка инфраструктуры: ${v.key}`, keys: [v.key] })}><Icon name="target" size={15} />Проверить</button>
+                    <BagButton id={v.key} on={inBag(v.key)} onClick={() => toBag(v.key)} /></>}</td>
                 </tr>
                 <ExpandedRow id={`vd${v.key}`} open={ex.has(v.key)} colSpan={10}>
                   <XGrid>
@@ -193,9 +198,13 @@ function SearchView({ ctx }: { ctx: Ctx }) {
       <ReportDock label="Выбранные уязвимости" count={sel.count} noun={["уязвимость выбрана", "уязвимости выбраны", "уязвимостей выбрано"]} canReport={canReport} onClear={sel.clear}
         onReport={reportView} />
       {open && <VdbCardPanel ctx={ctx} id={open} onClose={() => setSp((p) => { p.delete("v"); return p; })} onReport={(r) => setReport(r)} />}
-      <ReportHost ctx={ctx} report={report} onClose={() => setReport(null)} />
+      <ReportHost ctx={ctx} report={report} onBag={setBag} onClose={() => setReport(null)} />
     </>
   );
+}
+
+function BagButton({ id, on, onClick }: { id: string; on: boolean; onClick: () => void }) {
+  return <button type="button" className="btn mini ghost icon" aria-pressed={on} aria-label={`${on ? "Убрать из списка для отчёта" : "Добавить в список для отчёта"}: ${id}`} title={on ? "Убрать из списка для отчёта" : "Добавить в список для отчёта"} onClick={onClick}><Icon name={on ? "check" : "plus"} size={15} /></button>;
 }
 
 /** Сопоставление с установленным ПО выбранного источника: программа, версия, результат, компьютеры (общая часть карточки и поиска по идентификатору). */
@@ -222,7 +231,7 @@ function InfraTable({ ctx, infra }: { ctx: Ctx; infra: { catalog: boolean; match
 
 /** Одна уязвимость по идентификатору — везде сразу: локальная база, первоисточники (CVE.org, NVD, OSV) «здесь и сейчас» и применимость к нашему контуру.
  *  Если в локальной базе записи нет (свежая или старая CVE), внешние базы опрашиваются сразу; если есть — по кнопке. */
-function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen: (key: string) => void; onReport: ((key: string) => void) | null }) {
+function IdLookup({ ctx, id, inBag, onBag, onOpen, onReport }: { ctx: Ctx; id: string; inBag: (key: string) => boolean; onBag: ((key: string) => void) | null; onOpen: (key: string) => void; onReport: ((key: string) => void) | null }) {
   const [r, setR] = useState<VdbLookup | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const run = (live: boolean) => { setBusy(true); setErr(""); api.vdb.lookup(id, live, ctx.current?.id).then(setR).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
   useEffect(() => { setR(null); run(false); }, [id, ctx.current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -240,6 +249,7 @@ function IdLookup({ ctx, id, onOpen, onReport }: { ctx: Ctx; id: string; onOpen:
         <div className="spacer" />
         {r?.local && <button type="button" className="btn mini" onClick={() => onOpen(r.local!.key)}>Карточка</button>}
         {r?.local && onReport && r.local.products.length > 0 && <button type="button" className="btn mini" onClick={() => onReport(r.local!.key)}><Icon name="target" size={15} />Проверить инфраструктуру</button>}
+        {r?.local && onBag && <button type="button" className="btn mini" aria-pressed={inBag(r.local.key)} onClick={() => onBag(r.local!.key)}><Icon name={inBag(r.local.key) ? "check" : "plus"} size={15} />{inBag(r.local.key) ? "В списке для отчёта" : "В список для отчёта"}</button>}
         {r && <button type="button" className="btn mini ghost" disabled={busy} onClick={() => run(true)} title="Запросить запись в CVE.org, NVD и OSV прямо сейчас"><Icon name="refresh" size={15} />{lv ? "Обновить из внешних баз" : "Свежие данные из внешних баз"}</button>}
       </div>
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}

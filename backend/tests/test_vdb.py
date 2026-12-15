@@ -676,3 +676,36 @@ async def test_report_lists_only_selected_vdb_sources_without_ksc(app, client):
     assert rerun.status_code == 201 and rerun.json()["params"]["source_keys"] == ["nvd", "eol"]
     invalid = await client.post("/api/v1/quick/preview", json={**body, "params": {"source_keys": ["unknown"]}})
     assert invalid.status_code == 422
+
+
+def test_report_area_parameters_are_validated():
+    from pydantic import ValidationError
+
+    from app.api.schemas import QuickExtVulns
+
+    p = QuickExtVulns(vuln_keys=["cve-2099-1"], nets=["192.0.2.0/24, 198.51.100.5-20", "192.0.2.0/24"], zones=["none", "none"], host_ids=[3])
+    assert p.nets == ["192.0.2.0/24", "198.51.100.5-20"] and p.zones == ["none"] and p.vuln_keys == ["CVE-2099-1"]
+    for bad in ({"nets": ["srv-01"]}, {"nets": ["192.0.2.300"]}, {"zones": ["x'; --"]}, {"host_ids": ["1 OR 1=1"]}):
+        with pytest.raises(ValidationError):
+            QuickExtVulns(vuln_keys=["CVE-2099-1"], **bad)
+
+
+async def test_source_numbers_resolve_by_index_before_alias_search(app):
+    from sqlalchemy import event
+
+    from app.reports.quick_ext import resolve_map
+
+    now = utcnow()
+    async with app.state.session_maker() as db:
+        await store.ensure_sources(db)
+        await store.save_batch(db, 1, [Rec(source="bdu", ext_id="BDU:2099-00001", vuln_key="CVE-2099-0007", aliases=["CVE-2099-0007"], title="x", published=now, modified=now),
+                                       Rec(source="osv", ext_id="GHSA-2345-6789-cfgh", vuln_key="CVE-2099-0008", aliases=["CVE-2099-0008", "DSA-9999-1"], title="y", published=now, modified=now)])
+        for s in (await db.execute(select(VdbSource))).scalars():
+            s.active_generation = 1
+        await store.refresh_vulns(db, {"CVE-2099-0007", "CVE-2099-0008"})
+        await db.commit()
+        seen: list[str] = []
+        event.listen(db.bind.sync_engine, "before_cursor_execute", lambda _c, _cur, sql, *_a: seen.append(sql))
+        got = await resolve_map(db, ["bdu:2099-00001", "GHSA-2345-6789-CFGH"])
+        assert got == {"BDU:2099-00001": "CVE-2099-0007", "GHSA-2345-6789-CFGH": "CVE-2099-0008"} and not any("LIKE" in q for q in seen)
+        assert await resolve_map(db, ["DSA-9999-1", "CVE-2099-9999"]) == {"DSA-9999-1": "CVE-2099-0008", "CVE-2099-9999": None}

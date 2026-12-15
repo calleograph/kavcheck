@@ -8,6 +8,7 @@ import { Modal } from "./Dialogs";
 import { Icon } from "./Icons";
 import { DetectionDonut } from "./Charts";
 import { Dock, Segmented } from "./ui";
+import { AreaFields, VulnList, type Area } from "./ReportScope";
 import { ZoneField } from "./ZoneBits";
 import { ZONE_CATEGORIES } from "../pages/zoneCats";
 
@@ -54,7 +55,7 @@ function cell(c: QuickCol, v: string | number | null | undefined) {
   return c.type === "mono" ? <span className="mono small nowrap">{v}</span> : <>{v}</>;
 }
 
-export type QuickScopeOpts = { bi?: boolean; hunt?: boolean; levels?: boolean; period?: boolean; severity?: boolean; patchable?: boolean; scope?: boolean; sections?: boolean; ext?: boolean; zone?: boolean; zoneFilter?: boolean; eol?: boolean; hier?: boolean; ad?: boolean; hierDepts?: string[]; aside?: ReactNode };
+export type QuickScopeOpts = { vulns?: boolean; area?: boolean; bi?: boolean; hunt?: boolean; levels?: boolean; period?: boolean; severity?: boolean; patchable?: boolean; scope?: boolean; sections?: boolean; ext?: boolean; zone?: boolean; zoneFilter?: boolean; eol?: boolean; hier?: boolean; ad?: boolean; hierDepts?: string[]; aside?: ReactNode };
 const EXT_STATUSES: [string, string][] = [["confirmed", "Подтверждено источником"], ["potential", "Потенциально затронуто"], ["clarify", "Требуется уточнение"], ["insufficient", "Данных недостаточно"], ["fixed", "Исправлено (показать отдельно)"]];
 const EOL_STATUSES: [string, string][] = [["eol", "Стандартная поддержка закончилась (EOL)"], ["extended", "Только расширенная (платная) поддержка"], ["upcoming", "Окончание поддержки приближается"], ["undetermined", "ОС: не удалось определить EOL (причина указана)"]];
 export const BI_VIEWS: [string, string][] = [["owners", "Устройства и владельцы"], ["people", "Сотрудники BI"], ["matches", "Сопоставления BI и KSC"], ["history", "История принадлежности устройств"], ["unknown", "Неопределённые владельцы"], ["discrepancies", "Расхождения BI и KSC"], ["problems", "Проблемы защиты и контактные лица"]];
@@ -238,12 +239,15 @@ export function downloadReport(id: string, format: string) {
   link.remove();
 }
 
-export function QuickReportPanel({ kind, params: base, title, lede, options = { scope: true }, activityDays, canReport, sourceIds = [], onClose }: {
-  kind: QuickKind | "version_audit"; params: Record<string, unknown>; title: string; lede?: string; options?: QuickScopeOpts; activityDays: number; canReport: boolean; sourceIds?: string[]; onClose: () => void;
+export function QuickReportPanel({ kind, params: base, title, lede, options = { scope: true }, activityDays, canReport, sourceIds = [], onVulns, onClose }: {
+  kind: QuickKind | "version_audit"; params: Record<string, unknown>; title: string; lede?: string; options?: QuickScopeOpts; activityDays: number; canReport: boolean; sourceIds?: string[]; onVulns?: (ids: string[]) => void; onClose: () => void;
 }) {
   const [extra, setExtra] = useState<Record<string, unknown>>(() => (options.levels ? { levels: defaultLevels(base) } : options.hunt ? { columns: ["host", "user", "zone", "ip", "product", "version", "status_ru", "evidence"] } : {}));
   const params = useMemo(() => ({ ...base, ...extra }), [base, extra]);
   const key = JSON.stringify([kind, sourceIds, params]);
+  const [hostNames, setHostNames] = useState<Record<number, string>>({});
+  const vulns = (params.vuln_keys as string[] | undefined) ?? [];
+  const idle = !!options.vulns && !vulns.length;                     // список уязвимостей пуст: считать нечего
   const [revision, retry] = useState(0);
   const [data, setData] = useState<QuickPreview | null>(null);
   const [err, setErr] = useState("");
@@ -253,9 +257,10 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const seq = useRef(0);
   useEffect(() => {
     const n = ++seq.current; setData(null); setErr(""); setMsg("");
+    if (idle) return;
     const t = window.setTimeout(() => {
       api.quick.preview(kind, params, false, sourceIds).then((r) => { if (n === seq.current) setData(r); }).catch((e) => { if (n === seq.current) setErr((e as ApiError).message); });
-    }, 150);
+    }, options.vulns || options.area ? 600 : 150);      // область и список набирают по частям: не запускаем проверку на каждое добавление
     return () => window.clearTimeout(t);
   }, [key, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -282,7 +287,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
   const hostsUnavailable = hosts?.value === "нет данных";
   const osComponents = kind === "quick_inv" && params.view === "os_components";
   const windowsVulns = kind === "quick_inv" && params.view === "windows_vulns";
-  const canDownload = !!data && !data.unsupported && (data.total > 0 || kind === "quick_detections" || kesPatch || osComponents || windowsVulns);
+  const canDownload = !!data && !data.unsupported && (data.total > 0 || !!doc?.checked?.length || kind === "quick_detections" || kesPatch || osComponents || windowsVulns);
   const employeeTotal = kind === "quick_employee_protection" && data ? (params.view === "diagnostics" ?
     plural(data.total, "источник", "источника", "источников") : params.view === "workplaces" ?
     plural(data.total, "связь", "связи", "связей") : params.view === "devices" ?
@@ -304,7 +309,10 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
         {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div>
           {!data && <button className="btn mini" onClick={() => retry(n => n + 1)}>Повторить просмотр</button>}</div>}
         {msg && <div className="alert info" role="status">{busy ? <span className="spin accent" /> : <Icon name="check" />}<div className="alert-body">{msg}</div></div>}
-        {!data && !err && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents || windowsVulns ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
+        {options.vulns && <VulnList value={vulns} checked={doc?.checked} busy={!data && !err} onChange={(ids) => { setExtra({ ...extra, vuln_keys: ids, search_filters: undefined, product_keys: undefined }); onVulns?.(ids); }} />}
+        {options.area && <AreaFields value={{ nets: [], zones: [], host_ids: [], ...(extra as Partial<Area>) }} hostNames={hostNames} result={doc?.area} sourceId={sourceIds[0]}
+          onChange={(patch, names) => { if (names) setHostNames({ ...hostNames, ...names }); setExtra({ ...extra, ...patch }); }} />}
+        {!data && !err && !idle && <div className="qr-loading" role="status"><span className="spin accent" />{kind === "quick_employee_protection" || kind === "quick_detections" || osComponents || windowsVulns ? "Готовим предпросмотр…" : "Считаем затронутые компьютеры…"}</div>}
         {data?.unsupported && <div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет нужных объектов KSC ({data.unsupported.join(", ")}): отчёт недоступен.</div></div>}
         {options.hunt && <fieldset className="qr-sections"><legend>Результаты в отчёте</legend>
           {([["confirmed", "Подтверждено"], ["probable", "Вероятно"], ["needs_check", "Требует проверки"]] as [string, string][]).map(([k, l]) => {
@@ -337,7 +345,7 @@ export function QuickReportPanel({ kind, params: base, title, lede, options = { 
           {notes.length > 0 && <div className="alert warn qr-notes"><Icon name="info" /><div className="alert-body"><ul>{notes.map((n) => <li key={n}>{n}</li>)}</ul></div></div>}
           {credits.map((provider) => <p key={provider} className="muted small"><GeoIpAttribution provider={provider} /></p>)}
         </>)}
-        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{windowsVulns ? "По выбранным условиям записей нет. В отчёт войдут показатели оценки." : osComponents ? "В отчёт войдут условия отбора и сведения о полноте сбора." : kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
+        {data && !data.unsupported && data.total === 0 && <div className="alert info"><Icon name="info" /><div className="alert-body">{windowsVulns ? "По выбранным условиям записей нет. В отчёт войдут показатели оценки." : osComponents ? "В отчёт войдут условия отбора и сведения о полноте сбора." : kesPatch ? "В отчёт войдут выбранный период, источники и результат проверки." : kind === "quick_detections" ? "За выбранный период и область сохранённых срабатываний нет." : doc?.checked?.length ? "Затронутых компьютеров в выбранной области не найдено. В отчёт войдёт результат по каждой уязвимости." : "По этим условиям данных нет. Измените условия в «Дополнительно» или выбор в таблице."}</div></div>}
         {data && data.total > 0 && (<>
           <h3 className="qr-h">Предпросмотр{data.total > previewRows.length ? `: первые ${previewRows.length} из ${num(data.total)}` : `: ${num(data.total)}`}</h3>
           <div className="table-scroll"><table className="table compact">

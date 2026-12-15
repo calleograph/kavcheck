@@ -15,7 +15,7 @@
 | Защита и уязвимости | Состояние защиты | `/protection` | все | проблемы Kaspersky по компьютерам | `quick_protection` |
 | | Антивирусная защита сотрудников | `/employee-protection`, диагностика источников `/employee-protection?view=diagnostics` | администратор, специалист по ИБ с полным доступом | охват Kaspersky по сотрудникам и устройствам, закрепление рабочих мест, диаграммы, диагностика опросов KSC и Excel ([EMPLOYEE_PROTECTION.md](EMPLOYEE_PROTECTION.md)) | `quick_employee_protection` |
 | | Уязвимости | `/vulnerabilities`, `/vulnerabilities/hosts/:id` | все | обнаружения KSC | `quick_vulns` |
-| | База уязвимостей | `/vdb` | все | внешние базы, поиск, план устранения | `quick_extvulns` |
+| | База уязвимостей | `/vdb` | все | внешние базы, поиск, план устранения, отчёт по списку уязвимостей | `quick_extvulns` |
 | | EOL | `/eol` | все | ПО и ОС без поддержки | `quick_eol` |
 | | События безопасности | `/events` | все | угрозы и обнаружения | `quick_events` |
 | | CVE Hunt | `/hunt` | аналитик, администратор | целевой поиск | `quick_hunt` |

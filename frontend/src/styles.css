@@ -2576,3 +2576,23 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 @media (max-width: 640px) {
   .vuln-host-detail .xgrid { max-inline-size: calc(100vw - 52px); grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Отчёт по списку уязвимостей и области (ReportScope) */
+.rs-block { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 4px 14px 12px; display: grid; gap: 8px; min-width: 0; }
+.rs-block legend { padding: 0 6px; margin-left: -6px; font-size: var(--fs-md); font-weight: 600; }
+.rs-block p { margin: 0; }
+.rs-list { list-style: none; margin: 0; padding: 0; max-height: 264px; overflow: auto; border-block: 1px solid var(--line); }
+.rs-list li { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 2px 0; }
+.rs-list li + li { border-top: 1px solid var(--line); }
+.rs-main { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; }
+.rs-main b { flex: none; max-width: 100%; font-weight: 600; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rs-main .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+.rs-res { flex: none; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rs-res.hit { color: var(--danger-text); font-weight: 600; } .rs-res.unknown { color: var(--warn-text); }
+.rs-x { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; }
+.rs-x:hover { background: var(--accent-soft); color: var(--ink); } .rs-x:focus-visible { outline: none; box-shadow: var(--ring); }
+.rs-add { display: flex; gap: 8px; } .rs-add input { flex: 1; min-width: 0; }
+.rs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px 14px; align-items: start; }
+.rs-grid .picker { width: 100%; }
+.tag-input select { flex: 1; min-width: 120px; min-height: 26px; padding-block: 0; border: 0; background-color: transparent; box-shadow: none; }
+@media (max-width: 640px) { .rs-main { flex-direction: column; gap: 0; } .rs-main .muted { max-width: 100%; } .rs-x { width: 40px; height: 40px; } }

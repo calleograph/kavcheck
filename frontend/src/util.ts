@@ -30,3 +30,14 @@ export function maskSecrets(text: string): string {
     .replace(/(\/\/[^\s/:@]+:)[^\s/@]+(@)/g, "$1••••$2")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "-----BEGIN PRIVATE KEY----- •••• -----END PRIVATE KEY-----");
 }
+
+/** Идентификатор одной уязвимости (как vdb/lookup.ID_RE): CVE, БДУ, GHSA и идентификаторы баз OSV. */
+export const VULN_ID = /^(CVE-\d{4}-\d{4,}|BDU:\d{4}-\d{5}|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|(?!CVE-)[A-Z][A-Z0-9]{1,15}-(?=[A-Z0-9.:_-]*\d)[A-Z0-9][A-Z0-9.:_-]{2,40})$/i;
+
+/** Идентификаторы уязвимостей из произвольного текста (письмо, бюллетень, столбец таблицы): без повторов, в порядке появления. */
+export function vulnIds(text: string): string[] {
+  const t = text.replace(/[\u2010-\u2015\u2212]/g, "-").replace(/БДУ\s*:?\s*(?=\d{4}-\d{5})/gi, "BDU:");
+  const known = t.match(/CVE-\d{4}-\d{4,}|BDU:\d{4}-\d{5}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}/gi) ?? [];
+  const other = t.split(/[\s,;]+/).filter((x) => VULN_ID.test(x));                 // DSA-…, RHSA-… и другие записи OSV — только отдельным словом
+  return [...new Set([...known, ...other].map((x) => x.toUpperCase()))];
+}

@@ -6,16 +6,21 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from ipaddress import AddressValueError, IPv4Address
 
 from sqlalchemy import select, text
 
+from ..ksc import queries as q
 from ..ksc.driver import KscError, Session, SourceClient
-from ..models import VdbFinding, VdbFindingProduct, VdbSource, VdbVuln
+from ..models import VdbFinding, VdbFindingProduct, VdbRecord, VdbSource, VdbVuln
+from ..netsearch import parse_token
 from ..vdb import match as M
 from ..vdb.normalize import SEV_RANK, SEV_RU
 from ..vdb.plan import EOL_NAMES, PlanFilters, plan_page
 from ..vdb.classify import CATEGORY_RU
 from ..vdb.sources import INFO
+from ..vdb.store import active
 from ..vdb.search import CatalogFilters, catalog_query, product_findings, version_matches
 from . import audit
 from .quick import Ctx, col, metric, apply_scope, host_part, scope_conditions, scope_notes
@@ -88,23 +93,79 @@ def _level(rank: int) -> str:
     return LEVEL.get(rank, "warning")
 
 
-async def resolve_keys(db, ids: list[str]) -> tuple[list[str], list[str]]:
-    """Общие ключи уязвимостей по введённым идентификаторам (CVE, BDU:…, OSV/GHSA…): любой идентификатор записи подходит. Возвращает (найденные, не найденные).
-    Сначала одним запросом по точному ключу; поиск по псевдонимам (медленный, по тексту) — только для не найденных."""
+async def resolve_map(db, ids: list[str]) -> dict[str, str | None]:
+    """Введённый идентификатор (CVE, BDU:…, OSV/GHSA…) → общий ключ уязвимости; любой идентификатор записи подходит, None — в локальной базе нет.
+    Сначала списком по точному ключу и по номеру записи источника (БДУ, GHSA) — оба по индексу; поиск по псевдонимам (около 0,1 с на номер) — только для оставшихся."""
     want = list(dict.fromkeys(i.strip().upper() for i in ids if i and i.strip()))
     have: set[str] = set()
     for i in range(0, len(want), 400):
         have |= set((await db.execute(select(VdbVuln.vuln_key).where(VdbVuln.vuln_key.in_(want[i:i + 400])))).scalars().all())
-    found, missing = [], []
+    by_ext: dict[str, str] = {}
+    rest = [r for r in want if r not in have]
+    for i in range(0, len(rest), 400):
+        part = rest[i:i + 400]
+        ids = part + ["GHSA" + r[4:].lower() for r in part if r.startswith("GHSA-")]       # в OSV буквы после GHSA строчные
+        by_ext |= {e.upper(): k for e, k in (await db.execute(select(VdbRecord.ext_id, VdbRecord.vuln_key).join(VdbSource, active(VdbRecord)).join(VdbVuln, VdbVuln.vuln_key == VdbRecord.vuln_key).where(VdbRecord.ext_id.in_(ids)))).all()}
+    out: dict[str, str | None] = {}
     for raw in want:
-        if raw in have:
-            found.append(raw)
+        if raw in have or raw in by_ext:
+            out[raw] = raw if raw in have else by_ext[raw]
             continue
         t = like_escape(raw.lower())
         row = (await db.execute(select(VdbVuln.vuln_key).where(VdbVuln.ids_text.like(f"% {t} %", escape="\\") | VdbVuln.ids_text.like(f"{t} %", escape="\\")
                                                               | VdbVuln.ids_text.like(f"% {t}", escape="\\") | (VdbVuln.ids_text == raw.lower())).limit(1))).scalar_one_or_none()
-        (found if row else missing).append(row or raw)
-    return found, missing
+        out[raw] = row
+    return out
+
+
+async def resolve_keys(db, ids: list[str]) -> tuple[list[str], list[str]]:
+    return split_keys(await resolve_map(db, ids))
+
+
+def split_keys(got: dict[str, str | None]) -> tuple[list[str], list[str]]:
+    """Общие ключи без повторов и идентификаторы, которых нет в локальной базе."""
+    return list(dict.fromkeys(k for k in got.values() if k)), [raw for raw, k in got.items() if k is None]
+
+
+def ip_number(ip: str) -> int | None:
+    try:
+        return int(IPv4Address(ip or ""))
+    except AddressValueError:
+        return None
+
+
+async def area_parts(client: SourceClient, p: dict, ctx: Ctx) -> list[tuple[str, str, Callable[[int, dict], bool]]]:
+    """Части области отчёта: (вид, название, условие). Компьютер входит в отчёт, если подходит хотя бы под одну; пустой список — все компьютеры источника."""
+    parts: list[tuple[str, str, Callable[[int, dict], bool]]] = []
+    for t in map(parse_token, p.get("nets") or []):
+        parts.append(("Подсеть", t.text, lambda _hid, h, t=t: (n := ip_number(h.get("ip"))) is not None and t.lo <= n <= t.hi))
+    for name, ids in ctx.zone_sets:
+        parts.append(("Зона ответственности", name, lambda hid, _h, ids=ids: hid in ids))
+    picked = list(dict.fromkeys(int(i) for i in p.get("host_ids") or []))
+    if picked:
+        names = {int(r["host_id"]): r["name"] for r in await client.run(q.HOSTS_BY_IDS.format(ids=q.ids_list(picked)), max_rows=1000)}
+        for i in picked:
+            parts.append(("Компьютер", names.get(i) or f"№ {i} (нет в KSC)", lambda hid, _h, i=i: hid == i))
+    return parts
+
+
+def area_summary(parts: list, rows: list[dict]) -> list[dict]:
+    """Строка на каждую часть области, в том числе без затронутых компьютеров: по ней видно, что подсеть, зона или компьютер проверены."""
+    by_host: dict[int, list[dict]] = {}              # условие проверяется на компьютер, а не на каждое из сотен тысяч обнаружений
+    for r in rows:
+        by_host.setdefault(r["host_id"], []).append(r)
+    out = []
+    for kind, name, match in parts:
+        hit = [r for hid, rs in by_host.items() if match(hid, rs[0]) for r in rs]
+        vulns = sorted({r["vuln_key"] for r in hit})
+        rank = max((r["rank"] for r in hit), default=-1)
+        out.append({"kind": kind, "area": name, "hosts": len({r["host_id"] for r in hit}), "vulns": len(vulns), "kev": len({r["vuln_key"] for r in hit if r["kev"]}),
+                    "worst": SEV_RU[next((k for k, v in SEV_RANK.items() if v == rank), "")] if hit else "", "vuln_list": ", ".join(vulns)})
+    return out
+
+
+AREA_COLS = [col("kind", "Область"), col("area", "Подсеть, зона или компьютер"), col("hosts", "Затронуто компьютеров", "num"), col("vulns", "Уязвимостей", "num"),
+             col("kev", "Из них в каталоге CISA KEV", "num"), col("worst", "Наивысшая опасность", "sev"), col("vuln_list", "Какие уязвимости", "mono")]
 
 
 def like_escape(t: str) -> str:
@@ -171,7 +232,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             notes.append("Каталог программ источника ещё не построен. В отчёте доступны сведения из внешних баз.")
         matcher = M.Matcher(prods, maps)
         pkeys = [k for k in p.get("product_keys") or [] if k]
-        keys, missing = await resolve_keys(db, p.get("vuln_keys") or [])
+        asked = await resolve_map(db, p.get("vuln_keys") or [])
+        keys, missing = split_keys(asked)
         if criteria is not None:
             matches = await _catalog_selection(db, ctx.source_id, criteria, keys) if keys or not missing else []
             keys = [v.vuln_key for v, _ in matches]
@@ -239,13 +301,20 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             rows_src, summ = await asyncio.to_thread(work)
         if summ.get("excluded_not_computers"):
             notes.append(f"Не вошли записи кластеров и подчинённых серверов (не компьютеры): {summ['excluded_not_computers']}.")
-    only = {int(i) for i in p.get("host_ids") or []}
-    if only:
-        rows_src = [r for r in rows_src if int(r["host_id"]) in only]
+    area = await area_parts(client, p, ctx)
+    if area:
+        first = {int(r["host_id"]): r for r in rows_src}
+        inside = {hid for hid, r in first.items() if any(match(hid, r) for _k, _n, match in area)}
+        rows_src = [r for r in rows_src if int(r["host_id"]) in inside]
+    picked = {int(i) for i in p.get("host_ids") or []}
     hosts = {}
     for r in rows_src:
         hosts.setdefault(r["host_id"], r)
-    keep, info = apply_scope(hosts, p, ctx)
+    keep, info = apply_scope({k: h for k, h in hosts.items() if k not in picked}, p, ctx)
+    if picked:                          # выбранный поимённо компьютер проверяется и при давней связи с KSC: иначе отчёт показал бы его незатронутым
+        own, own_info = apply_scope({k: h for k, h in hosts.items() if k in picked}, {**p, "include_inactive": True}, ctx)
+        keep |= own
+        info = {**info, "hidden_offline": info["hidden_offline"] + own_info["hidden_offline"], "online_unavailable": info["online_unavailable"] or own_info["online_unavailable"]}
     notes += scope_notes(info, p, ctx)
     out: list[dict] = []
     seen: set[tuple] = set()
@@ -283,6 +352,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     label = ", ".join(sorted(vulns_u)[:3]) + (f" и ещё {len(vulns_u) - 3}" if len(vulns_u) > 3 else "") if vulns_u else (", ".join(p.get("vuln_keys") or [])[:60] or "по продуктам")
     if criteria is not None:
         label = "по условиям поиска"
+    elif asked:                          # в заголовке — запрошенный список, а не только то, что нашлось
+        label = ", ".join(list(asked)[:3]) + (f" и ещё {len(asked) - 3}" if len(asked) > 3 else "")
     conds = [{"label": "Что проверено", "text": f"все известные уязвимости из внешних баз (с находками по каталогу источника): {len(keys)}" if p.get("all_known") else
              ("уязвимости: " + ", ".join((keys or p.get("vuln_keys") or [])[:10])) if keys and not pkeys else
              ("программы: " + ", ".join(x.name for x in prods if x.key in set(pkeys))[:300]) if pkeys else "—"},
@@ -291,6 +362,9 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if keys and pkeys:
         conds.append({"label": "Уязвимости", "text": ", ".join(keys[:10])})
     conds += scope_conditions(p, ctx)
+    for kind, title in (("Подсеть", "Подсети"), ("Зона ответственности", "Зоны ответственности"), ("Компьютер", "Компьютеры")):
+        if names := [n for k, n, _m in area if k == kind]:
+            conds.append({"label": title, "text": ", ".join(names[:20]) + (f" и ещё {len(names) - 20}" if len(names) > 20 else "")})
     if p.get("min_severity"):
         conds.append({"label": "Опасность не ниже", "text": SEV_RU[p["min_severity"]]})
     if p.get("exploited_only"):
@@ -346,6 +420,19 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                          "status_ru": M.STATUS_RU[g["best"]], "_r": g["rank"], "_k": bool(g["kev"])} for g in by_vuln.values()), key=lambda g: (-int(g["_k"]), -g["_r"], -g["hosts"]))
     for g in vuln_rows:
         g.pop("_r"), g.pop("_k")
+    if p.get("vuln_keys") and criteria is None:      # каждая запрошенная уязвимость — строкой, даже если никого не затрагивает: «проверено, не найдено» тоже результат
+        for k in keys:
+            if k in by_vuln:
+                continue
+            v = meta.get(k)
+            skipped = v is not None and (v.sev_rank < min_rank or p.get("exploited_only") and not v.exploited)
+            vuln_rows.append({"vuln_key": k, "ids": (v.ids_text.upper() if v else k)[:120], "title": (v.title if v else "")[:200], "severity_ru": SEV_RU[next((s for s, rank in SEV_RANK.items() if v and rank == v.sev_rank), "")],
+                              "kev": "да" if v and v.exploited else "", "score": v.score if v else None, "sources": ", ".join(sorted(aff_ids.get(k, set()))), "fix": "есть сведения об исправлении" if v and v.has_fix else "нет сведений",
+                              "hosts": 0, "installs": 0, "status_ru": "Не входит в условия отчёта" if skipped else "Затронутых компьютеров не найдено"})
+        vuln_rows += [{"vuln_key": k, "ids": k, "title": "", "severity_ru": "", "kev": "", "score": None, "sources": "", "fix": "", "hosts": 0, "installs": 0, "status_ru": "Нет в локальной базе: не проверена"} for k in missing]
+    by_key = {g["vuln_key"]: g for g in vuln_rows}
+    checked = [{"id": raw, **{f: by_key[key or raw][f] for f in ("hosts", "status_ru", "severity_ru", "title", "kev")}, "known": key is not None} for raw, key in asked.items() if (key or raw) in by_key]
+    area_rows = area_summary(area, out)
     if criteria is not None:
         metrics.append(metric("catalog", "Уязвимостей в выборке внешней базы", len(catalog_rows)))
     catalog_table = [{"id": "catalog", "title": "Уязвимости из внешней базы", "columns": CATALOG_COLS, "rows": catalog_rows}] if criteria is not None else []
@@ -353,6 +440,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             "conditions": conds, "metrics": metrics,
             "severity": {"title": "Компьютеры по наивысшему приоритету (сумма = затронуто компьютеров; наличие уязвимости в каталоге CISA KEV приравнено к критической)",
                          "levels": [{"key": k, "label": SEV_LABEL[k], "value": lv[k], "hint": ""} for k in ("critical", "high", "warning")]},
+            "checked": checked, "area": [{k: r[k] for k in ("kind", "area", "hosts", "vulns")} for r in area_rows],
             "notes": notes, "tables": [
                 *catalog_table,
                 {"id": "rows", "title": "Обнаружения", "columns": EXT_COLS, "rows": out, "note": "Одна строка — компьютер × уязвимость × установленная программа; у каждой строки указаны статус сопоставления и его основание. В таблице «Компьютеры» уязвимости считаются уникально (одна уязвимость на нескольких установках — одна), «Обнаружений» — строки этой таблицы."},
@@ -360,6 +448,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                                                    col("vulns", "Уязвимостей (уникальных)", "num"), col("kev_n", "Из них в каталоге CISA KEV", "num"), col("confirmed", "Из них подтверждено источником", "num"), col("rows", "Обнаружений (установка × уязвимость)", "num"),
                                                                    col("kev_list", "Какие из них в KEV", "mono"), col("vuln_list", "Идентификаторы уязвимостей", "mono"), col("programs", "Программы и версии"),
                                                                    col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("active", "Связь за период"), col("online", "В сети сейчас")], "rows": host_rows},
+                *([{"id": "area", "title": "По области", "columns": AREA_COLS, "rows": area_rows, "note": "Компьютер, который входит в несколько частей области, учтён в каждой; общее число уникальных компьютеров — в сводке."}] if area else []),
                 {"id": "programs", "title": "Программы", "columns": [col("program", "Программа"), col("installed_version", "Установленная версия", "mono"), col("hosts", "Компьютеров", "num"), col("vulns", "Уязвимостей", "num"),
                                                                     col("status_ru", "Лучший статус"), col("worst", "Наивысшая опасность", "sev")], "rows": prog_rows},
                 {"id": "vulns", "title": "Уязвимости", "columns": [col("vuln_key", "Уязвимость", "mono"), col("ids", "Идентификаторы", "mono"), col("title", "Название"), col("severity_ru", "Опасность", "sev"), col("score", "CVSS", "num"),
@@ -398,7 +487,6 @@ async def build_ext_index(ctx: Ctx, statuses: tuple[str, ...] = M.AFFECTED, *, r
     Версии без активных компьютеров в индекс не входят (как и прежде). Читает версии порциями: память зависит от числа версий каталога, а не от числа уязвимостей."""
     from ..models import CatalogProduct, VdbAffected, VdbVersionHit as H  # noqa: PLC0415
     from ..vdb import hostext as HX  # noqa: PLC0415
-    from ..vdb.store import active  # noqa: PLC0415
     from sqlalchemy import tuple_  # noqa: PLC0415
 
     idx = ExtIndex(cap)

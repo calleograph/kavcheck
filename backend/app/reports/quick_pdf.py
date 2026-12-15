@@ -47,6 +47,37 @@ def _t(v, kind: str = "text", cap: int = 700) -> str:
     return escape(s if len(s) <= cap else s[:cap] + "…")
 
 
+def pdf_columns(b: dict) -> list[dict]:
+    """Столбцы таблицы в PDF: краткий вид из layout как есть; у широкой таблицы — `pdf_cols` (самое нужное для чтения), без него — первые."""
+    cols = list(b["columns"])
+    if b["entry"].get("cols") or len(cols) <= MAX_COLS:
+        return cols
+    return [c for k in b["entry"].get("pdf_cols") or [] for c in cols if c["key"] == k] or cols[:MAX_COLS]
+
+
+def longest_word(texts: list[str], font: str) -> float:
+    """Ширина самого длинного слова с полями ячейки (пт); разметка `escape` ширину почти не меняет."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth  # noqa: PLC0415
+
+    words = {max(t.split(), key=len, default="") for t in texts}
+    return max((stringWidth(w, font, 7) for w in words), default=0) + 7
+
+
+def fit_widths(weights: list[float], titles: list[float], values: list[float], avail: float) -> list[float]:
+    """Ширины столбцов по весам, но не уже самого длинного слова: «Критическая» не рвётся посередине. Одно сверхдлинное значение не забирает больше 1/6 листа."""
+    mins = [max(t, min(v, avail / 6)) for t, v in zip(titles, values, strict=True)]
+    if sum(mins) >= avail:
+        return [x * avail / sum(mins) for x in mins]
+    fixed: set[int] = set()
+    while True:
+        free = [i for i in range(len(weights)) if i not in fixed]
+        k = (avail - sum(mins[i] for i in fixed)) / sum(weights[i] for i in free) if free else 0
+        tight = {i for i in free if weights[i] * k < mins[i]}
+        if not tight:
+            return [mins[i] if i in fixed else weights[i] * k for i in range(len(weights))]
+        fixed |= tight
+
+
 def write_pdf(path: Path, doc: dict) -> None:
     if doc.get("pentest"):
         from .pentest_pdf import write_pdf as write_pentest  # noqa: PLC0415
@@ -110,15 +141,13 @@ def write_pdf(path: Path, doc: dict) -> None:
         story.append(Paragraph("• " + _t(n, cap=900), small))
 
     def table(b: dict) -> list:
-        cols = [c for c in b["columns"]]
-        if not b["entry"].get("cols") and len(cols) > MAX_COLS:
-            cols = cols[:MAX_COLS]
+        cols = pdf_columns(b)
         data = b["rows"][:ROW_LIMIT]
         out: list = [Paragraph(f"{_t(b['title'])} <font color='#59636e' size='8'>· {len(b['rows'])}</font>", h2)]
         if b.get("note"):
             out.append(Paragraph(_t(b["note"]), muted))
         if len(b["rows"]) > ROW_LIMIT or len(b["columns"]) > len(cols):
-            out.append(Paragraph(f"В PDF показаны первые {min(len(b['rows']), ROW_LIMIT)} из {len(b['rows'])} строк и {len(cols)} из {len(b['columns'])} столбцов; полный набор — в файлах Excel и CSV.", muted))
+            out.append(Paragraph(f"В PDF показано строк: {min(len(b['rows']), ROW_LIMIT)} из {len(b['rows'])}, столбцов: {len(cols)} из {len(b['columns'])}; полный набор — в файлах Excel и CSV.", muted))
         if not data:
             return out + [Paragraph("Нет данных.", base)]
         weights = []
@@ -129,11 +158,11 @@ def write_pdf(path: Path, doc: dict) -> None:
             if c["type"] in ("mono", "date", "num"):
                 w = max(w, min(mx, 24) * 1.05)                                        # IP, версии, даты и числа не переносятся внутри значения
             weights.append(min(42, w))
-        k = avail / sum(weights)
+        widths = fit_widths(weights, [longest_word([c["title"]], "DV-B") for c in cols], [longest_word([_t(r.get(c["key"]), c["type"]) for r in data[:ROW_LIMIT]], "DV") for c in cols], avail)
         cells = [[Paragraph(_t(c["title"], cap=80), th) for c in cols]]
         for r in data:
             cells.append([Paragraph(_t(r.get(c["key"]), c["type"], cap=500), small) for c in cols])
-        t = Table(cells, colWidths=[w * k for w in weights], repeatRows=1)
+        t = Table(cells, colWidths=widths, repeatRows=1)
         st = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1b232d")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#dee2e7")),
               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
         for i in range(2, len(cells), 2):

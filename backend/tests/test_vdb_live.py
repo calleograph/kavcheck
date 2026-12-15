@@ -95,3 +95,44 @@ async def test_report_files_match_preview(client, app):
     assert len(rows) - 1 == pv["total"] and {r[5] for r in rows[1:]} == {"Подтверждено источником"}
     html = (d / "report.html").read_text(encoding="utf-8")
     assert "НЕ подтверждены" in html and "Подтверждено источником" in html and "CVE-2099-2" in html and "<script" not in html
+
+
+async def test_several_vulns_by_network_zone_and_computer(client, app):
+    from tests.zc import settle
+
+    sid, runner = await _setup(client, app)
+    await seed(app)
+    both = {"vuln_keys": ["CVE-2099-1", "CVE-2099-2", "CVE-2099-3", "CVE-9999-1"]}
+    full = await preview(client, both)
+    ips = {r["host_id"]: r["ip"] for r in full["items"]}
+    assert set(ips) == {1, 7}
+    checked = {c["id"]: (c["hosts"], c["known"]) for c in full["doc"]["checked"]}                # каждая запрошенная уязвимость названа, даже без затронутых компьютеров
+    assert checked == {"CVE-2099-1": (1, True), "CVE-2099-2": (1, True), "CVE-2099-3": (0, True), "CVE-9999-1": (0, False)} and full["doc"]["area"] == []
+
+    one = await preview(client, {**both, "nets": [ips[7]]})
+    assert {r["host_id"] for r in one["items"]} == {7} and metric(one, "hosts") == 1
+    empty = await preview(client, {**both, "nets": ["203.0.113.0/24"]})
+    assert empty["total"] == 0 and empty["doc"]["area"] == [{"kind": "Подсеть", "area": "203.0.113.0/24", "hosts": 0, "vulns": 0}]
+    union = await preview(client, {**both, "nets": [ips[7]], "host_ids": [1]})                     # части области складываются
+    assert {r["host_id"] for r in union["items"]} == {1, 7} and [a["hosts"] for a in union["doc"]["area"]] == [1, 1]
+    old = await preview(client, {"vuln_keys": ["CVE-2099-2"], "host_ids": [5]})                    # давно не на связи, но выбран поимённо
+    assert {r["host_id"] for r in old["items"]} == {5}
+
+    name = next(r["name"] for r in full["items"] if r["host_id"] == 1)
+    z = await client.post("/api/v1/admin/zones", json={"name": "Отдел А", "rules": [{"kind": "name", "value": name}]})
+    assert z.status_code == 201, z.text
+    await settle(app)
+    params = {**both, "zones": [z.json()["id"]], "nets": ["203.0.113.0/24"]}
+    zoned = await preview(client, params)
+    assert {r["host_id"] for r in zoned["items"]} == {1} and [(a["area"], a["hosts"]) for a in zoned["doc"]["area"]] == [("203.0.113.0/24", 0), ("Отдел А", 1)]
+    job = (await client.post("/api/v1/reports", json={"kind": "quick_extvulns", "title": "", "params": params, "source_ids": [sid]})).json()
+    await _run(app, runner, job["id"])
+    done = (await client.get(f"/api/v1/reports/{job['id']}")).json()
+    assert done["status"] == "done", done
+    assert done["rows"] == zoned["total"] and [m["value"] for m in done["summary"]["metrics"]] == [m["value"] for m in zoned["doc"]["metrics"]]
+    d = job_dir(app.state.settings, uuid.UUID(job["id"]))
+    wb = load_workbook(d / "report.xlsx", read_only=True)
+    vulns = [r for r in wb["Уязвимости"].iter_rows(values_only=True)][1:]
+    assert {r[0] for r in vulns} == set(both["vuln_keys"])
+    html = (d / "report.html").read_text(encoding="utf-8")
+    assert "Отдел А" in html and "203.0.113.0/24" in html and "Нет в локальной базе" in html

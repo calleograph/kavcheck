@@ -160,7 +160,7 @@ export default function QuickPage({ ctx }: { ctx: Ctx }) {
       {picker && <Picker status={status} kind={picker} ctx={ctx} have={current()[picker]} onPick={(id) => add(picker, id)} onClose={() => setPicker(null)} />}
       {panel && panel.kind && <QuickReportPanel kind={panel.kind} title={`Отчёт: ${panel.title}`} lede={panel.kind === "quick_overview" ? `${ctx.all ? "Все источники" : ctx.current?.name} · активность за ${ctx.me.activity_days} сут.` : "Условия можно изменить перед формированием отчёта."}
         options={panel.options} params={panel.kind === "quick_overview" ? { days: ctx.me.activity_days } : panel.params}
-        sourceIds={panel.kind === "quick_overview" && ctx.current ? (ctx.all ? ctx.sources.map(s => s.id) : [ctx.current.id]) : undefined} activityDays={ctx.me.activity_days} canReport={role !== "viewer"} onClose={() => setPanel(null)} />}
+        sourceIds={panel.kind === "quick_overview" && ctx.current ? (ctx.all ? ctx.sources.map(s => s.id) : [ctx.current.id]) : panel.kind === "quick_extvulns" && ctx.current ? [ctx.current.id] : undefined} activityDays={ctx.me.activity_days} canReport={role !== "viewer"} onClose={() => setPanel(null)} />}
     </section>
   );
 }

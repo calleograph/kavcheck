@@ -55,6 +55,7 @@ class Ctx:
     source_id: object | None = None
     zone_name: str = ""
     zone_hosts: set | None = None                      # компьютеры выбранной зоны (фильтр «Зона ответственности»); None — без отбора
+    zone_sets: list = field(default_factory=list)      # зоны области отчёта (`zones`): (название, идентификаторы компьютеров)
     hw_cfg: object | None = None                       # настройки контроля аппаратных ресурсов Linux-серверов (None — без оценки)
     source_ids: list | None = None                     # источники отчёта, не привязанного к одному (EOL); None — только source_id
     records_for: Callable | None = None                # асинхронно: источник → (записи защиты, время получения); отчёт «Сводка инфраструктуры» (главная)

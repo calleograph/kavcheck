@@ -491,7 +491,14 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         from .zones import zd, zone_host_ids  # noqa: PLC0415
 
         zset, zname = await zone_host_ids(request, db, src, params["zone"]), await zd(request).zone_name(db, params["zone"])
+    zsets = []
+    for z in params.get("zones") or []:
+        from .zones import zd, zone_host_ids  # noqa: PLC0415
+
+        zsets.append((await zd(request).zone_name(db, z), await zone_host_ids(request, db, src, z)))
     rev = await vdb_store.revision(db, src.id) if body.kind == "quick_extvulns" else ""
+    for _name, ids in zsets:
+        rev += f"|area:{hashlib.sha1(','.join(map(str, sorted(ids))).encode()).hexdigest()}"
     if zset is not None:
         rev += f"|zone:{hashlib.sha1(','.join(map(str, sorted(zset))).encode()).hexdigest()}"      # состав зоны меняет результат      # данные внешних баз, сопоставления и каталог меняют результат
     key = (str(src.id), "quick", body.kind, hashlib.sha1(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest(), general.activity_days, rcfg.exclude_slave_servers, rev)
@@ -499,7 +506,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
     async def make() -> dict:
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), exclude_slaves=rcfg.exclude_slave_servers, max_rows=rcfg.max_rows,
                         protection_loader=lambda: _cached_protection(request, src, rcfg.exclude_slave_servers, hw), hw_cfg=hw, sm=request.app.state.session_maker, source_id=src.id,
-                        zone_hosts=zset, zone_name=zname, features=(src.last_check or {}).get("features") or {}, light=body.kind == "quick_hosts")
+                        zone_hosts=zset, zone_name=zname, zone_sets=zsets, features=(src.last_check or {}).get("features") or {}, light=body.kind == "quick_hosts")
         doc = await quick.build(body.kind, client, params, ctx)
         main = doc["tables"][0]
         # в кэше и ответе — только документ без строк и первые строки основной таблицы

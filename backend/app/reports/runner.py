@@ -311,6 +311,13 @@ class Runner:
                     self._zones = ZoneData(self._sm, self._cfg, self._svc, self.sources)
                 async with self._sm() as db:
                     ctx.zone_hosts, ctx.zone_name = await self._zones.host_ids(db, src, zone), await self._zones.zone_name(db, zone)
+            if job.kind == "quick_extvulns" and (job.params or {}).get("zones"):
+                from ..zones.reporter import ZoneData  # noqa: PLC0415
+
+                if getattr(self, "_zones", None) is None:
+                    self._zones = ZoneData(self._sm, self._cfg, self._svc, self.sources)
+                async with self._sm() as db:
+                    ctx.zone_sets = [(await self._zones.zone_name(db, z), await self._zones.host_ids(db, src, z)) for z in job.params["zones"]]
             d = job_dir(self._cfg, job.id)
             d.mkdir(parents=True, exist_ok=True)
             if job.kind == "quick_detections":

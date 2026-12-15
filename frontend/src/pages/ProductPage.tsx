@@ -117,7 +117,7 @@ export default function ProductPage({ ctx }: { ctx: Ctx }) {
         activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setInst(null)} />}
 
       <div className="section-gap"><ProductVulns productKey={p.key} sourceId={sid} canReport={canEdit} onCheck={() => setVdbReport(true)} onHosts={() => setSp((x) => { x.delete("v"); x.delete("b"); x.set("all", "1"); return x; })} /></div>
-      {vdbReport && <QuickReportPanel kind="quick_extvulns" title={`Проверка инфраструктуры: ${p.name}`} lede="Известные уязвимости продукта по внешним базам" options={{ scope: true, ext: true, zoneFilter: true }}
+      {vdbReport && <QuickReportPanel kind="quick_extvulns" title={`Проверка инфраструктуры: ${p.name}`} lede="Известные уязвимости продукта по внешним базам" options={{ scope: true, ext: true, area: true }}
         params={{ product_keys: [p.key] }} sourceIds={[sid]} activityDays={ctx.me.activity_days} canReport={canEdit} onClose={() => setVdbReport(false)} />}
       <div className="split even section-gap">
         <div className="card flush">

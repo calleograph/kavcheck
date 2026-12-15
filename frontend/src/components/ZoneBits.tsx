@@ -10,10 +10,15 @@ let pending: Promise<{ id: string; name: string }[]> | null = null;
 const loadZones = () => cache ? Promise.resolve(cache) : (pending ??= api.zones.options().then((r) => { cache = r.items; return r.items; }).catch(() => { pending = null; return []; }));
 export const forgetZones = () => { cache = null; pending = null; };
 
-/** Фильтр «Зона ответственности» для разделов и отчётов; пока зон нет, поле не показывается. */
-export function ZoneSelect({ value, onChange, className = "w-md", label = "Зона ответственности", all = "Все зоны" }: { value: string; onChange: (v: string) => void; className?: string; label?: string; all?: string }) {
+export function useZones() {
   const [items, setItems] = useState<{ id: string; name: string }[] | null>(cache);
   useEffect(() => { void loadZones().then(setItems); }, []);
+  return items;
+}
+
+/** Фильтр «Зона ответственности» для разделов и отчётов; пока зон нет, поле не показывается. */
+export function ZoneSelect({ value, onChange, className = "w-md", label = "Зона ответственности", all = "Все зоны" }: { value: string; onChange: (v: string) => void; className?: string; label?: string; all?: string }) {
+  const items = useZones();
   if (!items || items.length <= 1) return null;          // остаётся только «Без ответственного» — зон ещё не создано
   return <select className={className} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} title={label}><option value="">{all}</option>{items.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</select>;
 }

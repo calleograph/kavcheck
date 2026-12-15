@@ -471,6 +471,10 @@ class QuickEvents(Params, SecurityEventColumns):
 class QuickExtVulns(QuickScope):
     """Уязвимости из внешних баз (локальная база NVD, KEV, OSV, БДУ): выбранные уязвимости (CVE, БДУ…) и/или продукты каталога → компьютеры с потенциально затронутым ПО."""
     vuln_keys: list[str] = Field(default_factory=list, max_length=300)
+    # область отчёта: компьютер входит, если подходит хотя бы под одну подсеть, зону или выбран сам; всё пусто — все компьютеры источника
+    nets: list[str] = Field(default_factory=list, max_length=50)
+    zones: list[str] = Field(default_factory=list, max_length=50)
+    host_ids: list[int] = Field(default_factory=list, max_length=500)
     product_keys: list[str] = Field(default_factory=list, max_length=50)
     statuses: list[Literal["confirmed", "potential", "clarify", "fixed", "insufficient"]] = Field(default_factory=lambda: ["confirmed", "potential", "clarify", "insufficient"])
     min_severity: Literal["", "critical", "high", "medium", "low"] = ""
@@ -478,6 +482,24 @@ class QuickExtVulns(QuickScope):
     search_filters: VdbCatalogFilters | None = None
     plan_filters: VdbPlanFilters | None = None
     source_keys: list[Literal["nvd", "kev", "osv", "bdu", "eol", "oval"]] | None = Field(default=None, max_length=6)
+
+    @field_validator("nets")
+    @classmethod
+    def _nets(cls, value: list[str]) -> list[str]:
+        from ..netsearch import addresses  # noqa: PLC0415
+
+        return list(dict.fromkeys(t.text for item in value for t in addresses(item)))
+
+    @field_validator("zones")
+    @classmethod
+    def _zones(cls, value: list[str]) -> list[str]:
+        for z in value:
+            if z != "none":
+                try:
+                    uuid.UUID(z)
+                except ValueError:
+                    raise ValueError("Зона не найдена") from None
+        return list(dict.fromkeys(value))
 
     @model_validator(mode="after")
     def _need_selection(self):

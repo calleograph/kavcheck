@@ -2,15 +2,17 @@
 
 Документ (`doc`, см. quick.py) хранит таблицы как есть, ничего не теряя; `doc["layout"]` лишь определяет, в каком порядке и в каком виде их показывают HTML и Excel.
 Запись: {"id": имя блока, "table": id таблицы (по умолчанию id), "section": "summary" | "detail", "title": заголовок, "cols": [ключи столбцов] — краткий вид,
-"where": ключ, значение которого должно быть истинным — только такие строки, "inline": True — в Excel на листе «Сводка», "html": "technical"/"never" — условие показа в HTML}.
+"pdf_cols": [ключи] — какие столбцы широкой таблицы печатать в PDF, "where": ключ, значение которого должно быть истинным — только такие строки, "inline": True — в Excel на листе «Сводка», "html": "technical"/"never" — условие показа в HTML}.
 Таблицы, не названные в layout, добавляются в конец раздела «Подробности», поэтому данные не пропадают."""
 from __future__ import annotations
 
 LAYOUTS: dict[str, list[dict]] = {
     "quick_vulns": [{"id": "hosts", "section": "summary", "title": "Затронутые компьютеры"}, {"id": "vulns", "section": "detail", "title": "Уязвимости"},
                     {"id": "programs", "section": "detail", "title": "Уязвимые программы и версии"}, {"id": "rows", "section": "detail", "title": "Обнаружения (подробно)"}],
-    "quick_extvulns": [{"id": "hosts", "section": "summary", "title": "Потенциально затронутые компьютеры"}, {"id": "vulns", "section": "detail", "title": "Уязвимости"},
-                       {"id": "programs", "section": "detail", "title": "Программы и версии"}, {"id": "rows", "section": "detail", "title": "Обнаружения (подробно)"}],
+    "quick_extvulns": [{"id": "hosts", "section": "summary", "title": "Потенциально затронутые компьютеры"},
+                       {"id": "area", "section": "summary", "title": "По подсетям, зонам и компьютерам", "inline": True}, {"id": "vulns", "section": "detail", "title": "Уязвимости"},
+                       {"id": "programs", "section": "detail", "title": "Программы и версии"}, {"id": "rows", "section": "detail", "title": "Обнаружения (подробно)",
+                        "pdf_cols": ["severity_ru", "vuln_key", "kev", "name", "ip", "program", "installed_version", "status_ru", "basis"]}],
     "quick_devices": [{"id": "by_os", "section": "summary", "title": "Распределение по операционным системам"}, {"id": "devices", "section": "detail", "title": "Устройства (подробно)"}],
     "quick_overview": [{"id": "sources", "section": "summary", "title": "Источники данных"}, {"id": "periods", "section": "summary", "title": "Активность по периодам"},
                        {"id": "licenses", "section": "summary", "title": "Лицензии Kaspersky"}, {"id": "hosts", "section": "detail", "title": "Компьютеры (список)"}],
