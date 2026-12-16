@@ -10,9 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user
+from ..inventory import naming
 from ..ksc import protection as P
 from ..ksc.driver import KscError
 from ..models import KscSource
+from ..overview.calc import kind_of
 from .schemas import ProtectionColumns
 from .vulns import _ksc, groups_cached, unsupported
 
@@ -23,19 +25,19 @@ PROBLEM_RE = "^(|ok|unknown|hw|" + "|".join(P.PROBLEMS) + ")$"
 async def protection_options(request: Request, db: AsyncSession):
     rcfg = await request.app.state.settings_svc.get(db, "reports")
     hw = await request.app.state.settings_svc.get(db, "hardware")
-    return rcfg.exclude_slave_servers, hw
+    return rcfg.exclude_slave_servers, hw, await naming.kinds(db, request.app.state.settings_svc)
 
 
 async def protection_base(request: Request, db: AsyncSession, src: KscSource, *, refresh: bool = False, options=None) -> tuple[list[dict], float]:
     """Набор записей защиты по источнику (кэш в памяти процесса; общий для страницы «Состояние защиты» и главной): (записи, время расчёта)."""
-    exclude_slaves, hw = options if options is not None else await protection_options(request, db)
+    exclude_slaves, hw, kinds = options if options is not None else await protection_options(request, db)
     client = request.app.state.sources.client(src)
     groups_src = src
 
     async def make() -> list[dict]:
-        return await P.load(client, exclude_slaves=exclude_slaves, groups=await groups_cached(request, groups_src), hw_cfg=hw)
+        return await P.load(client, exclude_slaves=exclude_slaves, groups=await groups_cached(request, groups_src), hw_cfg=hw, kinds=kinds)
 
-    return await request.app.state.cache.get((str(src.id), "protection", exclude_slaves, hw.model_dump_json()), request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
+    return await request.app.state.cache.get((str(src.id), "protection", exclude_slaves, hw.model_dump_json(), kinds.key), request.app.state.settings.cache_ttl_seconds, make, refresh=refresh, swr=request.app.state.settings.cache_swr_seconds)
 
 
 @router.get("")
@@ -53,7 +55,7 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
         return {"items": [], "total": 0, "offset": offset, "limit": limit, "unsupported": miss, "summary": None}
     general = await request.app.state.settings_svc.get(db, "general")
     options = await protection_options(request, db)
-    _, hw = options
+    _, hw, _ = options
     try:
         base, at = await protection_base(request, db, src, refresh=refresh, options=options)
     except KscError as exc:
@@ -65,6 +67,10 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
         base = [h for h in base if h["host_id"] in zids]
     now = datetime.now(timezone.utc)
     hosts, sc = P.scope(base, now=now, activity_days=general.activity_days, include_inactive=all_hosts, online_only=online, bases_days=bases_days, scan_days=scan_days)
+    kinds = Counter(kind_of(h) for h in hosts)                         # по всей области: видно, сколько компьютеров каждого типа можно выбрать
+    if columns.device_kind:
+        hosts, sc = P.scope([h for h in base if kind_of(h) == columns.device_kind], now=now, activity_days=general.activity_days, include_inactive=all_hosts, online_only=online,
+                            bases_days=bases_days, scan_days=scan_days)
     hidden, offline, online_data = sc["hidden"], sc["offline"], sc["online_data"]
     counts = Counter(p for h in hosts for p in h["problems"])
     levels = Counter(P.hardware_level(h) for h in hosts if h.get("hw"))
@@ -73,7 +79,7 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     reasons = Counter(b for h in reason_scope for b in P.STATUS_MASK if h["mask"] & b)
-    summary = {"hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
+    summary = {"kinds": {k: kinds[k] for k in ("server", "workstation", "other")}, "hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
                "activity_days": general.activity_days, "bases_days": bases_days, "scan_days": scan_days,
                "ok": sum(1 for h in hosts if P.no_issues(h)),
                "protected": sum(1 for h in hosts if P.protected(h)),
@@ -86,7 +92,7 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
                "versions": P.versions(hosts), "fetched_at": datetime.fromtimestamp(at, timezone.utc)}
     items = P.with_status_reason(reason_scope, columns.status_reason)
     items = P.sorted_hosts(items, sort, desc)
-    page = [{**{k: v for k, v in h.items() if k not in ("mask", "is_slave")},
+    page = [{**{k: v for k, v in h.items() if k not in ("mask", "is_slave")}, "kind": kind_of(h),
              "rtp_display": P.rtp_display(h, h["problems"]), "status_reasons": P.status_reasons(h["mask"])} for h in items[offset:offset + limit]]
     from .zones import zone_labels  # noqa: PLC0415
 

@@ -24,6 +24,7 @@ from ..ksc import protection as P
 from ..ksc import queries as q
 from ..ksc import vulns as V
 from ..ksc.driver import KscError, SourceClient
+from ..overview.calc import KIND_RU, kind_of
 from ..search import any_field, cve_id, matcher
 
 QUICK_KINDS = ("quick_catalog", "quick_triage", "quick_detections", "quick_sessions", "quick_vulns", "quick_hosts", "quick_protection", "quick_events", "quick_extvulns", "quick_eol", "quick_devices", "quick_overview", "quick_pentest", "quick_hunt", "quick_bi", "quick_hier", "quick_ad", "quick_adaudit", "quick_admin", "quick_inv", "quick_employee_protection")
@@ -58,6 +59,7 @@ class Ctx:
     windows: bool = False                              # показать оценки снимков Windows из «Инвентаризации» (права автора проверены в API)
     zone_sets: list = field(default_factory=list)      # зоны области отчёта (`zones`): (название, идентификаторы компьютеров)
     hw_cfg: object | None = None                       # настройки контроля аппаратных ресурсов Linux-серверов (None — без оценки)
+    kinds: object | None = None                        # правила имён: сервер или рабочая станция (inventory/naming.Kinds)
     source_ids: list | None = None                     # источники отчёта, не привязанного к одному (EOL); None — только source_id
     records_for: Callable | None = None                # асинхронно: источник → (записи защиты, время получения); отчёт «Сводка инфраструктуры» (главная)
     org: dict = field(default_factory=dict)            # данные организации для шапки и подвала (настройки «Организация и оформление отчётов»)
@@ -726,10 +728,12 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     if ctx.protection_loader:
         base = await ctx.protection_loader()
     else:
-        base = await P.load(client, exclude_slaves=ctx.exclude_slaves, groups=await H.groups_map(client), hw_cfg=ctx.hw_cfg)
+        base = await P.load(client, exclude_slaves=ctx.exclude_slaves, groups=await H.groups_map(client), hw_cfg=ctx.hw_cfg, kinds=ctx.kinds)
     bases_days, scan_days = int(p.get("bases_days") or 3), int(p.get("scan_days") or 30)
     if ctx.zone_hosts is not None:
         base = [h for h in base if h["host_id"] in ctx.zone_hosts]
+    if kind := p.get("device_kind"):
+        base = [h for h in base if kind_of(h) == kind]
     hosts, sc = P.scope(base, now=ctx.now, activity_days=_days(p, ctx), include_inactive=bool(p.get("include_inactive")), online_only=bool(p.get("online_only")), bases_days=bases_days, scan_days=scan_days)
     problem = p.get("problem") or ""
     items = P.pick(hosts, problem=problem, product=p.get("product") or "", build=p.get("build") or "", q=p.get("q") or "", group=p.get("group_contains") or "",
@@ -739,12 +743,14 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     ordered = P.sorted_hosts(items, p["protection_sort"], p.get("protection_desc", True)) if p.get("protection_sort") else sorted(
         items, key=lambda h: (not h["problems"], [list(P.PROBLEMS).index(x) for x in h["problems"]][:1] or [99], h["name"].lower()))
     for h in ordered:
-        rows.append({**host_part(h, p, ctx), **_protection_fields(h, h["problems"], h["state_unknown"])})
+        rows.append({**host_part(h, p, ctx), "kind": KIND_RU[kind_of(h)], **_protection_fields(h, h["problems"], h["state_unknown"])})
     await _people(ctx, rows, pd=bool(p.get("pd", True)))
     title = P.PROBLEMS[problem][0] if problem in P.PROBLEMS else {
         "ok": "Без замечаний", "unknown": "Состояние защиты неизвестно", "hw": "Недостаток аппаратных ресурсов",
     }.get(problem, "Состояние защиты")
     conds = [{"label": "Категория", "text": title if problem else "все компьютеры области"}]
+    if kind:
+        conds.append({"label": "Тип компьютера", "text": KIND_RU[kind]})
     if p.get("product"):
         conds.append({"label": "Версия продукта", "text": f"{p['product']} {p.get('build') or ''}".strip()})
     if reason := p.get("status_reason"):
@@ -768,7 +774,7 @@ async def build_protection(client: SourceClient, p: dict, ctx: Ctx) -> dict:
     return {"title": f"Состояние защиты: {title}" if problem else "Состояние защиты", "subtitle": "Компьютеры по проблемам защиты Kaspersky", "conditions": conds, "metrics": metrics, "severity": None,
             "notes": notes, "tables": [
                 {"id": "hosts", "title": "Компьютеры", "columns": [col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("owner", "Владелец"), col("owner_src", "Источник сведений о владельце"),
-                                                                  col("user", "Пользователь (по спискам вошедших KSC)"), col("os", "ОС"), col("group", "Группа администрирования"), col("online", "В сети сейчас"),
+                                                                  col("user", "Пользователь (по спискам вошедших KSC)"), col("kind", "Тип"), col("os", "ОС"), col("group", "Группа администрирования"), col("online", "В сети сейчас"),
                                                                   col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("active", "Связь за период"), col("problems", "Проблемы защиты"),
                                                                   col("av", "Защитный продукт"), col("av_build", "Версия", "mono"), col("rtp", "Постоянная защита"), col("bases", "Базы (UTC)", "date"),
                                                                   col("last_full_scan", "Полная проверка (UTC)", "date"), col("agent", "Агент", "mono"), col("ksc_status", "Статус KSC"),

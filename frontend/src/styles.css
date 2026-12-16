@@ -2332,7 +2332,8 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .inv-grant { display: grid; grid-template-columns: minmax(160px, 220px) 1fr; gap: 0 16px; padding: 12px 0; border-top: 1px solid var(--line); }
 .inv-grant > fieldset:last-of-type { grid-column: 2; }
 .inv-names { list-style: none; margin: 0; padding: 0; } .inv-names > li { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(170px, 1fr) minmax(200px, 1.4fr) minmax(90px, auto) 32px; gap: 0 14px; align-items: start; padding: 10px 0 2px; border-top: 1px solid var(--line); }
-.inv-names .inv-names-n { padding-top: 26px; font-variant-numeric: tabular-nums; } .inv-names > li > .btn { margin-top: 23px; } .inv-names .field-err { grid-column: 1 / -1; } .inv-grant > button { grid-column: 2; justify-self: start; }
+@media (min-width: 761px) { .inv-names > li + li { padding-top: 6px; border-top: 0; } .inv-names > li + li .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .inv-names > li + li .inv-names-n, .inv-names > li + li > .btn { padding-top: 0; margin-top: 0; } }
+.inv-names .inv-names-n { padding-top: 20px; line-height: 1.35; font-variant-numeric: tabular-nums; } .inv-names > li > .btn { margin-top: 23px; } .inv-names .field-err { grid-column: 1 / -1; } .inv-grant > button { grid-column: 2; justify-self: start; }
 .inv-key { font-family: var(--mono); padding: 4px 8px; border-radius: var(--radius-sm); background: var(--sunken); overflow-wrap: anywhere; }
 .inv-keyref { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; } .inv-keyref svg { flex: none; }
 .inv-tpl { gap: 8px; align-items: center; }

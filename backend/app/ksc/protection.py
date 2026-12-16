@@ -4,6 +4,7 @@
 кэшированному набору, поэтому смена порога или фильтра не нагружает SQL Server. Перечисления — docs/ksc/PROTECTION.md."""
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import cmp_to_key
@@ -194,7 +195,7 @@ def versions(records: list[dict]) -> list[dict]:
     return out
 
 
-async def load(client: SourceClient, *, exclude_slaves: bool, groups: dict | None, hw_cfg=None) -> list[dict]:
+async def load(client: SourceClient, *, exclude_slaves: bool, groups: dict | None, hw_cfg=None, kinds=None) -> list[dict]:
     hosts = await client.run(q.PROTECTION_HOSTS.format(where="h.bIsSlaveServer = 0" if exclude_slaves else "1 = 1"), max_rows=500_000)
     by_host: dict[int, list[dict]] = {}
     for p in await client.run(q.PROTECTION_PRODUCTS, max_rows=2_000_000):
@@ -206,6 +207,8 @@ async def load(client: SourceClient, *, exclude_slaves: bool, groups: dict | Non
         h = hosts.pop()
         recs.append(record(h, by_host.pop(int(h["host_id"]), []), groups, now))
     del by_host
+    if kinds is not None:                                           # правила имён: сервер или рабочая станция (inventory/naming.py)
+        await asyncio.to_thread(kinds.mark, recs)
     if hw_cfg is not None and hw_cfg.enabled:                      # оборудование Linux-серверов одним запросом; нет объектов или данных — оценка не выполняется
         from . import hardware as HW  # noqa: PLC0415
 

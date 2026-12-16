@@ -4,7 +4,7 @@
 * **Активный компьютер** — Агент администрирования подключался к Серверу администрирования за последние N суток (`tmLastNagentConnected`). Это единственный признак активности;
   остальные признаки считаются отдельно и не подменяют его: «виден в сети» (`tmLastVisible`), «Агент установлен» (есть Агент в списке продуктов), «защитный продукт установлен»,
   «защита работает» (постоянная защита и состояние продукта), «лицензия истекла по статусу KSC».
-* **Сервер / рабочая станция** — по названию ОС (Windows Server, …Server, «Сервер» — сервер; остальные Windows и macOS — станция). Linux в KSC приходит как «Linux» без редакции: такие
+* **Сервер / рабочая станция** — по правилу имени компьютера (`inventory/naming.py`, поле записи `kind`), без правила — по названию ОС (Windows Server, …Server, «Сервер» — сервер; остальные Windows и macOS — станция). Linux в KSC приходит как «Linux» без редакции: такие
   компьютеры считаются отдельно («тип не определён»), а не относятся к серверам или станциям наугад.
 * **Связь и защита — независимые признаки.** «Нет связи» — активные за период компьютеры, которых KSC сейчас не видит; сам по себе этот признак не означает, что защита остановлена.
   «Защита не работает» — KSC сообщает остановку (приостановка/сбой — всегда; «остановлена/не запущен/завершает работу» — только у компьютера на связи, иначе это след выключения).
@@ -29,8 +29,13 @@ _SERVER = re.compile(r"server|сервер", re.I)
 _DESKTOP = re.compile(r"windows|macos|mac os|os x|desktop|workstation|рабоч", re.I)
 
 
+KIND_RU = {"server": "сервер", "workstation": "рабочая станция", "other": "не определён"}
+
+
 def kind_of(r: dict) -> str:
-    """server | workstation | other (тип не определён: например, «Linux» без редакции)."""
+    """server | workstation | other (тип не определён: например, «Linux» без редакции). Правило имени точнее названия ОС."""
+    if r.get("kind"):
+        return r["kind"]
     os_name = r.get("os") or ""
     if _SERVER.search(os_name):
         return "server"
@@ -66,7 +71,7 @@ METRICS: dict[str, tuple[str, object]] = {
     "never": ("Агент ни разу не подключался", lambda r, d, n: r.get("last_connected") is None),
     "servers": ("Активные серверы", lambda r, d, n: is_active(r, d) and kind_of(r) == "server"),
     "workstations": ("Активные рабочие станции", lambda r, d, n: is_active(r, d) and kind_of(r) == "workstation"),
-    "other_os": ("Активные, тип ОС не определён", lambda r, d, n: is_active(r, d) and kind_of(r) == "other"),
+    "other_os": ("Активные, тип не определён", lambda r, d, n: is_active(r, d) and kind_of(r) == "other"),
     "visible": ("Были видны в сети", lambda r, d, n: bool(r.get("last_visible") and (n - r["last_visible"]).days <= d)),
     "agent_installed": ("Установлен Агент администрирования", lambda r, d, n: bool(r.get("agent_build"))),
     "av_any": ("Установлена защита среди всех объектов KSC", lambda r, d, n: _av_ok(r)),

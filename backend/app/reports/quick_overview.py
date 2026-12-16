@@ -16,10 +16,9 @@ from ..overview import calc as C, kes_patch
 from ..overview.service import DB_METRICS, _db_hosts, licenses_block
 from .quick import ONLINE_RU, Ctx, col, metric
 
-HOST_COLS = [col("source", "Источник"), col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("kind_ru", "Тип ОС"), col("group", "Группа администрирования"),
+HOST_COLS = [col("source", "Источник"), col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("kind_ru", "Тип"), col("group", "Группа администрирования"),
              col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("days", "Суток с подключения", "num"), col("av_ru", "Защитный продукт"), col("rtp_ru", "Постоянная защита"),
              col("bases", "Базы (UTC)", "date"), col("info", "Сведения об устройстве обновлены (UTC)", "date"), col("online", "В сети сейчас")]
-KIND_RU = {"server": "сервер", "workstation": "рабочая станция", "other": "не определён"}
 SRC_COLS = [col("name", "Источник"), col("total", "Всего в KSC", "num"), col("active", "Активные", "num"), col("servers", "Серверы", "num"), col("workstations", "Рабочие станции", "num"),
             col("other_os", "Тип не определён", "num"), col("protected", "Защищены", "num"), col("no_av", "Без защиты", "num"), col("license", "Лицензии: использовано / лимит"), col("synced", "Данные получены (UTC)", "date")]
 PERIOD_COLS = [col("days", "Период, сут", "num"), col("connected", "Подключались к KSC", "num"), col("visible", "Видны в сети", "num"), col("servers", "Серверы", "num"), col("workstations", "Станции", "num"),
@@ -97,7 +96,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                 if only and sort != "source":
                     selected = C.order_hosts(selected, sort, desc)
                 selected = selected[:preview_size]
-            selected = [{**r, "kind_ru": KIND_RU[C.kind_of(r)]} for r in selected]
+            selected = [{**r, "kind_ru": C.KIND_RU[C.kind_of(r)]} for r in selected]
             async with ctx.sm() as db:
                 await attach_os_labels(db, s.id, selected)
             for r in selected:
@@ -133,7 +132,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
     metrics = [metric("hosts", (C.METRICS.get(only) or (DB_METRICS.get(only, ""),))[0] if only else f"Активные компьютеры за {days} сут", list_n, "в списке отчёта" if only else "Агент подключался к Серверу администрирования; основной показатель", "ok" if not only else ""),
                metric("active", f"Активные компьютеры за {days} сут", tot["active"], "Агент подключался к Серверу администрирования; основной показатель", "ok"),
                metric("servers", "Активные серверы", tot["servers"]), metric("workstations", "Активные рабочие станции", tot["workstations"]),
-               metric("other_os", "Тип ОС не определён", tot["other_os"], "например, Linux без указания редакции в KSC"),
+               metric("other_os", "Тип не определён", tot["other_os"], "нет правила имени, и по названию ОС тип не виден: например, Linux без редакции"),
                metric("inactive", "Неактивные компьютеры", tot["inactive"], f"без связи с KSC дольше {days} сут", "warn" if tot["inactive"] else ""), metric("total", "Всего объектов в KSC", tot["total"]),
                metric("protected", "Защищены", tot["protected"], "защита работает, базы не старше 3 сут"), metric("no_av", "Без защиты", tot["no_av"], "", "danger" if tot["no_av"] else "ok"),
                metric("rtp_off", "Защита не работает", tot["rtp_off"], "KSC сообщает остановку защиты; отсутствие связи сюда не входит", "danger" if tot["rtp_off"] else "ok"),
@@ -169,7 +168,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
     if query:
         cond.append({"label": "Поиск по компьютеру", "text": query})
     notes = ["Активный компьютер — Агент подключался к Серверу администрирования за выбранный период (tmLastNagentConnected). «Виден в сети», «Агент установлен», «защита работает» и «лицензия» считаются отдельно и активность не заменяют.",
-             "Если KSC передал только «Linux», выпуск уточняется по данным EOL. Без признака сервера или рабочей станции тип остаётся неопределённым."]
+             "Если KSC передал только «Linux», выпуск уточняется по данным EOL. Сервер или рабочая станция — по правилу имени компьютера («Инвентаризация → Настройки → Имена компьютеров»), без правила — по названию ОС."]
     notes += [f"Источник «{n}» — повторное подключение «{o}», в итоги не входит." for n, o in [(s.name, skipped[str(s.id)]) for s in srcs if str(s.id) in skipped]]
     notes += [f"Нет данных по источнику — {e}" for e in errors]
     if patch_summary and patch_summary["incomplete"]:

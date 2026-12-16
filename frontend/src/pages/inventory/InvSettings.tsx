@@ -53,7 +53,7 @@ export default function InvSettings() {
   const num = (k: string, lb: string, min: number, max: number, hint = "") => <label className="field">{lb}<input type="number" min={min} max={max} value={Number(s[k] ?? 0)} onChange={(e) => set(k, Number(e.target.value))} />{hint && <span className="field-help">{hint}</span>}</label>;
   return (
     <div className="inv-page">
-      <div className="inv-head"><h1>Настройки инвентаризации</h1><button className="btn primary" disabled={busy} onClick={() => void save()}><Icon name="save" size={16} />Сохранить</button></div>
+      <div className="inv-head"><h1>Настройки инвентаризации</h1>{tab !== "names" && <button className="btn primary" disabled={busy} onClick={() => void save()}><Icon name="save" size={16} />Сохранить</button>}</div>
       <Tabs label="Настройки" value={tab} onChange={(value) => setParams((prev) => {
         const next = new URLSearchParams(prev);
         if (value === "access") next.delete("tab"); else next.set("tab", value);

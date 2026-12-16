@@ -33,9 +33,9 @@ const { chromium } = require("playwright");
           if (body.dry_run === false) { applied = true; json = { changed: 1, error_count: 0, errors: [] }; }
           else {
             const rules = body.rules, total = rules.length && !applied ? 1 : 0;
-            json = { checked: 3, unmatched: rules.length ? 0 : 3, busy: 0, total, types: total, locations: 0,
+            json = { checked: 3, ksc_checked: 5, ksc_kinds: { server: { rule: 1, os: 3 }, workstation: { rule: 4, os: 2 }, other: { rule: 0, os: 0 } }, unmatched: rules.length ? 0 : 3, busy: 0, total, types: total, locations: 0,
               items: total ? [{ id: 1, inv_no: "ИТ-100001", name: "ws-001", mask: rules[0].mask, type_old: "Рабочая станция", type_new: "Рабочая станция региона", location_new: "" }] : [],
-              rules: rules.map(r => ({ mask: r.mask, matched: 3, problem: "" })), prefixes: rules.length ? [] : [{ prefix: "WS-", n: 3 }] };
+              rules: rules.map(r => ({ mask: r.mask, matched: 3, ksc: 4, problem: "" })), prefixes: rules.length ? [] : [{ prefix: "WS-", n: 3 }] };
           }
         }
         await route.fulfill({ json });
@@ -56,6 +56,7 @@ const { chromium } = require("playwright");
       await type.selectOption({ label: "Рабочая станция региона" });
       await button("Проверить").click();
       await page.getByRole("link", { name: "ws-001" }).waitFor();
+      await page.getByText(/серверы — 1 \(по ОС 3\)/).waitFor();
       const rule = { mask: "WS-#", type_id: 5, location_id: null };
       assert.deepEqual(calls.at(-1), { rules: [rule] });
       assert.equal(await page.getByRole("button", { name: /^Применить/ }).count(), 0);   // несохранённые правила применить нельзя

@@ -1,15 +1,18 @@
 """Правила имён компьютеров (настройка `inventory.name_rules`): префикс или маска имени → тип карточки и, если задано, местоположение.
 
+Те же правила делят компьютеры KSC на серверы и рабочие станции в «Обзоре» и «Состоянии защиты» (`Kinds`).
 Новые карточки из KSC и Excel получают значения сразу. Уже заведённые меняет только администратор после предпросмотра: фоновой задачи нет намеренно,
 иначе она отменяла бы ручные исправления."""
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
-from ..models import InvAsset, InvLocation, InvRef
+from ..models import InvAsset, InvLocation, InvRef, KscSource, ZcHost, ZcSource
+from ..overview.calc import kind_of
 from ..search import name_rx
 from . import core as C, model as M
 from .autofill import OPEN_DOC
@@ -64,6 +67,26 @@ class Rules:
         return out
 
 
+class Kinds:
+    """Компьютер KSC → сервер или рабочая станция по самому точному правилу с типом. Без правила поле не ставится: тип определяет ОС (overview/calc.kind_of)."""
+
+    def __init__(self, rules: Rules):
+        cls = {i: rules.types[t].data["cls"] if (t := r.type_id) in rules.types else "" for i, r in enumerate(rules.rules) if r.type_id}
+        order = [(i, rx) for i, rx in rules.rx if i in cls]
+        self._hit = [(rules.rules[i].mask, "server" if cls[i] in ("server", "vm") else "workstation" if cls[i] else "") for i, _ in order]
+        self._rx = re.compile("|".join(f"({rx.pattern})" for _, rx in order), re.S)          # одно выражение в порядке точности: номер группы — номер правила (10 масок на 100 тыс. имён — 0,1 с, 200 — около 3 с, в отдельном потоке)
+        self.key = repr(self._hit)                                                          # часть ключа кэша записей защиты: новые правила действуют сразу
+
+    def mark(self, recs: list[dict]) -> None:
+        for r in recs if self._hit else ():
+            if (m := self._rx.fullmatch(short(r["name"]).lower())) and (hit := self._hit[m.lastindex - 1])[1]:
+                r["kind_rule"], r["kind"] = hit
+
+
+async def kinds(db, svc) -> Kinds:
+    return Kinds(await Rules.load(db, (await svc.get(db, "inventory")).name_rules))
+
+
 def _where(acc: C.Access) -> list:
     w = [InvAsset.cls.in_((*M.COMPUTERS, "other")), InvAsset.st_cls.in_(M.ST_ACTIVE), or_(InvAsset.hostname != "", InvAsset.ksc_name != "")]
     return w if (f := acc.asset_filter()) is None else [*w, f]
@@ -76,14 +99,11 @@ async def plan(db, rules, acc: C.Access) -> dict:
                                     or_(OPEN_DOC.exists(), InvAsset.transit_doc_id.is_not(None)).label("busy"))
                              .where(*_where(acc)).order_by(InvAsset.hostname, InvAsset.id))).all()
     type_names = dict((await db.execute(select(InvRef.id, InvRef.name).where(InvRef.kind == "type"))).all())
-    hits, rest, items, busy = Counter(), Counter(), [], 0
+    hits, items, busy, unmatched = Counter(), [], 0, 0
     for a in rows:
         name = short(a.hostname or a.ksc_name)
         if not (found := rs.find(name)):
-            if (m := re.match(r"\D+", name)) and re.search(r"\w", m[0]):
-                rest[m[0].upper()] += 1
-            else:
-                rest[""] += 1
+            unmatched += 1
             continue
         hits.update(set(found.values()))
         if not (p := rs.patch(name, a.cls, a.type_id, a.location_id)):
@@ -94,10 +114,26 @@ async def plan(db, rules, acc: C.Access) -> dict:
         items.append({"id": a.id, "inv_no": a.inv_no, "name": name, "mask": ", ".join(rules[i].mask for i in sorted({found[f] for f in p})),
                       "type_old": type_names.get(a.type_id, ""), "type_new": type_names.get(p.get("type_id"), ""),
                       "location_new": rs.locs[p["location_id"]].path if "location_id" in p else ""})
-    return {"checked": len(rows), "unmatched": sum(rest.values()), "busy": busy, "total": len(items), "items": items,
+    ksc = [{"name": n, "os": o} for n, o in await db.execute(select(ZcHost.name, ZcHost.os).join(ZcSource, and_(ZcSource.source_id == ZcHost.source_id, ZcSource.gen == ZcHost.gen))
+                                                             .join(KscSource, KscSource.id == ZcHost.source_id).where(KscSource.is_active.is_(True)))]
+
+    def by_name() -> tuple[Counter, Counter, dict]:
+        n, rest, by_os = Counter(), Counter(), Counter(kind_of(h) for h in ksc)
+        Kinds(rs).mark(ksc)
+        by_rule = Counter(kind_of(h) for h in ksc)
+        names = [short(h["name"]).lower() for h in ksc]
+        for name in names:
+            n.update(set(rs.find(name).values()))
+        for name in {*names, *(short(a.hostname or a.ksc_name).lower() for a in rows)}:
+            if (m := re.match(r"\D+", name)) and re.search(r"\w", m[0]) and not rs.find(name):
+                rest[m[0].upper()] += 1
+        return n, rest, {k: {"rule": by_rule[k], "os": by_os[k]} for k in ("server", "workstation", "other")}
+
+    ksc_hits, rest, ksc_kinds = await asyncio.to_thread(by_name)
+    return {"checked": len(rows), "ksc_checked": len(ksc), "ksc_kinds": ksc_kinds, "unmatched": unmatched, "busy": busy, "total": len(items), "items": items,
             "types": sum(bool(x["type_new"]) for x in items), "locations": sum(bool(x["location_new"]) for x in items),
-            "rules": [{"mask": r.mask, "matched": hits[i], "problem": rs.problem(i)} for i, r in enumerate(rules)],
-            "prefixes": [{"prefix": k, "n": n} for k, n in rest.most_common(13) if k and n > 1][:12]}
+            "rules": [{"mask": r.mask, "matched": hits[i], "ksc": ksc_hits[i], "problem": rs.problem(i)} for i, r in enumerate(rules)],
+            "prefixes": [{"prefix": k, "n": n} for k, n in rest.most_common(12) if n > 1]}
 
 
 async def apply(db, rules, acc: C.Access, by: str) -> dict:

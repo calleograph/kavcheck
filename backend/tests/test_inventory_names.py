@@ -58,6 +58,8 @@ async def test_name_rules_for_new_and_existing_cards(client, app):
     plan = (await client.post(f"{API}/name-rules", json={"rules": rules})).json()                    # предпросмотр до сохранения ничего не пишет
     assert (plan["checked"], plan["total"], plan["busy"], plan["unmatched"]) == (6, 1, 1, 2)
     assert [(i["inv_no"], i["type_new"], i["location_new"]) for i in plan["items"]] == [("T-1", "Рабочая станция", "")]
+    assert plan["ksc_checked"] == 4 and [r["ksc"] for r in plan["rules"]] == [2, 1, 1, 1] and plan["ksc_kinds"] == {
+        "server": {"rule": 2, "os": 2}, "workstation": {"rule": 2, "os": 2}, "other": {"rule": 0, "os": 0}}           # компьютеры KSC: по этим же правилам делит «Обзор»
     assert [r["matched"] for r in plan["rules"]] == [1, 3, 0, 1] and plan["prefixes"] == [{"prefix": "BBB-", "n": 2}]
     assert (await client.post(f"{API}/name-rules", json={"rules": rules, "dry_run": False})).status_code == 422
     assert (await put(rules)).status_code == 200
@@ -105,3 +107,38 @@ async def test_name_rules_are_for_administrators(client, app):
         await db.commit()
     await login(client, "analyst1", "Analyst-Passw0rd-123")
     assert (await client.post(f"{API}/name-rules", json={"rules": []})).status_code == 403
+
+
+async def test_name_rules_split_overview_and_protection(client, app, monkeypatch):
+    """Правило имени точнее названия ОС в «Обзоре» и «Состоянии защиты»: числа, списки и отчёты; новые правила действуют без ожидания кэша."""
+    await login(client, "admin", "Admin-Passw0rd-123")
+    await client.get(f"{API}/meta")
+    src = (await client.post("/api/v1/admin/sources", json={"name": "KSC-A", "host": "ksc.example.local", "database": "KAV", "username": "u", "password": "p"})).json()
+    await client.post("/api/v1/auth/source", json={"source_id": src["id"]})
+    now = datetime.now(timezone.utc)
+    raw = [{"host_id": i, "name": name, "os_name": os_, "last_connected": now, "last_visible": now, "status_bits": 1}
+           for i, (name, os_) in enumerate((("WS-001.example.local", "Windows Server 2022"), ("SRV-01", "Windows 10"), ("free-1", "Windows Server 2022"), ("free-2", "Windows 11")), 1)]
+
+    async def run(_self, sql, *_a, **_k):
+        return [dict(r) for r in raw] if "bIsSlaveServer" in sql else []
+
+    monkeypatch.setattr("app.ksc.driver.SourceClient.run", run)
+
+    async def totals():
+        t = (await client.get("/api/v1/overview")).json()["totals"]
+        return t["servers"], t["workstations"], t["other_os"]
+
+    before = await totals()
+    async with app.state.session_maker() as db:
+        t = {r.data["cls"]: r.id for r in (await db.scalars(select(InvRef).where(InvRef.kind == "type"))).all()}
+    rules = [{"mask": "WS-#", "type_id": t["laptop"]}, {"mask": "SRV-", "type_id": t["vm"]}]
+    assert (await client.put("/api/v1/admin/settings/inventory", json={"name_rules": rules})).status_code == 200
+    assert sum(before) == 4 and before[0] == 2 and await totals() == (2, 2, 0)
+    hosts = (await client.get("/api/v1/overview/hosts", params={"metric": "servers"})).json()["items"]
+    assert [(h["name"], h["kind_rule"]) for h in hosts] == [("free-1", ""), ("SRV-01", "SRV-")]
+    page = (await client.get("/api/v1/protection", params={"device_kind": "server", "sort": "name", "desc": False})).json()
+    assert [(h["name"], h["kind"], h.get("kind_rule")) for h in page["items"]] == [("free-1", "server", None), ("SRV-01", "server", "SRV-")]
+    assert page["summary"]["hosts"] == 2 and page["summary"]["kinds"] == {"server": 2, "workstation": 2, "other": 0}     # сводка — по выбранному типу, счётчики типов — по всей области
+    preview = (await client.post("/api/v1/quick/preview", json={"kind": "quick_protection", "params": {"device_kind": "workstation"}})).json()
+    assert {(r["name"], r["kind"]) for r in preview["items"]} == {("WS-001.example.local", "рабочая станция"), ("free-2", "рабочая станция")}
+    assert {"label": "Тип компьютера", "text": "рабочая станция"} in preview["doc"]["conditions"]

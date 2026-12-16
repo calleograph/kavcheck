@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..inventory import naming
 from ..ksc import hosts as H
 from ..ksc import protection as P
 from ..models import KscSource, OverviewDaily, utcnow
@@ -70,6 +71,7 @@ class SnapshotService:
         async with self._sm() as db:
             src = await db.get(KscSource, sid)
             rcfg = await self._svc.get(db, "reports")
+            kinds = await naming.kinds(db, self._svc)
         if src is None:
             return False
         async with JOBS.run_heavy("ov_snapshot", str(sid), "чтение записей защиты", task=f"срез главной: {src.name}") as lease:
@@ -78,7 +80,7 @@ class SnapshotService:
             self.current = src.name
             try:
                 client = self._sources.client(src)
-                recs = await P.load(client, exclude_slaves=rcfg.exclude_slave_servers, groups=await H.groups_map(client), hw_cfg=None)
+                recs = await P.load(client, exclude_slaves=rcfg.exclude_slave_servers, groups=await H.groups_map(client), hw_cfg=None, kinds=kinds)
                 data = payload(recs)
                 del recs
                 async with self._sm() as db:

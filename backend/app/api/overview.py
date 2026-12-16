@@ -273,7 +273,7 @@ async def overview_hosts(request: Request, metric: str = Query(..., max_length=2
             await attach_os_labels(db, src.id, [row for row in items if row["source_id"] == str(src.id)])
     items = C.order_hosts(items, sort, desc)
     page = [{"host_id": r["host_id"], "name": r["name"], "ip": r["ip"], "os": r["os"], "group": r["group"], "last_connected": r["last_connected"], "days_since_connection": r["days_since_connection"],
-             "online": r.get("online"), "source_id": r["source_id"], "source": r["source"]} for r in items[offset:offset + limit]]
+             "online": r.get("online"), "source_id": r["source_id"], "source": r["source"], "kind_rule": r["kind_rule"] if r.get("kind_rule") and r["kind"] != C.kind_of({**r, "kind": ""}) else ""} for r in items[offset:offset + limit]]
     if sort != "os":
         for src in scope:
             await attach_os_labels(db, src.id, [row for row in page if row["source_id"] == str(src.id)])

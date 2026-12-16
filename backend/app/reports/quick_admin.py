@@ -302,14 +302,14 @@ async def _inv_name_rules(db, _p: dict, ctx: Ctx) -> dict:
     res = await plan(db, rules, Access(frozenset({"view"})))
     refs = {r.id: r.name for r in (await db.scalars(select(InvRef).where(InvRef.kind == "type")))}
     locs = dict((await db.execute(select(InvLocation.id, InvLocation.path).where(InvLocation.id.in_({r.location_id for r in rules if r.location_id})))).all())
-    rows = [{"mask": r.mask, "type": refs.get(r.type_id, ""), "location": locs.get(r.location_id, ""), "matched": x["matched"], "problem": x["problem"]}
+    rows = [{"mask": r.mask, "type": refs.get(r.type_id, ""), "location": locs.get(r.location_id, ""), "matched": x["matched"], "ksc": x["ksc"], "problem": x["problem"]}
             for r, x in zip(rules, res["rules"], strict=True)]
     return {"notes": ["Изменения показаны по сохранённым правилам и ещё не применены. Ноутбуки и виртуальные серверы сохраняют свой тип, заполненное местоположение не меняется."]
                      + ([f"Показаны первые {ctx.max_rows} изменений из {res['total']}."] if res["total"] > ctx.max_rows else []),
             "metrics": [metric("checked", "Карточек с именем", res["checked"]), metric("changes", "Изменится", res["total"]), metric("unmatched", "Без правила", res["unmatched"]),
                         metric("busy", "В открытых документах", res["busy"])],
             "tables": [{"id": "rows", "title": "Правила имён", "columns": [col("mask", "Имя компьютера", "mono"), col("type", "Тип"), col("location", "Местоположение"),
-                                                                           col("matched", "Подошло карточек", "num"), col("problem", "Замечание")], "rows": rows},
+                                                                           col("matched", "Подошло карточек", "num"), col("ksc", "Подошло компьютеров KSC", "num"), col("problem", "Замечание")], "rows": rows},
                        {"id": "changes", "title": "Что изменится", "columns": [col("inv_no", "Инвентарный номер"), col("name", "Имя компьютера"), col("mask", "Правило", "mono"),
                                                                               col("type_old", "Тип сейчас"), col("type_new", "Новый тип"), col("location_new", "Новое местоположение")],
                         "rows": res["items"][:ctx.max_rows]}]}

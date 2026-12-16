@@ -1,7 +1,7 @@
 import "./ProtectionPage.css";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, type ProblemKey, type ProtHost, type ProtSummary } from "../api";
+import { api, type DeviceKind, type ProblemKey, type ProtHost, type ProtSummary } from "../api";
 import { NoSource, type Ctx } from "../App";
 import { Fetched, OnlineBadge } from "../components/Common";
 import { CountButton, FilterBar, FilterRange } from "../components/FilterBar";
@@ -20,6 +20,7 @@ export const PROBLEM_SHORT: Record<ProblemKey, string> = { no_av: "нет ант
 export const shortProduct = (s: string) => s.replace(/^Kaspersky\s+/, "").replace(" for ", " для ");
 const daysAgo = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : null);
 const PROTECTION_DATES = { bases: "Дата баз", scan: "Полная проверка", connected: "Подключение к KSC" };
+const KIND: [DeviceKind, string, string][] = [["server", "Серверы", "сервер"], ["workstation", "Рабочие станции", "рабочая станция"], ["other", "Тип не определён", "не определён"]];
 const ONLINE = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" } as Record<string, string>;
 const PROTECTION_COLUMNS: Record<string, string> = { status_reason: "Причина статуса KSC", online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
 for (const [key, name] of Object.entries(PROTECTION_DATES)) {
@@ -54,7 +55,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
     filters[`${key}_to`] = localDateBound(columns[`${key}_to`], true);
   }
   const [all, setAll] = useKept("prot.all", false); const [sort, setSort] = useKept("prot.sort", "risk"); const [desc, setDesc] = useKept("prot.desc", true);
-  const zone = sp.get("zone") ?? "";
+  const zone = sp.get("zone") ?? ""; const kind = sp.get("kind") ?? "";
   const [detail, setDetail] = useState<"problems" | "versions" | "reasons" | null>(null);
   const force = useRef(false);
   useEffect(() => {
@@ -62,10 +63,10 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
     return () => window.clearTimeout(timer);
   }, [q, group, values]);
   const scopedOnline = onlineOnly && !["offline", "unknown"].includes(columns.online_state);
-  const list = useInfinite<ProtHost>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, filters, all, scopedOnline, sort, desc, zone], (offset, limit) => {
+  const list = useInfinite<ProtHost>(`protection:${ctx.current?.id}`, [problem, hwLevel, product, build, basesDays, scanDays, applied, filters, all, scopedOnline, sort, desc, zone, kind], (offset, limit) => {
     if (!ctx.current) return Promise.resolve({ items: [], total: 0 });
     const refresh = (force.current && offset === 0) || undefined; force.current = false;
-    return api.protection({ ...filters, problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: scopedOnline, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtHost>>;
+    return api.protection({ ...filters, device_kind: kind, problem, hw_level: hwLevel, product, build, bases_days: basesDays, scan_days: scanDays, ...applied, all_hosts: all, online: scopedOnline, zone, sort, desc, offset, limit, refresh }) as unknown as Promise<Chunk<ProtHost>>;
   });
   const data = list.extra as { summary?: ProtSummary | null; unsupported?: string[] } | null;
   const busy = list.loading;
@@ -73,7 +74,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   const blocked = pending || list.initial || list.refreshing || !!list.error || !list.total;
   const refresh = () => { force.current = true; list.reload(); };
   const sel = useRowSel<number>(); const ex = useExpanded<number>(); const [report, setReport] = useState<"all" | "sel" | ProtHost | null>(null);
-  useEffect(() => { sel.clear(); ex.clear(); setReport(null); }, [ctx.current?.id, problem, hwLevel, product, build, basesDays, scanDays, applied, columns, all, scopedOnline, zone]);
+  useEffect(() => { sel.clear(); ex.clear(); setReport(null); }, [ctx.current?.id, problem, hwLevel, product, build, basesDays, scanDays, applied, columns, all, scopedOnline, zone, kind]);
   const canReport = ctx.me.user.role !== "viewer";
   // После смены условий высота сводки меняется. Перейти к списку, когда известен результат.
   const [jump, setJump] = useState<string | null>(() => problem || product ? sp.toString() : null);
@@ -115,7 +116,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
   const problemTotal = problem === "ok" ? s?.ok : problem === "unknown" ? s?.state_unknown : s?.problems.find(p => p.key === problem)?.hosts;
   const versionTotal = s?.versions.find(v => v.code === product)?.versions.find(v => v.build === build)?.hosts;
   const clearDetails = () => { setQ(""); setGroup(""); setValues({}); };
-  const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone || Object.values(columns).some(Boolean));
+  const filtered = !!(problem || hwLevel || product || applied.q || applied.group || zone || kind || Object.values(columns).some(Boolean));
   if (data?.unsupported?.length) return <section><PageHead title="Состояние защиты" /><div className="alert warn"><Icon name="alert" /><div className="alert-body">В базе источника нет объектов состояния защиты ({data.unsupported.join(", ")}). Раздел недоступен для этого источника.</div></div></section>;
   return (
     <section className="prot-view">
@@ -132,6 +133,9 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         {s && !s.online_data && <span>KSC не передаёт состояние сети</span>}
         {s && (all || s.hidden_hosts > 0) && <button type="button" className="link-btn" onClick={() => setAll(!all)}>{all ? "Скрыть неактивные" : `Включить неактивные (${num(s.hidden_hosts)})`}</button>}
       </div>
+      {s && <div className="prot-kinds"><Segmented label="Тип компьютеров" value={kind} onChange={(value) => setParams({ kind: value })}
+        options={[["", `Все ${num(s.kinds.server + s.kinds.workstation + s.kinds.other)}`], ...KIND.filter(([id]) => id !== "other" || s.kinds.other > 0 || kind === id)
+          .map(([id, label]) => [id, `${label} ${num(s.kinds[id])}`] as [string, string])]} /></div>}
       <div className="meters">
         <div className="meter" title="Защита работает и базы актуальны. Другие замечания, например давность полной проверки, не исключают компьютер из этого показателя."><span className="l">Защищены</span><span className={`v ${s?.hosts && pct(s.protected) < 90 ? "warn-text" : ""}`}>{s ? (s.hosts ? `${pct(s.protected)}%` : "—") : "…"}</span><span className="t">{s ? `${num(s.protected)} из ${num(s.hosts)} · базы не старше ${s.bases_days} сут` : ""}</span></div>
         {([["no_av", "Без антивируса", "по данным KSC"], ["rtp_off", "Защита не работает", "остановлена, в сбое или не запущена"], ["bases_old", "Устаревшие базы", `старше ${s?.bases_days ?? "…"} сут или нет даты`]] as [ProblemKey, string, string][]).map(([k, l, t]) => (
@@ -241,9 +245,10 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         chips={[...(q ? [{ id: "q", label: `Компьютер: ${q}`, onRemove: () => setQ("") }] : []), ...(problem && problem !== "ok" ? [{ id: "prob", label: `Проблема: ${pTitle}`, onRemove: () => setParams({ problem: "", hw_level: "" }) }] : []),
           ...(problem === "ok" ? [{ id: "ok", label: "Без замечаний", onRemove: () => setParams({ problem: "" }) }] : []), ...(product ? [{ id: "ver", label: `Версия: ${vTitle}`, onRemove: () => setParams({ product: "", build: "" }) }] : []),
           ...(hwLevel ? [{ id: "hw", label: hwLevel === "critical" ? "Ресурсы: критические" : "Ресурсы: предупреждения", onRemove: () => setParams({ hw_level: "" }) }] : []),
+          ...(kind ? [{ id: "kind", label: `Тип: ${KIND.find(([id]) => id === kind)?.[1] ?? kind}`, onRemove: () => setParams({ kind: "" }) }] : []),
           ...(zone ? [{ id: "zone", label: "Зона ответственности", onRemove: () => setParams({ zone: "" }) }] : []), ...(group ? [{ id: "grp", label: `Группа: ${group}`, onRemove: () => setGroup("") }] : []),
           ...selectedColumns.map(([id, label]) => ({ id, label: `${label}: ${id === "status_reason" ? reasonLabel(values[id]) : id === "online_state" ? ONLINE[values[id]] : values[id]}`, onRemove: () => setColumn(id, "") }))]}
-        onReset={() => { clearDetails(); setParams({ problem: "", product: "", build: "", zone: "" }); }}
+        onReset={() => { clearDetails(); setParams({ problem: "", product: "", build: "", zone: "", kind: "" }); }}
         count={{ n: list.initial ? null : list.total, noun: ["компьютер", "компьютера", "компьютеров"] }} onRefresh={refresh} refreshing={busy || pending}
         report={canReport ? { onClick: () => setReport("all"), disabled: blocked,
           title: sel.count ? "Отчёт по отмеченным компьютерам — кнопка в панели выбора внизу" : "Отчёт по всем компьютерам списка с текущими фильтрами" } : null} />
@@ -279,7 +284,8 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
                   </tr>
                   <ExpandedRow id={`p${h.host_id}`} open={ex.has(h.host_id)} colSpan={10}>
                     <XGrid>
-                      <XItem label="Компьютер">{h.fqdn || h.name}</XItem><XItem label="ОС">{h.os}{h.platform ? ` · ${h.platform}` : ""}</XItem><XItem label="Группа KSC">{h.group}</XItem>
+                      <XItem label="Компьютер">{h.fqdn || h.name}</XItem><XItem label="ОС">{h.os}{h.platform ? ` · ${h.platform}` : ""}</XItem>
+                      <XItem label="Тип">{KIND.find(([id]) => id === h.kind)?.[2]}{h.kind_rule ? ` · по правилу имени ${h.kind_rule}` : h.kind === "other" ? "" : " · по названию ОС"}</XItem><XItem label="Группа KSC">{h.group}</XItem>
                       <XItem label="Защитный продукт">{h.av ? `${h.av.product} ${h.av.build}` : "не установлен или KSC не получал сведений"}</XItem>
                       <XItem label="Состояние продукта">{h.av ? `${h.av.state_label || "—"}${h.av.has_rtp ? "" : " · постоянная защита не предусмотрена"}` : ""}</XItem><XItem label="Постоянная защита (KSC)">{h.rtp_label}</XItem>
                       <XItem label="Базы">{h.av?.bases ? fmt(h.av.bases) : ""}</XItem><XItem label="Полная проверка">{h.av ? (h.last_full_scan ? fmt(h.last_full_scan) : "не выполнялась") : ""}</XItem>
@@ -307,7 +313,7 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
       <ReportDock disabled={blocked || sel.count > 500} label="Выбранные компьютеры" count={sel.count} noun={["компьютер выбран", "компьютера выбрано", "компьютеров выбрано"]} canReport={canReport} onClear={sel.clear} onReport={() => setReport("sel")} />
       {report && <QuickReportPanel kind="quick_protection" sourceIds={[ctx.current.id]} title={typeof report === "object" ? `Состояние защиты: ${report.name}` : report === "sel" ? `Состояние защиты: выбранные компьютеры (${sel.count})` : `Состояние защиты: ${problem ? pTitle : vTitle || "все компьютеры списка"}`}
         lede={report === "all" ? "Текущая выборка и сортировка списка" : undefined} options={{ scope: true, zoneFilter: true }} activityDays={ctx.me.activity_days} canReport={canReport} onClose={() => setReport(null)}
-        params={{ ...filters, problem, hw_level: hwLevel, product, build, bases_days: Number(basesDays), scan_days: Number(scanDays), q: applied.q || null, group_contains: applied.group || null,
+        params={{ ...filters, device_kind: kind, problem, hw_level: hwLevel, product, build, bases_days: Number(basesDays), scan_days: Number(scanDays), q: applied.q || null, group_contains: applied.group || null,
           include_inactive: all, zone: zone || undefined, online_only: scopedOnline && s?.online_data !== false, protection_sort: sort, protection_desc: desc, host_ids: typeof report === "object" ? [report.host_id] : report === "sel" ? sel.ids : [] }} />}
       <p className="muted small mt-sm">Время показано в вашем часовом поясе. Для компьютеров вне сети данные актуальны на момент последней связи. «Нет антивируса» означает, что KSC сообщает об отсутствии защиты или агент не передал данные о продукте Kaspersky.</p>
     </section>

@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..config import Settings
+from ..inventory import naming
 from ..ksc.driver import ConnParams, KscError, Session
 from ..ksc.grouping import Rule
 from ..models import GroupingRule, KscSource, ReportJob, utcnow
@@ -234,6 +235,7 @@ class Runner:
             general = await self._svc.get(db, "general")
             org = (await self._svc.get(db, "organization")).model_dump()
             hw = await self._svc.get(db, "hardware")
+            kinds = await naming.kinds(db, self._svc)
             hier = await self._svc.get(db, "hier") if job.kind in ("quick_hier", "quick_ad") else None
         prepared_hosts = job.kind == "quick_hosts" and (job.params or {}).get("prepared")
         prepared_patch = job.kind == "quick_overview" and (job.params or {}).get("metric") == "kes_patch"
@@ -259,7 +261,7 @@ class Runner:
 
         watcher = asyncio.create_task(watch())
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), exclude_slaves=rcfg.exclude_slave_servers, max_rows=rcfg.max_rows,
-                        progress=lambda t: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=t[:300]))), cancelled=lambda: flag["cancel"], sm=self._sm, source_id=src.id, org=org, hw_cfg=hw, settings=self._cfg, features=(src.last_check or {}).get("features") or {})
+                        progress=lambda t: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=t[:300]))), cancelled=lambda: flag["cancel"], sm=self._sm, source_id=src.id, org=org, hw_cfg=hw, kinds=kinds, settings=self._cfg, features=(src.last_check or {}).get("features") or {})
         ctx.hier_cfg = hier
         ctx.windows = bool((job.params or {}).get("_windows"))
         if job.kind == "quick_ad":
@@ -299,7 +301,7 @@ class Runner:
                 from ..ksc import protection as P  # noqa: PLC0415
 
                 c = self.sources.client(s)
-                recs = await P.load(c, exclude_slaves=rcfg.exclude_slave_servers, groups=await H.groups_map(c), hw_cfg=None)
+                recs = await P.load(c, exclude_slaves=rcfg.exclude_slave_servers, groups=await H.groups_map(c), hw_cfg=None, kinds=kinds)
                 return recs, datetime.now(timezone.utc)
 
             ctx.records_for = records_for

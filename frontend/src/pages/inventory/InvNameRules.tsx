@@ -12,9 +12,9 @@ import { LocationPicker, refsOf, useInv } from "./InvBits";
 
 export interface NameRule { mask: string; type_id: number | null; location_id: number | null }
 interface Plan {
-  checked: number; unmatched: number; busy: number; total: number; types: number; locations: number;
+  checked: number; ksc_checked: number; ksc_kinds: Record<"server" | "workstation" | "other", { rule: number; os: number }>; unmatched: number; busy: number; total: number; types: number; locations: number;
   items: { id: number; inv_no: string; name: string; mask: string; type_old: string; type_new: string; location_new: string }[];
-  rules: { mask: string; matched: number; problem: string }[]; prefixes: { prefix: string; n: number }[];
+  rules: { mask: string; matched: number; ksc: number; problem: string }[]; prefixes: { prefix: string; n: number }[];
 }
 interface Applied { changed: number; error_count: number; errors: { id: number; inv_no: string; error: string }[] }
 const PATH = "/inv/name-rules";
@@ -62,17 +62,17 @@ export default function InvNameRules({ rules, saved, saving, onChange, onSave }:
       </HelpHint><div className="spacer" />
       <button type="button" className="btn mini" disabled={saving || rules.length >= 200} onClick={() => add()}><Icon name="plus" size={14} />Добавить правило</button>
       <AdminReportButton view="inv_name_rules" title="Правила имён компьютеров" className="btn mini" disabled={!saved.length} /></div>
-    <p className="small muted">Новые карточки из KSC и Excel получают тип и город по этим правилам сразу. Карточки, которые уже есть, меняются только кнопкой «Применить».</p>
-    {!rules.length ? <p className="muted">Правил пока нет: тип новых карточек определяется по операционной системе.</p>
+    <p className="small muted">После сохранения «Обзор» и «Состояние защиты» сразу делят компьютеры на серверы и рабочие станции по этим правилам, а новые карточки получают тип и город. Карточки, которые уже есть, меняются только кнопкой «Применить».</p>
+    {!rules.length ? <p className="muted">Правил пока нет: тип компьютера определяется по операционной системе.</p>
       : <ul className="inv-names">{rules.map((r, i) => {
         const info = plan?.rules[i];
         return <li key={i}>
-          <label className="field">Имя компьютера<input className="mono" value={r.mask} maxLength={100} disabled={saving} autoFocus={!r.mask} placeholder="WS- или WS-#" onChange={(e) => patch(i, { mask: e.target.value })} /></label>
-          <label className="field">Тип<select value={r.type_id ?? ""} disabled={saving} onChange={(e) => patch(i, { type_id: Number(e.target.value) || null })}>
+          <label className="field"><span className="field-label">Имя компьютера</span><input className="mono" value={r.mask} maxLength={100} disabled={saving} autoFocus={!r.mask} placeholder="WS- или WS-#" onChange={(e) => patch(i, { mask: e.target.value })} /></label>
+          <label className="field"><span className="field-label">Тип</span><select value={r.type_id ?? ""} disabled={saving} onChange={(e) => patch(i, { type_id: Number(e.target.value) || null })}>
             <option value="">Не менять</option>{r.type_id && !types.some((t) => t.id === r.type_id) && <option value={r.type_id}>Тип удалён</option>}
             {types.filter((t) => t.active || t.id === r.type_id).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
           <LocationPicker label="Город или площадка" value={r.location_id} disabled={saving} placeholder="не задавать" onChange={(id) => patch(i, { location_id: id })} />
-          <span className="inv-names-n small muted">{info && <>подошло: <b>{num(info.matched)}</b></>}</span>
+          <span className="inv-names-n small muted">{info && <>карточек <b>{num(info.matched)}</b><br />в KSC <b>{num(info.ksc)}</b></>}</span>
           <button type="button" className="btn mini icon ghost" disabled={saving} aria-label={`Удалить правило ${r.mask || i + 1}`} onClick={() => change(rules.filter((_, j) => j !== i))}><Icon name="trash" size={15} /></button>
           {info?.problem && <span className="field-err">Правило действует не полностью: {info.problem}.</span>}
         </li>; })}</ul>}
@@ -89,7 +89,9 @@ export default function InvNameRules({ rules, saved, saving, onChange, onSave }:
     {done && <div className={`alert ${done.error_count ? "warn" : "info"}`} role="status"><div className="alert-body">Изменено: {cards(done.changed)}. Прежние значения видны в истории каждой карточки.
       {!!done.error_count && <> Не изменено: {cards(done.error_count)}. <ul>{done.errors.slice(0, 10).map((e) => <li key={e.id}><Link to={`/inventory/assets/${e.id}`}>{e.inv_no}</Link>: {e.error}</li>)}</ul></>}</div></div>}
     {plan && <div className="stack" aria-live="polite">
-      <p className="small">Проверено: <b>{cards(plan.checked)}</b> · изменится: <b>{num(plan.total)}</b> (тип — {num(plan.types)}, местоположение — {num(plan.locations)}) · без правила: <b>{num(plan.unmatched)}</b>
+      {!!plan.ksc_checked && <p className="small">«Обзор» и «Состояние защиты», компьютеров KSC: <b>{num(plan.ksc_checked)}</b> · {([["server", "серверы"], ["workstation", "рабочие станции"], ["other", "тип не определён"]] as const)
+        .map(([k, label], i) => <span key={k}>{i > 0 && " · "}{label} — <b>{num(plan.ksc_kinds[k].rule)}</b>{plan.ksc_kinds[k].rule !== plan.ksc_kinds[k].os && <span className="muted nowrap"> (по ОС {num(plan.ksc_kinds[k].os)})</span>}</span>)}</p>}
+      <p className="small">Инвентаризация: проверено <b>{cards(plan.checked)}</b> · изменится: <b>{num(plan.total)}</b> (тип — {num(plan.types)}, местоположение — {num(plan.locations)}) · без правила: <b>{num(plan.unmatched)}</b>
         {!!plan.busy && <> · пропущено из-за открытых документов: <b>{num(plan.busy)}</b></>}</p>
       {!!plan.items.length && <div className="table-scroll"><StaticTable className="table compact">
         <caption className="sr-only">Что изменится в карточках</caption>

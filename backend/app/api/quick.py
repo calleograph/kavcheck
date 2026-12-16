@@ -14,6 +14,7 @@ from pydantic import AfterValidator, BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, current_source, get_db, require_user
+from ..inventory import naming
 from ..ksc import protection as P
 from ..ksc.driver import KscError
 from ..models import KscSource
@@ -498,7 +499,8 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         from .zones import zd, zone_host_ids  # noqa: PLC0415
 
         zsets.append((await zd(request).zone_name(db, z), await zone_host_ids(request, db, src, z)))
-    rev = await vdb_store.revision(db, src.id) if body.kind == "quick_extvulns" else ""
+    kinds = await naming.kinds(db, request.app.state.settings_svc)
+    rev = await vdb_store.revision(db, src.id) if body.kind == "quick_extvulns" else kinds.key if body.kind == "quick_protection" else ""
     for _name, ids in zsets:
         rev += f"|area:{hashlib.sha1(','.join(map(str, sorted(ids))).encode()).hexdigest()}"
     if zset is not None:
@@ -507,7 +509,7 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
 
     async def make() -> dict:
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), exclude_slaves=rcfg.exclude_slave_servers, max_rows=rcfg.max_rows,
-                        protection_loader=lambda: _cached_protection(request, src, rcfg.exclude_slave_servers, hw), hw_cfg=hw, sm=request.app.state.session_maker, source_id=src.id,
+                        protection_loader=lambda: _cached_protection(request, src, rcfg.exclude_slave_servers, hw, kinds), hw_cfg=hw, sm=request.app.state.session_maker, source_id=src.id,
                         zone_hosts=zset, zone_name=zname, zone_sets=zsets, windows=bool(params.get("_windows")), features=(src.last_check or {}).get("features") or {}, light=body.kind == "quick_hosts")
         doc = await quick.build(body.kind, client, params, ctx)
         main = doc["tables"][0]
@@ -523,13 +525,13 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
     return {**data, "fetched_at": data["at"], "preview_rows": PREVIEW_ROWS, "html_row_limit": quick_export.HTML_ROW_LIMIT}
 
 
-async def _load_protection(request: Request, src: KscSource, exclude_slaves: bool, hw=None) -> list[dict]:
-    return await P.load(request.app.state.sources.client(src), exclude_slaves=exclude_slaves, groups=await groups_cached(request, src), hw_cfg=hw)
+async def _load_protection(request: Request, src: KscSource, exclude_slaves: bool, hw, kinds) -> list[dict]:
+    return await P.load(request.app.state.sources.client(src), exclude_slaves=exclude_slaves, groups=await groups_cached(request, src), hw_cfg=hw, kinds=kinds)
 
 
-async def _cached_protection(request: Request, src: KscSource, exclude_slaves: bool, hw=None) -> list[dict]:
+async def _cached_protection(request: Request, src: KscSource, exclude_slaves: bool, hw, kinds) -> list[dict]:
     """Набор «Состояния защиты» из того же кэша, что у страницы: просмотр отчёта по защите не перечитывает KSC."""
-    val, _ = await request.app.state.cache.get((str(src.id), "protection", exclude_slaves, hw.model_dump_json() if hw else ""), request.app.state.settings.cache_ttl_seconds, lambda: _load_protection(request, src, exclude_slaves, hw))
+    val, _ = await request.app.state.cache.get((str(src.id), "protection", exclude_slaves, hw.model_dump_json(), kinds.key), request.app.state.settings.cache_ttl_seconds, lambda: _load_protection(request, src, exclude_slaves, hw, kinds))
     return val
 
 

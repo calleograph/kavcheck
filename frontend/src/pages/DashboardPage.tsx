@@ -69,6 +69,8 @@ function KesPatchHelp() {
   </details>;
 }
 
+const KIND_METRICS: OvMetric[] = ["servers", "workstations"];
+
 export function OverviewHostsDrawer({ ctx, source, days, metric, title, canReport, onClose }: {
   ctx: Ctx; source?: OvSource; days: number; metric: OvMetric; title: string; canReport: boolean; onClose: () => void;
 }) {
@@ -79,7 +81,8 @@ export function OverviewHostsDrawer({ ctx, source, days, metric, title, canRepor
   const scopeKey = sourceIds.join(",");
   if (!scope) return null;
   return <>
-    <HostsDrawer title={title} lede={[source?.name ?? (multiSource ? "Все источники" : ctx.current?.name), metric === "total" || metric === "never" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
+    <HostsDrawer title={title} lede={<>{[source?.name ?? (multiSource ? "Все источники" : ctx.current?.name), metric === "total" || metric === "never" ? "" : `период ${days} сут`].filter(Boolean).join(" · ")}
+      {metric === "other_os" && <><br />По названию ОС не видно, сервер это или рабочая станция. {ctx.me.user.is_admin ? <><Link to="/inventory/settings?tab=names">Задать правило по имени</Link></> : "Администратор может задать правило по имени."}</>}</>}
       foot={source?.snapshot ? `Число в таблице источников сохранено по состоянию на ${fmt(source.synced_at)}. Здесь показана актуальная выборка этого источника.` : undefined}
       listKey={`ov:${scopeKey}:${metric}`} deps={[metric, days, scopeKey]} search="Имя компьютера или адрес" multiSource={multiSource} activityDays={days}
       sortKeys={{ name: "name", os: "os", group: "group", online: "online", source: "source", last_connected: "last_connected" }}
@@ -87,7 +90,7 @@ export function OverviewHostsDrawer({ ctx, source, days, metric, title, canRepor
         const r = await api.overviewHosts(metric, days, offset, limit, q.q, q.sort, q.desc, scope);
         return { items: r.items.map((h) => ({ ...h, id: `${h.source_id}:${h.host_id}`, source_id: multiSource || (source && source.id !== ctx.current?.id) ? h.source_id : undefined,
           days_since_connection: h.days_since_connection ?? undefined,
-          hostNote: h.patch_issue && <span className="sub" title={h.patch_issue.evidence}>
+          hostNote: h.kind_rule && KIND_METRICS.includes(metric) ? <span className="sub">по правилу имени <span className="mono">{h.kind_rule}</span></span> : h.patch_issue && <span className="sub" title={h.patch_issue.evidence}>
             {h.patch_issue.classification === "confirmed" ? "Конфликт с Defender" : "Причина требует проверки"}
             {h.patch_issue.at && <span className="sub">Событие {fmt(h.patch_issue.at)}</span>}
           </span> })), total: r.total,
@@ -167,7 +170,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const structure: { key: OvMetric; label: string; value: number; tone?: "muted" }[] = ([
     { key: "servers", label: "Активные серверы", value: t?.servers ?? 0 },
     { key: "workstations", label: "Активные рабочие станции", value: t?.workstations ?? 0 },
-    { key: "other_os", label: "Тип ОС не определён", value: t?.other_os ?? 0 },
+    { key: "other_os", label: "Тип не определён", value: t?.other_os ?? 0 },
     { key: "inactive", label: "Неактивные компьютеры", value: t?.inactive ?? 0, tone: "muted" as const },
   ] as const).filter(s => s.key !== "other_os" || s.value > 0);
   const segments = structure.filter(s => s.value > 0);
@@ -236,7 +239,9 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
             {d?.extra && <p className="ov-foot">Из {num(t.total)} объектов агент установлен на {count(d.extra.agent_installed, "agent_installed", "Компьютеры с установленным Агентом администрирования")}, защита — на {count(d.extra.av_any, "av_any", "Компьютеры с установленной защитой среди всех объектов")}.</p>}
           </div>}
         </KpiCard>
-        <KpiCard title="Антивирусная защита" sub={`за ${days} сут`} rows={prot.map(r => ({ ...r, base: t?.active }))} onOpen={open} big loading={!d && !err} />
+        <KpiCard title="Антивирусная защита" sub={`за ${days} сут`} rows={prot.map(r => ({ ...r, base: t?.active }))} onOpen={open} big loading={!d && !err}>
+          {t && !multi && <p className="ov-foot">Состояние защиты отдельно: <Link to="/protection?kind=server">серверы</Link> · <Link to="/protection?kind=workstation">рабочие станции</Link></p>}
+        </KpiCard>
         <KpiCard title="Безопасность" rows={secRows} onOpen={open} big loading={!d && !err}>
           {kesPatch?.incomplete && <p className="ov-note" role="status">Данные об ошибках обновления получены не из всех источников.</p>}
           {!!sec?.snapshot_missing && sec.vulns !== null && <p className="ov-note">Нет расчёта зон для источников: {num(sec.snapshot_missing)}. Данные об уязвимостях неполные.</p>}
@@ -305,7 +310,7 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
             <div className="ov-method-body">
               <p><b>Активный компьютер</b> — Агент администрирования подключался к Серверу администрирования за выбранный период (поле <code>tmLastNagentConnected</code>). Это единственный признак активности.</p>
               <p>Отдельно и независимо считаются: <b>виден в сети</b> (последняя видимость), <b>Агент установлен</b>, <b>защитный продукт установлен</b>, <b>защита работает</b> (постоянная защита и состояние продукта) и <b>лицензия</b> (по данным KSC). Один признак не подменяет другой.</p>
-              <p><b>Сервер / станция</b> — по названию ОС. Если KSC передаёт только общее название «Linux», тип компьютера может остаться неопределённым.</p>
+              <p><b>Сервер / станция</b> — по правилу имени компьютера, а если правила нет — по названию ОС. Если KSC передаёт только общее название «Linux», тип без правила остаётся неопределённым.{ctx.me.user.is_admin && <> Правила задаются в <Link to="/inventory/settings?tab=names">именах компьютеров</Link>.</>}</p>
               <p><b>Связь и защита</b> — независимые признаки. «Нет связи» — активные за период компьютеры, которых KSC сейчас не видит; это не значит, что защита остановлена. «Защита не работает» — KSC сообщает остановку, приостановку или сбой (у компьютера не на связи учитываются только приостановка и сбой). Если отчёт компьютера без связи похож на остановку — это «Состояние неизвестно»: так выглядит и обычное выключение. «Устаревшие базы» считаются по фактической дате баз. «Без защиты» — KSC сообщает отсутствие антивируса.</p>
               <p><b>Лицензии</b>: ключи не хранятся; один ключ на нескольких KSC (общий пул) считается один раз — лимит общий, использование суммируется. «Лимит действующих лицензий» — только лицензии, действующие сегодня (включая бессрочные); истёкшие остаются в списке, но в сумму не входят, лицензии без указанного срока показаны отдельно. «Свободно» считается, только если использование известно по всем действующим. Объединить лицензии вручную может администратор.</p>
               {d && <StaticTable className="table compact"><caption className="sr-only">Признаки по периодам</caption><thead><tr><th>Период</th><th className="num">Подключались</th><th className="num">Видны в сети</th><th className="num">Защита установлена</th><th className="num">Защита работает</th></tr></thead>

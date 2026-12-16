@@ -63,10 +63,11 @@ export interface HostHardware { supported: boolean; linux: boolean; problems: Hw
   hw: { known: boolean; line: string; virtual?: boolean; cores?: number | null; threads?: number | null; sockets?: number | null; ram_mb?: number | null; disk_total_gb?: number | null; disk_free_gb?: number | null; disks_logical_only?: boolean;
     cpus?: { name: string; manuf: string; mhz: number | null; cores: number | null; threads: number | null }[]; ram_modules?: { name: string; mb: number | null; mhz: number | null }[]; disks?: HwDisk[]; logical?: HwDisk[];
     nics?: { name: string; mac: string; speed_mbit: number | null }[]; board?: { board: string; manuf: string; bios_manuf: string; bios_version: string; bios_date: string | null } | null; other?: { type: string; name: string }[] } }
-export interface ProtHost { rtp_display?: string; state_unknown?: boolean; owner?: BiOwnerBrief | null; user?: HostUser | null; hw?: { problems: HwProblem[]; cores?: number | null; ram_mb?: number | null } | null; zone?: string; host_id: number; name: string; fqdn: string; ip: string; os: string; platform: string; group: string; last_connected: string | null; days_since_connection: number | null; activity: string; last_full_scan: string | null; online: boolean | null; last_visible: string | null; last_info_update: string | null;
+export type DeviceKind = "server" | "workstation" | "other";
+export interface ProtHost { kind: DeviceKind; kind_rule?: string; rtp_display?: string; state_unknown?: boolean; owner?: BiOwnerBrief | null; user?: HostUser | null; hw?: { problems: HwProblem[]; cores?: number | null; ram_mb?: number | null } | null; zone?: string; host_id: number; name: string; fqdn: string; ip: string; os: string; platform: string; group: string; last_connected: string | null; days_since_connection: number | null; activity: string; last_full_scan: string | null; online: boolean | null; last_visible: string | null; last_info_update: string | null;
   av: { code: string; product: string; build: string; state: number | null; state_label: string; bases: string | null; has_rtp: boolean } | null; agent_build: string; rtp_state: number | null; rtp_label: string; ksc_status: string | null; status_reasons: string[]; uncured: number; problems: ProblemKey[] }
 export interface ProtVersions { code: string; product: string; hosts: number; latest: string; on_latest: number; versions: { build: string; hosts: number }[] }
-export interface ProtSummary { hosts: number; hidden_hosts: number; offline_hosts: number; online_only: boolean; online_data: boolean; activity_days: number; bases_days: number; scan_days: number; state_unknown?: number; ok: number; protected: number; problems: { key: ProblemKey; title: string; hint: string; hosts: number }[];
+export interface ProtSummary { kinds: Record<DeviceKind, number>; hosts: number; hidden_hosts: number; offline_hosts: number; online_only: boolean; online_data: boolean; activity_days: number; bases_days: number; scan_days: number; state_unknown?: number; ok: number; protected: number; problems: { key: ProblemKey; title: string; hint: string; hosts: number }[];
   hw: { linux: number; with_data: number; critical: number; warning: number; thresholds: HostHardware["thresholds"] };
   ksc_status: Record<string, number>; reasons: { bit: number; title: string; hosts: number }[]; versions: ProtVersions[]; fetched_at: string }
 export type DetectionCategory = "links" | "tools" | "malware" | "ads" | "other";
@@ -120,7 +121,7 @@ export interface OverviewAttention {
   sources: OvSource[];
 }
 export interface OvHostsPage { items: { host_id: number; name: string; ip: string; os: string; group: string; last_connected: string | null; days_since_connection: number | null; online: boolean | null; source_id: string; source: string;
-  patch_issue?: { classification: "confirmed" | "possible"; at?: string | null; evidence?: string } }[]; total: number; title: string; errors?: Pick<OvSource, "id" | "name" | "error">[] }
+  kind_rule?: string; patch_issue?: { classification: "confirmed" | "possible"; at?: string | null; evidence?: string } }[]; total: number; title: string; errors?: Pick<OvSource, "id" | "name" | "error">[] }
 
 // ------------------------------------------------------------------------------------------------ Pentest
 export type PtStatus = "queued" | "running" | "done" | "partial" | "failed" | "cancelled";

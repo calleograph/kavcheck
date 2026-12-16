@@ -409,6 +409,7 @@ class QuickHosts(QuickScope):
 
 
 class ProtectionColumns(BaseModel):
+    device_kind: Literal["", "server", "workstation", "other"] = ""
     status_reason: str = Field(default="", pattern=r"^(|" + "|".join(map(str, STATUS_MASK)) + r")$")
     online_state: Literal["", "online", "offline", "unknown"] = ""
     rtp_text: str = Field(default="", max_length=200)

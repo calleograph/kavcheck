@@ -35,7 +35,7 @@ const { chromium } = require("playwright");
         const items = scope.filter(h => (!f.problem || (f.problem === "unknown" && h.state_unknown) || h.problems.includes(f.problem)) && (!f.build || h.av?.build === f.build)
           && (!f.q || h.name.includes(f.q)) && (!f.status_reason || !h.av));
         json = { items, total: items.length, summary: {
-          hosts: scope.length, state_unknown: scope.filter(h => h.state_unknown).length, online_data: true, online_only: online, offline_hosts: hosts.length - scope.length,
+          kinds: { server: 1, workstation: 2, other: 0 }, hosts: scope.length, state_unknown: scope.filter(h => h.state_unknown).length, online_data: true, online_only: online, offline_hosts: hosts.length - scope.length,
           hidden_hosts: 0, activity_days: 30, protected: 0, bases_days: 3, scan_days: 30, hw: { linux: 0 }, ok: 0,
           problems: [{ key: "no_av", title: "Нет антивируса", hosts: 1 }, { key: "rtp_off", title: "Защита не работает", hosts: 1 }],
           ksc_status: {}, reasons: [{ bit: 32, title: "Нет антивируса", hosts: 1 }],
@@ -62,6 +62,12 @@ const { chromium } = require("playwright");
     assert.equal(queries.at(-1).source, source);
     assert(!queries.at(-1).hw_level);
     assert.equal(queries.at(-1).zone, "demo");
+    assert.equal(await page.getByRole("radio", { name: /Тип не определён/ }).count(), 0);
+    await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).searchParams.get("device_kind") === "server"),
+      page.getByRole("radio", { name: /Серверы/ }).click(),
+    ]);
+    await shown("ПК-1");
     await button("Версии продуктов").click();
     await Promise.all([
       page.waitForResponse(r => new URL(r.url()).searchParams.get("build") === av.build),
@@ -79,6 +85,7 @@ const { chromium } = require("playwright");
     assert.deepEqual(report.params.host_ids, []);
     assert.equal(report.params.group_contains, "Офис");
     assert.equal(report.params.problem, "rtp_off");
+    assert.equal(report.params.device_kind, "server");
     assert.equal(report.params.product, av.code);
     assert.equal(report.params.build, av.build);
     assert.equal(report.params.zone, "demo");
