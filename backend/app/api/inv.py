@@ -24,14 +24,14 @@ from ..employee_protection import service as employee_protection
 from ..eol.os_labels import attach_os_labels, attach_software_release
 from ..infra.sync import asset_findings
 from ..inventory import core as C
-from ..inventory import autofill, cities, owners
+from ..inventory import autofill, cities, naming, owners
 from ..inventory import model as M
 from ..inventory.overview import read_overview
 from ..inventory.query import Filters, asset_order, document_where, quality_conditions, where_of
 from ..models import (InfraObject, InvAsset, InvAssetCity, InvDoc, InvDocItem, InvFile, InvHistory, InvLicense, InvLocation, InvPerson, InvProp, InvRef, InvView, KscSource, ZcHost, ZcSource, Zone, utcnow)
 from ..search import column_like
 from ..services.audit import write_audit
-from ..services.settings import InventorySettings
+from ..services.settings import InventorySettings, InvNameRule
 
 router = APIRouter(prefix="/inv", tags=["inventory"])
 EMPLOYEE_FIELDS = frozenset({"ownership", "acc_no", "user_id", "owner_id", "zone_id", "status_id"})
@@ -121,6 +121,29 @@ async def autofill_refresh(request: Request, ix: Ix = Depends(inv_ctx), db: Asyn
         audit(db, ix, "auto_fill.request", "", {})
         await db.commit()
     return {"queued": queued}
+
+
+class NameRulesBody(BaseModel, extra="forbid"):
+    rules: list[InvNameRule] | None = Field(default=None, max_length=200)         # только для предпросмотра: правила из формы до сохранения
+    dry_run: bool = True
+
+
+@router.post("/name-rules")
+async def name_rules(body: NameRulesBody, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
+    """Правила имён компьютеров: предпросмотр (форма или сохранённые) и применение сохранённых к уже заведённым карточкам."""
+    if not ix.su.is_admin:
+        raise HTTPException(403, "Правила имён доступны администратору")
+    if body.dry_run:
+        res = await naming.plan(db, ix.cfg.name_rules if body.rules is None else body.rules, ix.acc)
+        return {**res, "items": res["items"][:200]}
+    if body.rules is not None:
+        raise HTTPException(422, "Применяются только сохранённые правила")
+    res = await naming.apply(db, ix.cfg.name_rules, ix.acc, ix.su.display_name)
+    if res["changed"]:
+        await employee_protection.request_refresh(db)
+        audit(db, ix, "name_rules.apply", f"{res['changed']} карточек", {"changed": res["changed"], "errors": res["error_count"], "rules": [r.mask for r in ix.cfg.name_rules][:50]})
+    await db.commit()
+    return res
 
 
 @router.get("/overview")
@@ -698,7 +721,7 @@ class ImportBody(BaseModel):
 
 
 def cls_from(os_name: str, name: str, group: str = "") -> str:
-    """Класс новой карточки по сведениям KSC: серверная ОС или группа администрирования «Серверы» — физический сервер, иначе рабочая станция (меняется массово)."""
+    """Класс новой карточки по сведениям KSC, если нет правила имени (inventory/naming.py): серверная ОС или группа администрирования «Серверы» — физический сервер, иначе рабочая станция (меняется массово)."""
     o = (os_name or "").casefold()
     g = (group or "").casefold()
     if "server" in o or "сервер" in o or "сервер" in g or "server" in g or any(x in o for x in ("centos", "red hat", "rhel", "astra linux se", "debian", "ubuntu server", "alt server", "oracle linux", "rocky", "almalinux")):
@@ -718,6 +741,7 @@ async def ksc_import(body: ImportBody, ix: Ix = Depends(inv_ctx), db: AsyncSessi
         raise HTTPException(status_code=422, detail="Укажите местоположение в пределах вашей области учёта")
     types = {c: await C.type_for_cls(db, c) for c in ("server", "workstation")}
     st = body.status_id or ((await C.default_status(db, "use")) or InvRef(id=None)).id
+    by_name = await naming.Rules.load(db, ix.cfg.name_rules)
     created, skipped = [], 0
     n = C.Names()                                                  # общий кэш имён на всю порцию
     by_src: dict = {}
@@ -744,6 +768,7 @@ async def ksc_import(body: ImportBody, ix: Ix = Depends(inv_ctx), db: AsyncSessi
             data = {"name": h.name.split(".")[0][:300], "hostname": h.name.split(".")[0].lower(), "type_id": types[cls].id if types[cls] else None, "status_id": st}
             if body.location_id:
                 data["location_id"] = body.location_id
+            data.update(by_name.patch(h.name, cls, data["type_id"], body.location_id))          # правило имени точнее догадки по ОС
             try:
                 ch = await C.apply_changes(db, a, data, ix.acc, creating=True, names=n)
             except C.Invalid as exc:

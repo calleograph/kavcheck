@@ -6,7 +6,7 @@ import logging
 from collections import Counter
 from datetime import timedelta
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import or_, select
 
 from ..db import xact_lock
 from ..employee_protection import read, service
@@ -25,6 +25,8 @@ INTERVAL = timedelta(minutes=15)
 BATCH = 100
 ACTOR = "KAV Checker (автозаполнение)"
 log = logging.getLogger(__name__)
+OPEN_DOC = (select(InvDocItem.asset_id).join(InvDoc, InvDoc.id == InvDocItem.doc_id)                     # карточка в незавершённом документе: её поля меняет документ
+            .where(InvDocItem.asset_id == InvAsset.id, InvDoc.status.not_in(("done", "cancelled"))).correlate(InvAsset))
 
 
 async def _info(db, svc):
@@ -87,11 +89,9 @@ async def fill(sm, svc, lease, fields, totals, by_field):
     cursor = 0
     allowed = set(fields)
     access = C.Access(frozenset(INV_PERMS))
-    open_doc = (select(1).select_from(InvDocItem).join(InvDoc, InvDoc.id == InvDocItem.doc_id)
-                .where(InvDocItem.asset_id == InvAsset.id, InvDoc.status.not_in(("done", "cancelled"))))
     stmt = (select(InvAsset).where(InvAsset.st_cls.in_(M.ST_ACTIVE), InvAsset.ksc_link == "confirmed",
                                   InvAsset.ksc_source_id.in_(select(KscSource.id).where(KscSource.is_active.is_(True))),
-                                  InvAsset.ksc_host_id.is_not(None), InvAsset.transit_doc_id.is_(None), ~exists(open_doc),
+                                  InvAsset.ksc_host_id.is_not(None), InvAsset.transit_doc_id.is_(None), ~OPEN_DOC.exists(),
                                   or_(*(getattr(InvAsset, key).is_(None) for key in fields)))
             .order_by(InvAsset.id).limit(BATCH).with_for_update())
     while True:

@@ -202,8 +202,8 @@ export function TagInput({ value, onChange, placeholder, label, mono = true }: {
 
 
 const MASK_EXAMPLES: [string, string][] = [["SRV-*", "начинается с SRV-"], ["*-DB", "заканчивается на -DB"], ["*SQL*", "содержит SQL"], ["SRV-*-DB*", "несколько звёздочек"], ["CVE-2026-*", "все CVE за 2026 год"]];
-/** Подсказка про поиск со звёздочкой: кнопка в поле поиска и короткая справка с примерами (Esc или щелчок снаружи закрывает). */
-export function MaskHint() {
+/** Кнопка с короткой справкой: Esc или щелчок снаружи закрывает. */
+function HintPop({ className, sign, label, title, children }: { className: string; sign: string; label: string; title?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -214,14 +214,26 @@ export function MaskHint() {
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [open]);
   return (
-    <span className="mask-hint" ref={box}>
-      <button type="button" className="mask-btn" aria-expanded={open} aria-label="Подсказка: поиск со звёздочкой" title="Поиск со звёздочкой: SRV-*, *-DB, *SQL*" onClick={() => setOpen(!open)}>*</button>
-      {open && <div className="mask-pop" role="note">
-        <p><b>*</b> заменяет любое число символов, в том числе ни одного. Регистр не важен.</p>
-        <dl>{MASK_EXAMPLES.map(([m, t]) => <div key={m}><dt className="mono">{m}</dt><dd>{t}</dd></div>)}</dl>
-        <p className="muted small">Без звёздочки ищется часть строки. Работает во всех полях поиска и фильтрах.</p>
-      </div>}
+    <span className={className} ref={box}>
+      <button type="button" className="mask-btn" aria-expanded={open} aria-label={label} title={title ?? label} onClick={() => setOpen(!open)}>{sign}</button>
+      {open && <div className="mask-pop" role="note">{children}</div>}
     </span>
+  );
+}
+
+/** «?» в кружке рядом с заголовком: короткая инструкция к разделу. Родитель — с `position: relative` (`.card-head`). */
+export function HelpHint({ label, children }: { label: string; children: ReactNode }) {
+  return <HintPop className="help-hint" sign="?" label={label}>{children}</HintPop>;
+}
+
+/** Подсказка про поиск со звёздочкой в поле поиска: короткая справка с примерами. */
+export function MaskHint() {
+  return (
+    <HintPop className="mask-hint" sign="*" label="Подсказка: поиск со звёздочкой" title="Поиск со звёздочкой: SRV-*, *-DB, *SQL*">
+      <p><b>*</b> заменяет любое число символов, в том числе ни одного. Регистр не важен.</p>
+      <dl>{MASK_EXAMPLES.map(([m, t]) => <div key={m}><dt className="mono">{m}</dt><dd>{t}</dd></div>)}</dl>
+      <p className="muted small">Без звёздочки ищется часть строки. Работает во всех полях поиска и фильтрах.</p>
+    </HintPop>
   );
 }
 

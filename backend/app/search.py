@@ -37,6 +37,17 @@ def cve_id(text: str | None) -> str | None:
     return f"CVE-{m[2]}" if m else None
 
 
+def name_rx(mask: str) -> re.Pattern:
+    """Правило имени компьютера: «WS-» и «WS-*» — начинается с WS-, «WS-#» — после приставки только цифры. Для fullmatch по имени строчными буквами."""
+    t = re.sub(r"#+", "#", clean(mask).lower())
+    wild = len(re.findall(r"[*#]", t))
+    if not re.search(r"[^\W_]", t) or re.search(r"\s", t):
+        raise MaskError("В имени нужны буквы или цифры, без пробелов")
+    if wild > 3:
+        raise MaskError("В правиле имени не больше трёх знаков * и #")
+    return re.compile("".join({"*": ".*", "#": r"\d+"}.get(c) or re.escape(c) for c in (t if wild else t + "*")), re.S)
+
+
 def mssql_like(text: str | None, mode: str = "contains") -> str | None:
     """Шаблон для `LIKE %(p)s` в SQL Server (базы KSC) или None, если отбор не нужен. `%`, `_` и `[` из запроса экранируются скобками, `*` становится `%`.
     Регистр определяет сортировка столбца в KSC (по умолчанию без учёта регистра)."""

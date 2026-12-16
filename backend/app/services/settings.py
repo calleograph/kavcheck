@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import AppSetting, utcnow
+from ..search import MaskError, name_rx
 from ..security.secretbox import SecretBox, SecretBoxError
 
 
@@ -527,6 +528,27 @@ class InvGrant(BaseModel):
         return list(dict.fromkeys(v))
 
 
+class InvNameRule(BaseModel):
+    """Правило имени компьютера: префикс или маска → тип карточки и/или местоположение (inventory/naming.py)."""
+    model_config = {"extra": "forbid"}
+    mask: str = Field(max_length=100)
+    type_id: int | None = Field(default=None, gt=0)
+    location_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _complete(self):
+        self.mask = self.mask.strip()
+        if not self.mask:
+            raise ValueError("Правило имени: укажите начало имени, например WS-")
+        try:
+            name_rx(self.mask)
+        except MaskError as exc:
+            raise ValueError(f"Правило «{self.mask}»: {exc}") from None
+        if not (self.type_id or self.location_id):
+            raise ValueError(f"Правило «{self.mask}»: выберите тип или местоположение")
+        return self
+
+
 class InvForm(BaseModel):
     """Печатная форма документа: заголовок, вводный текст, столбцы таблицы оборудования, дополнительные свойства в таблице, подписи сторон."""
     model_config = {"extra": "forbid"}
@@ -561,6 +583,7 @@ class InventorySettings(_Group):
     stale_days: int = Field(default=365, ge=30, le=3650)                                       # учётные сведения не обновлялись дольше — нужна актуализация
     ksc_auto_link: bool = True                                                                 # однозначное совпадение имени или серийного номера — предполагаемая связь с компьютером KSC
     auto_fill_fields: list[AutoFillField] = Field(default_factory=list, max_length=len(AUTO_FILL_FIELDS))
+    name_rules: list[InvNameRule] = Field(default_factory=list, max_length=200)                # имя компьютера → тип и местоположение новой карточки
     notify_enabled: bool = False                                                               # ежедневная сводка сроков на почту (SMTP — «Рассылки отчётов»)
     notify_emails: list[str] = Field(default_factory=list, max_length=50)
     notify_time: str = Field(default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -568,6 +591,16 @@ class InventorySettings(_Group):
     notify_empty: bool = False
     infra_stale_days: int = Field(default=7, ge=1, le=365)                                     # сведения источников старше — «давно не обновлялись»
     infra_priority: dict[str, list[str]] = Field(default_factory=dict)                         # поле → порядок видов источников (пусто — встроенный)                                                                 # отправлять и тогда, когда сообщать не о чем
+
+    @field_validator("name_rules")
+    @classmethod
+    def _name_rules(cls, v: list[InvNameRule]) -> list[InvNameRule]:
+        seen: set[str] = set()
+        for r in v:
+            if r.mask.casefold() in seen:
+                raise ValueError(f"Правило «{r.mask}» повторяется")
+            seen.add(r.mask.casefold())
+        return v
 
     @field_validator("roles")
     @classmethod
@@ -658,7 +691,9 @@ class SettingsService:
         try:
             validated = model(**{**{s: "" for s in model.SECRETS}, **merged})
         except ValidationError as exc:
-            raise SettingsError("; ".join(f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors())) from None
+            # проверка строки списка сама называет строку — путь «name_rules.0» читателю не нужен
+            raise SettingsError("; ".join(e["msg"].removeprefix("Value error, ") if e["type"] == "value_error" and len(e["loc"]) > 1
+                                          else f"{'.'.join(str(x) for x in e['loc'])}: {e['msg'].removeprefix('Value error, ')}" for e in exc.errors())) from None
         if isinstance(validated, GeoIPSettings):
             key = patch.get("license_key")
             if key is not None and (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,128}", key)):

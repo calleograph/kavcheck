@@ -18,14 +18,14 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from ..ksc.driver import KscError, SourceClient
-from ..models import AccessRule, BiImport, BiSource, KscSource, LdapConnection, User
+from ..models import AccessRule, BiImport, BiSource, InvLocation, InvRef, KscSource, LdapConnection, User
 from ..services.ldap_store import rule_out
 from ..services.logq import SPANS, AuditColumns, JournalColumns, audit_order, audit_stmt, journal_order, journal_stmt
 from ..services.userq import UserColumns, users_stmt
 from .quick import Ctx, col, metric
 
 TITLE = {"licenses": "Лицензии", "journal": "Журнал событий", "audit": "Журнал действий", "users": "Пользователи KAV Checker", "components": "Компоненты", "bi_imports": "Журнал импорта BI",
-         "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек",
+         "mail_schedules": "Расписания рассылок", "mail_outbox": "История рассылок", "geoip": "Географические базы", "inv_auto_fill": "Автозаполнение карточек", "inv_name_rules": "Правила имён компьютеров",
          "access_rules": "Правила доступа из каталога", "pt_checks": "Каталог проверок"}
 LIC_STATE = {"active": "действует", "expiring": "скоро истекает", "expired": "истекла", "perpetual": "бессрочная", "unknown": "срок неизвестен"}
 LEVEL_RU = {"debug": "отладка", "info": "сведения", "warn": "предупреждение", "error": "ошибка"}
@@ -293,6 +293,28 @@ async def _inv_auto_fill(db, _p: dict, _ctx: Ctx) -> dict:
                         "columns": [col("field", "Поле карточки"), col("enabled", "Автозаполнение"), col("changed", "Изменено карточек", "num")], "rows": rows}]}
 
 
+async def _inv_name_rules(db, _p: dict, ctx: Ctx) -> dict:
+    from ..inventory.core import Access
+    from ..inventory.naming import plan
+    from ..services.settings import SettingsService
+
+    rules = (await SettingsService(None).get(db, "inventory")).name_rules
+    res = await plan(db, rules, Access(frozenset({"view"})))
+    refs = {r.id: r.name for r in (await db.scalars(select(InvRef).where(InvRef.kind == "type")))}
+    locs = dict((await db.execute(select(InvLocation.id, InvLocation.path).where(InvLocation.id.in_({r.location_id for r in rules if r.location_id})))).all())
+    rows = [{"mask": r.mask, "type": refs.get(r.type_id, ""), "location": locs.get(r.location_id, ""), "matched": x["matched"], "problem": x["problem"]}
+            for r, x in zip(rules, res["rules"], strict=True)]
+    return {"notes": ["Изменения показаны по сохранённым правилам и ещё не применены. Ноутбуки и виртуальные серверы сохраняют свой тип, заполненное местоположение не меняется."]
+                     + ([f"Показаны первые {ctx.max_rows} изменений из {res['total']}."] if res["total"] > ctx.max_rows else []),
+            "metrics": [metric("checked", "Карточек с именем", res["checked"]), metric("changes", "Изменится", res["total"]), metric("unmatched", "Без правила", res["unmatched"]),
+                        metric("busy", "В открытых документах", res["busy"])],
+            "tables": [{"id": "rows", "title": "Правила имён", "columns": [col("mask", "Имя компьютера", "mono"), col("type", "Тип"), col("location", "Местоположение"),
+                                                                           col("matched", "Подошло карточек", "num"), col("problem", "Замечание")], "rows": rows},
+                       {"id": "changes", "title": "Что изменится", "columns": [col("inv_no", "Инвентарный номер"), col("name", "Имя компьютера"), col("mask", "Правило", "mono"),
+                                                                              col("type_old", "Тип сейчас"), col("type_new", "Новый тип"), col("location_new", "Новое местоположение")],
+                        "rows": res["items"][:ctx.max_rows]}]}
+
+
 async def _mail_schedules(db, _p: dict, ctx: Ctx) -> dict:
     from ..models import ReportSchedule, Zone
     from ..zones import detection_mail as DM
@@ -345,7 +367,7 @@ async def _pt_checks(db, p: dict, ctx: Ctx) -> dict:
 
 
 VIEWS = {"pt_checks": _pt_checks, "mail_schedules": _mail_schedules, "mail_outbox": _mail_outbox, "licenses": _licenses, "journal": _journal, "audit": _audit, "users": _users, "access_rules": _access_rules, "components": _components,
-         "bi_imports": _bi_imports, "geoip": _geoip, "inv_auto_fill": _inv_auto_fill}
+         "bi_imports": _bi_imports, "geoip": _geoip, "inv_auto_fill": _inv_auto_fill, "inv_name_rules": _inv_name_rules}
 
 
 async def build_admin(client: SourceClient, p: dict, ctx: Ctx) -> dict:

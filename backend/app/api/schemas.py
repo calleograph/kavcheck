@@ -860,7 +860,7 @@ class QuickAd(Params, SearchColumns):
 
 class QuickAdmin(Params):
     """Таблицы администрирования: вид и фильтры страницы (журнал событий — текст, уровень, компонент, период; журнал действий — текст, действие, период; компоненты — статус; импорт BI — источник)."""
-    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|access_rules|components|bi_imports|geoip|inv_auto_fill|mail_schedules|mail_outbox|pt_checks)$")
+    view: str = Field(default="journal", pattern=r"^(licenses|journal|audit|users|access_rules|components|bi_imports|geoip|inv_auto_fill|inv_name_rules|mail_schedules|mail_outbox|pt_checks)$")
     q: str = Field(default="", max_length=200)
     role: Literal["", "admin", "non_admin"] = ""
     level: str = Field(default="", pattern=r"^(|debug|info|warn|error|warn_only)$")

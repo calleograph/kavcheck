@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models import InvAsset, InvLocation, InvPerson, InvProp, InvRef
 from . import core as C
 from . import model as M
+from .naming import Rules
 
 MAX_ROWS = 20_000
 MAX_BYTES = 30 * 1024 * 1024
@@ -293,6 +294,7 @@ async def run(db: AsyncSession, headers: list[str], rows: list[list[str]], mappi
     st = {"rows": len(rows), "created": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": []}
     seen_inv: dict[str, int] = {}
     default_type = await C.type_for_cls(db, "other")
+    by_name = await Rules.load(db, cfg.name_rules)
     names = C.Names()                                                              # общий кэш имён на весь файл
     for n, r in enumerate(rows, start=2):
         row = {f: (r[i] if i < len(r) else "").strip() for f, i in idx.items()}
@@ -326,6 +328,10 @@ async def run(db: AsyncSession, headers: list[str], rows: list[list[str]], mappi
                 if existing is None:
                     if not data.get("inv_no"):
                         data["inv_no"] = await C.next_inv_no(db, cfg)
+                    hint = by_name.patch(data.get("hostname", ""))                        # указанное в файле важнее правила имени
+                    if acc.scopes:
+                        hint.pop("location_id", None)
+                    data = {**hint, **data}
                     data.setdefault("type_id", default_type.id if default_type else None)
                     if not data.get("status_id"):
                         s0 = await C.default_status(db, "use" if data.get("user_id") else "stock")

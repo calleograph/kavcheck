@@ -10,12 +10,13 @@ import { SkelRows, Tabs, TagInput } from "../../components/ui";
 import { fmt, num as formatNumber } from "../../util";
 import { inv } from "./invApi";
 import { useInv } from "./InvBits";
+import InvNameRules, { type NameRule } from "./InvNameRules";
 
 type S = Record<string, unknown> & { roles: Record<string, string>; grants: { login: string; perms: string[]; location_ids: number[] }[]; forms: Record<string, { title?: string; intro?: string; columns?: string[]; props?: string[]; signatures?: string[]; footer?: string }>;
-  doc_prefix: Record<string, string>; label_fields: string[]; auto_fill_fields?: AutoFillField[] };
+  doc_prefix: Record<string, string>; label_fields: string[]; auto_fill_fields?: AutoFillField[]; name_rules?: NameRule[] };
 const SETTINGS_TABS = [
   { id: "access", label: "Права доступа" }, { id: "numbers", label: "Нумерация" }, { id: "forms", label: "Печатные формы" }, { id: "labels", label: "Этикетки" },
-  { id: "control", label: "Сроки и KSC" }, { id: "automation", label: "Автозаполнение" }, { id: "notify", label: "Уведомления" },
+  { id: "control", label: "Сроки и KSC" }, { id: "names", label: "Имена компьютеров" }, { id: "automation", label: "Автозаполнение" }, { id: "notify", label: "Уведомления" },
 ] as const;
 const AUTO_FILL_FIELDS = {
   user_id: "Пользователь", dept_id: "Подразделение", branch_id: "Филиал",
@@ -38,14 +39,15 @@ export default function InvSettings() {
   const tab = SETTINGS_TABS.find((item) => item.id === params.get("tab"))?.id ?? "access";
   const [s, setS] = useState<S | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const [savedVersion, setSavedVersion] = useState(0);
+  const [savedNames, setSavedNames] = useState<NameRule[]>([]);
   const [formKind, setFormKind] = useState("issue");
   const [toast, show] = useToast();
-  useEffect(() => { api.admin.settings("inventory").then((x) => setS(x as unknown as S)).catch((e) => setErr((e as ApiError).message)); }, []);
+  useEffect(() => { api.admin.settings("inventory").then((x) => { const v = x as unknown as S; setS(v); setSavedNames(v.name_rules ?? []); }).catch((e) => setErr((e as ApiError).message)); }, []);
   if (params.get("tab") === "geoip") return <Navigate to="/admin?tab=sources&kind=geoip" replace />;
   if (err) return <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div>;
   if (!s) return <div className="card"><SkelRows rows={6} cols={3} /></div>;
   const set = (k: string, v: unknown) => setS({ ...s, [k]: v } as S);
-  const save = async () => { setBusy(true); try { const r = await api.admin.saveSettings("inventory", s as never); setS(r as unknown as S); setSavedVersion((n) => n + 1); show("Настройки сохранены"); reload(); } catch (e) { show((e as ApiError).message, "error"); } finally { setBusy(false); } };
+  const save = async () => { setBusy(true); try { const r = await api.admin.saveSettings("inventory", s as never); setS(r as unknown as S); setSavedNames((r as unknown as S).name_rules ?? []); setSavedVersion((n) => n + 1); show("Настройки сохранены"); reload(); } catch (e) { show((e as ApiError).message, "error"); } finally { setBusy(false); } };
   const form = s.forms[formKind] ?? {};
   const setForm = (k: string, v: unknown) => set("forms", { ...s.forms, [formKind]: { ...form, [k]: v } });
   const num = (k: string, lb: string, min: number, max: number, hint = "") => <label className="field">{lb}<input type="number" min={min} max={max} value={Number(s[k] ?? 0)} onChange={(e) => set(k, Number(e.target.value))} />{hint && <span className="field-help">{hint}</span>}</label>;
@@ -108,6 +110,7 @@ export default function InvSettings() {
         {num("repair_days", "Ремонт «долго» дольше, дней", 1, 730)}{num("stale_days", "Сведения устарели через, дней", 30, 3650)}
         <label className="check-row wide"><input type="checkbox" checked={!!s.ksc_auto_link} onChange={(e) => set("ksc_auto_link", e.target.checked)} />Предлагать связь с компьютером KSC, если имя совпало ровно с одним компьютером (связь «предполагается», подтверждает пользователь)</label>
       </div></div>}
+      {tab === "names" && <InvNameRules rules={s.name_rules ?? []} saved={savedNames} saving={busy} onChange={(rules) => set("name_rules", rules)} onSave={() => void save()} />}
       {tab === "automation" && <AutoFill fields={s.auto_fill_fields ?? []} onChange={(fields) => set("auto_fill_fields", fields)} savedVersion={savedVersion} saving={busy} />}
       {tab === "notify" && <Notify s={s} set={set} show={show} />}
       {toast}

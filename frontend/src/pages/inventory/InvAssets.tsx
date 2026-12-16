@@ -367,7 +367,7 @@ export default function InvAssets({ ctx }: { ctx: Ctx }) {
 }
 
 function KscImport({ ctx, onClose, onDone }: { ctx: Ctx; onClose: () => void; onDone: (n: number) => void }) {
-  const { meta } = useInv();
+  const { meta, isAdmin } = useInv();
   const sources = ctx.sources;
   const [srcs, setSrcs] = useState<string[]>(ctx.all || !ctx.current ? sources.map((s) => s.id) : [ctx.current.id]);
   const [days, setDays] = useState<number | "">(ctx.me.activity_days || 30);
@@ -431,7 +431,7 @@ function KscImport({ ctx, onClose, onDone }: { ctx: Ctx; onClose: () => void; on
           <tbody>{items.map((h) => <tr key={key(h)}><td className="check"><input type="checkbox" aria-label={`Выбрать ${h.name}`} checked={pick.includes(key(h))} onChange={() => setPick(pick.includes(key(h)) ? pick.filter((x) => x !== key(h)) : [...pick, key(h)])} /></td>
             <td>{h.name}<span className="sub mono">{h.ip}</span>{!h.active && <span className="badge">давно без связи</span>}</td>{many && <td className="hide-sm small">{h.source}</td>}<td className="hide-sm small">{h.os}</td><td className="hide-sm small">{h.group}</td></tr>)}
             {!items.length && <tr><td colSpan={many ? 5 : 4}>{srcs.length ? <Empty icon="check" title="Компьютеров без карточки нет">{hidden ? "С учётом фильтра «Были на связи». " : ""}Карточки без пары можно связать вручную в карточке оборудования.</Empty> : <Empty icon="info" title="Выберите хотя бы один источник" />}</td></tr>}</tbody></table></div>
-        <p className="muted small">Тип определяется по операционной системе: серверная ОС — «{refsOf(meta, "type").find((r) => r.data.cls === "server")?.name ?? "сервер"}», иначе — «{refsOf(meta, "type").find((r) => r.data.cls === "workstation")?.name ?? "рабочая станция"}». Тип можно поменять массово.</p>
+        <p className="muted small">Сначала применяются {isAdmin ? <Link to="/inventory/settings?tab=names">правила имён компьютеров</Link> : "правила имён компьютеров"}. Если имя не подошло, тип определяется по операционной системе: серверная ОС — «{refsOf(meta, "type").find((r) => r.data.cls === "server")?.name ?? "сервер"}», иначе — «{refsOf(meta, "type").find((r) => r.data.cls === "workstation")?.name ?? "рабочая станция"}». Тип можно поменять массово.</p>
       </div>
       {ask && <ConfirmDialog danger={false} title={`Создать ${num(total)} карточек?`} confirmLabel="Создать" onClose={() => setAsk(false)} onConfirm={() => { setAsk(false); void run(true); }}
         body={<p>Будут созданы карточки для всех {num(total)} компьютеров по текущему отбору{many ? ` из ${srcs.length} источников` : ""}{days ? `, выходивших на связь за ${days} дн.` : ", включая давно не выходившие на связь"}. Проверьте отбор: удалять лишние карточки придётся вручную.</p>} />}
