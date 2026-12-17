@@ -204,6 +204,20 @@ def linux_release(packages) -> OsResult:
     return OsMiss("linux_no_info", "Не найден ни один из пакетов base-files или *-release: дистрибутив Linux не определён", "Linux")
 
 
+def android_release(releases: list[dict] | None, name: str, major, minor) -> OsResult:
+    """Ветка Android endoflife.date по версии из KSC: «10», «12.1», «8.0». releases — [{name, latest_name}] продукта `android` (без них — по форме версии)."""
+    m = re.search(r"(\d+)(?:\.(\d+))?", name)
+    mj = int(major) if major not in (None, "") else int(m.group(1)) if m else None
+    mn = int(minor) if minor not in (None, "") else int(m.group(2)) if m and m.group(2) else 0
+    if mj is None:
+        return OsMiss("unrecognized", "KSC не передал версию Android: сопоставление с жизненным циклом не выполнено", "Android")
+    names = {r["name"] for r in releases or ()}
+    for cand in (f"{mj}.{mn}", str(mj), f"{mj}.0"):
+        if cand in names or (not names and cand == (f"{mj}.{mn}" if mn else str(mj))):
+            return OsHit("android", cand, "high", "", f"Android {cand}")
+    return OsMiss("unrecognized", f"Версии Android {mj}.{mn} нет в базе endoflife.date", f"Android {mj}")
+
+
 def os_release(name: str, major=None, minor=None, build=None, *, platform=None, packages=None, releases: dict | None = None, windows_releases: list[dict] | None = None) -> OsResult:
     """Продукт и ветка endoflife.date для ОС устройства либо `OsMiss` с причиной. releases — {продукт: [{name, latest_name}]} для windows и windows-server (если передать;
     windows_releases — прежняя форма только для windows)."""
@@ -217,6 +231,8 @@ def os_release(name: str, major=None, minor=None, build=None, *, platform=None, 
         return server_release(rel, n, major, minor, build)
     if _WIN.search(n):
         return windows_release(rel.get("windows", []), n, major, minor, build)
+    if re.match(r"android\b", n, re.I):
+        return android_release(rel.get("android"), n, major, minor)
     if re.match(r"windows\b", n, re.I):
         return OsMiss("unrecognized", f"Не удалось определить выпуск Windows по названию «{n}»", display_name(n))
     m = _UBUNTU.search(n)

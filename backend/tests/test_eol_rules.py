@@ -66,6 +66,10 @@ def test_windows_server_ubuntu_debian_rhel_by_name():
     assert (h.product, h.release) == ("windows-server", "2012-r2") and os_release("Microsoft Windows Server 2019 Datacenter").release == "2019"
     assert os_release("Ubuntu 24.04 LTS").release == "24.04" and os_release("Ubuntu 20.04.6 LTS").release == "20.04"
     assert os_release("Debian GNU/Linux 12 (bookworm)").release == "12" and os_release("Debian 11").release == "11"
+    rel = {"android": [{"name": n, "latest_name": None} for n in ("14", "13", "12.1", "12", "11", "10", "9", "8.1", "8.0")]}
+    assert [(h.product, h.release, h.label) for h in [os_release("Android", 10, 0, releases=rel)]] == [("android", "10", "Android 10")]   # «Android 10.0» из KSC — ветка «10»
+    assert os_release("Android", 12, 1, releases=rel).release == "12.1" and os_release("Android", 8, 0, releases=rel).release == "8.0"
+    assert os_release("Android 11").release == "11" and isinstance(os_release("Android"), OsMiss) and isinstance(os_release("Android", 99, 0, releases=rel), OsMiss)
     assert os_release("Red Hat Enterprise Linux 8.9 (Ootpa)").release == "8" and os_release("CentOS Linux 7 (Core)").product == "centos"
     assert os_release("CentOS Stream 9").product == "centos-stream" and os_release("AlmaLinux 9.3").release == "9" and os_release("Rocky Linux 8.8").product == "rocky-linux"
     for unknown in ("Linux", "", "Astra Linux (Smolensk) 1.7", "Microsoft Windows Server", "Windows"):

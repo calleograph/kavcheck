@@ -414,7 +414,7 @@ async def catalog_findings(sm: async_sessionmaker[AsyncSession], src: KscSource,
                         out.append(f)
             if res is not None:
                 await res.breathe("EOL: программы")
-        win = {p: [{"name": r.name, "latest_name": r.latest_name} for r in idx.releases.get(p, {}).values()] for p in ("windows", "windows-server")}
+        win = {p: [{"name": r.name, "latest_name": r.latest_name} for r in idx.releases.get(p, {}).values()] for p in ("windows", "windows-server", "android")}
     return inputs, idx, win, out
 
 
