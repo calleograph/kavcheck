@@ -20,7 +20,7 @@ HOST_COLS = [col("source", "Источник"), col("name", "Компьютер"
              col("last_connected", "Последнее подключение к KSC (UTC)", "date"), col("days", "Суток с подключения", "num"), col("av_ru", "Защитный продукт"), col("rtp_ru", "Постоянная защита"),
              col("bases", "Базы (UTC)", "date"), col("info", "Сведения об устройстве обновлены (UTC)", "date"), col("online", "В сети сейчас")]
 SRC_COLS = [col("name", "Источник"), col("total", "Всего в KSC", "num"), col("active", "Активные", "num"), col("servers", "Серверы", "num"), col("workstations", "Рабочие станции", "num"),
-            col("other_os", "Тип не определён", "num"), col("protected", "Защищены", "num"), col("no_av", "Без защиты", "num"), col("license", "Лицензии: использовано / лимит"), col("synced", "Данные получены (UTC)", "date")]
+            col("mobile", "Мобильные", "num"), col("other_os", "Тип не определён", "num"), col("protected", "Защищены", "num"), col("no_av", "Без защиты", "num"), col("license", "Лицензии: использовано / лимит"), col("synced", "Данные получены (UTC)", "date")]
 PERIOD_COLS = [col("days", "Период, сут", "num"), col("connected", "Подключались к KSC", "num"), col("visible", "Видны в сети", "num"), col("servers", "Серверы", "num"), col("workstations", "Станции", "num"),
                col("av_installed", "Защита установлена", "num"), col("av_running", "Защита работает", "num")]
 LIC_COLS = [col("product", "Продукт"), col("kind", "Тип"), col("limit", "Лимит", "num"), col("used", "Использовано", "num"), col("free", "Свободно", "num"), col("expires", "Срок действия (UTC)", "date"),
@@ -83,7 +83,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
                 if k != "days":
                     periods[pr["days"]][k] += pr[k]
         lb = lic["by_source"].get(str(s.id)) or {}
-        rows.append({"name": s.name, **{k: sm[k] for k in ("total", "active", "servers", "workstations", "other_os", "protected", "no_av")},
+        rows.append({"name": s.name, **{k: sm[k] for k in ("total", "active", "servers", "workstations", "mobile", "other_os", "protected", "no_av")},
                      "license": (f"{lb['used'] if lb.get('used') is not None else '—'} / {lb['limit']}" + (f" (свободно {lb['free']})" if lb.get("free") is not None else "") if lb.get("limit") is not None else "нет данных"), "synced": at})
         selected = [] if only in DB_METRICS else C.pick(recs, only or "active", days, at, q=query)
         list_n += len(selected)
@@ -132,6 +132,7 @@ async def build_overview(client: SourceClient | None, p: dict, ctx: Ctx) -> dict
     metrics = [metric("hosts", (C.METRICS.get(only) or (DB_METRICS.get(only, ""),))[0] if only else f"Активные компьютеры за {days} сут", list_n, "в списке отчёта" if only else "Агент подключался к Серверу администрирования; основной показатель", "ok" if not only else ""),
                metric("active", f"Активные компьютеры за {days} сут", tot["active"], "Агент подключался к Серверу администрирования; основной показатель", "ok"),
                metric("servers", "Активные серверы", tot["servers"]), metric("workstations", "Активные рабочие станции", tot["workstations"]),
+               *([metric("mobile", "Активные мобильные устройства", tot["mobile"], "Android и iOS: по названию ОС, если нет правила имени")] if tot["mobile"] else []),
                metric("other_os", "Тип не определён", tot["other_os"], "нет правила имени, и по названию ОС тип не виден: например, Linux без редакции"),
                metric("inactive", "Неактивные компьютеры", tot["inactive"], f"без связи с KSC дольше {days} сут", "warn" if tot["inactive"] else ""), metric("total", "Всего объектов в KSC", tot["total"]),
                metric("protected", "Защищены", tot["protected"], "защита работает, базы не старше 3 сут"), metric("no_av", "Без защиты", tot["no_av"], "", "danger" if tot["no_av"] else "ok"),

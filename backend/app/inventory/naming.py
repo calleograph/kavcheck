@@ -12,7 +12,7 @@ from collections import Counter
 from sqlalchemy import and_, or_, select
 
 from ..models import InvAsset, InvLocation, InvRef, KscSource, ZcHost, ZcSource
-from ..overview.calc import kind_of
+from ..overview.calc import KINDS, kind_of
 from ..search import name_rx
 from . import core as C, model as M
 from .autofill import OPEN_DOC
@@ -127,7 +127,7 @@ async def plan(db, rules, acc: C.Access) -> dict:
         for name in {*names, *(short(a.hostname or a.ksc_name).lower() for a in rows)}:
             if (m := re.match(r"\D+", name)) and re.search(r"\w", m[0]) and not rs.find(name):
                 rest[m[0].upper()] += 1
-        return n, rest, {k: {"rule": by_rule[k], "os": by_os[k]} for k in ("server", "workstation", "other")}
+        return n, rest, {k: {"rule": by_rule[k], "os": by_os[k]} for k in KINDS}
 
     ksc_hits, rest, ksc_kinds = await asyncio.to_thread(by_name)
     return {"checked": len(rows), "ksc_checked": len(ksc), "ksc_kinds": ksc_kinds, "unmatched": unmatched, "busy": busy, "total": len(items), "items": items,

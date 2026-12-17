@@ -40,10 +40,13 @@ def test_activity_periods_use_single_sign_and_are_nested():
 def test_server_workstation_other_split():
     sm = C.summarize(RECS, 30, NOW)
     assert (sm["servers"], sm["workstations"], sm["other_os"]) == (1, 4, 1)               # сервер 3 (40 сут) не активен; «Linux» без редакции — отдельно
-    assert sm["servers"] + sm["workstations"] + sm["other_os"] == sm["active"]
+    assert sm["servers"] + sm["workstations"] + sm["mobile"] + sm["other_os"] == sm["active"]
     assert C.kind_of(host(1, 1, "Linux", platform="Linux")) == "other"               # Linux без редакции не относится ни к серверам, ни к станциям наугад
     assert C.kind_of(host(1, 1, "Ubuntu Server 22.04", platform="Linux")) == "server"
     assert C.kind_of(host(1, 1, "Сервер Windows", platform="Windows")) == "server"
+    assert C.kind_of(host(1, 1, "Android")) == "mobile" and C.kind_of(host(1, 1, "iPadOS")) == "mobile" and C.kind_of(host(1, 1, "iOS")) == "mobile"
+    assert C.kind_of(host(1, 1, "Windows 10 Pro (Kiosk)", platform="Windows")) == "workstation"       # «ios» внутри слова не делает компьютер мобильным
+    assert C.kind_of({**host(1, 1, "Android"), "kind": "workstation"}) == "workstation"                  # правило имени точнее названия ОС
 
 
 def test_protection_metrics_are_among_active_and_list_matches_count():

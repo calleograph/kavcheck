@@ -14,7 +14,7 @@ from ..inventory import naming
 from ..ksc import protection as P
 from ..ksc.driver import KscError
 from ..models import KscSource
-from ..overview.calc import kind_of
+from ..overview.calc import KINDS, kind_of
 from .schemas import ProtectionColumns
 from .vulns import _ksc, groups_cached, unsupported
 
@@ -79,7 +79,7 @@ async def protection(request: Request, problem: str = Query("", pattern=PROBLEM_
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     reasons = Counter(b for h in reason_scope for b in P.STATUS_MASK if h["mask"] & b)
-    summary = {"kinds": {k: kinds[k] for k in ("server", "workstation", "other")}, "hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
+    summary = {"kinds": {k: kinds[k] for k in KINDS}, "hosts": len(hosts), "hidden_hosts": hidden, "offline_hosts": offline, "online_only": bool(online and online_data), "online_data": online_data,
                "activity_days": general.activity_days, "bases_days": bases_days, "scan_days": scan_days,
                "ok": sum(1 for h in hosts if P.no_issues(h)),
                "protected": sum(1 for h in hosts if P.protected(h)),

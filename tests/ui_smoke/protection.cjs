@@ -35,7 +35,7 @@ const { chromium } = require("playwright");
         const items = scope.filter(h => (!f.problem || (f.problem === "unknown" && h.state_unknown) || h.problems.includes(f.problem)) && (!f.build || h.av?.build === f.build)
           && (!f.q || h.name.includes(f.q)) && (!f.status_reason || !h.av));
         json = { items, total: items.length, summary: {
-          kinds: { server: 1, workstation: 2, other: 0 }, hosts: scope.length, state_unknown: scope.filter(h => h.state_unknown).length, online_data: true, online_only: online, offline_hosts: hosts.length - scope.length,
+          kinds: { server: 1, workstation: 2, mobile: 1, other: 0 }, hosts: scope.length, state_unknown: scope.filter(h => h.state_unknown).length, online_data: true, online_only: online, offline_hosts: hosts.length - scope.length,
           hidden_hosts: 0, activity_days: 30, protected: 0, bases_days: 3, scan_days: 30, hw: { linux: 0 }, ok: 0,
           problems: [{ key: "no_av", title: "Нет антивируса", hosts: 1 }, { key: "rtp_off", title: "Защита не работает", hosts: 1 }],
           ksc_status: {}, reasons: [{ bit: 32, title: "Нет антивируса", hosts: 1 }],
@@ -63,6 +63,8 @@ const { chromium } = require("playwright");
     assert(!queries.at(-1).hw_level);
     assert.equal(queries.at(-1).zone, "demo");
     assert.equal(await page.getByRole("radio", { name: /Тип не определён/ }).count(), 0);
+    assert.equal(await page.getByRole("radio", { name: "Мобильные 1" }).count(), 1);           // планшеты — отдельным типом, если есть
+    assert.equal(await page.getByRole("radio", { name: "Все 4" }).count(), 1);
     await Promise.all([
       page.waitForResponse(r => new URL(r.url()).searchParams.get("device_kind") === "server"),
       page.getByRole("radio", { name: /Серверы/ }).click(),

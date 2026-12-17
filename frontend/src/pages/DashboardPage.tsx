@@ -170,9 +170,10 @@ export default function DashboardPage({ ctx }: { ctx: Ctx }) {
   const structure: { key: OvMetric; label: string; value: number; tone?: "muted" }[] = ([
     { key: "servers", label: "Активные серверы", value: t?.servers ?? 0 },
     { key: "workstations", label: "Активные рабочие станции", value: t?.workstations ?? 0 },
+    { key: "mobile", label: "Активные мобильные устройства", value: t?.mobile ?? 0 },
     { key: "other_os", label: "Тип не определён", value: t?.other_os ?? 0 },
     { key: "inactive", label: "Неактивные компьютеры", value: t?.inactive ?? 0, tone: "muted" as const },
-  ] as const).filter(s => s.key !== "other_os" || s.value > 0);
+  ] as const).filter(s => (s.key !== "other_os" && s.key !== "mobile") || s.value > 0);
   const segments = structure.filter(s => s.value > 0);
   const infra: Row[] = [
     { key: "active", label: `Активные за ${days} сут`, value: t ? t.active : null, metric: "active", hint: "От всего парка KSC", base: t?.total },

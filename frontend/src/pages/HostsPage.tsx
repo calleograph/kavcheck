@@ -135,6 +135,11 @@ export default function HostsPage({ ctx }: { ctx: Ctx }) {
 
 type HostTab = "software" | "vulns" | "eol" | "events" | "hardware" | "sessions";
 
+// дата баз — по защитному продукту, как в «Состоянии защиты» и отчёте: у мобильных устройств время обновления от Агента (tmLastUpdate) не меняется
+function avBases(ks: { is_av: boolean; av_bases_date?: string | null }[]): string | undefined {
+  return ks.filter((k) => k.is_av && k.av_bases_date).map((k) => k.av_bases_date as string).sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
+}
+
 export function HostPage({ ctx }: { ctx: Ctx }) {
   const { hostId } = useParams();
   const [sp] = useSearchParams();
@@ -193,10 +198,11 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
   if (!d) return <section><PageHead title={<span className="skel skel-title" />} back={back} /><div className="split even"><div className="card"><SkelRows rows={6} cols={2} /></div><div className="card"><SkelRows rows={3} cols={3} /></div></div></section>;
   const h = d.host;
   const hit = maskMatcher(filter);
-  const sw = d.software.filter((s) => !hit || hit(s.name, s.version, s.publisher));
+  const sw = d.software.filter((s) => !hit || hit(s.name, s.version, s.publisher, s.package ?? ""));
+  const android = d.software.some((s) => s.package);          // приложения KES для Android: пакет вместо производителя, в каталоге программ их нет
   const swKey = swSort.key;
   const swList = staticList(`host-sw:${h.host_id}:${filter}:${swKey}:${swSort.desc}`,
-    swKey ? sortLocalRows(sw, (item) => item[swKey], swSort.desc) : sw);
+    swKey ? sortLocalRows(sw, (item) => (swKey === "publisher" ? item.package || item.publisher : item[swKey]), swSort.desc) : sw);
   const asset = inventory.d?.asset;
   const facts: [string, React.ReactNode][] = [["FQDN", h.fqdn || "—"], ["IP-адрес", <span className="mono">{h.ip || "—"}</span>], ["Операционная система", `${h.os} ${h.os_version}`.trim() || "—"],
     ["Аппаратная часть", hwq.d ? (hwq.d.hw.known ? <span className={hwq.d.problems.length ? "warn-text" : ""}>{hwq.d.hw.line}{hwq.d.hw.virtual ? " (ВМ)" : ""}</span> : <span className="muted">Нет данных</span>) : hwq.err ? <span className="muted">Нет данных</span> : <span className="muted">…</span>],
@@ -206,7 +212,7 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
       {asset && <HostOwnerActions key={asset.id} assetId={asset.id} sid={ctx.current.id} hid={h.host_id}
         current={asset.ksc_link === "confirmed" && people?.source_id === ctx.current.id && people.host_id === h.host_id ? people.current : undefined} owner={asset.owner} version={asset.version}
         suggested={asset.owner_candidate} canAssign={Boolean(inventory.d?.can_people)} onAssigned={inventory.reload} />}</>],
-    ["Группа администрирования", h.group || "—"], ["Подключение к KSC", fmt(h.last_connected)], ["Последняя видимость", fmt(h.last_visible)], ["Обновление антивирусных баз", fmt(h.last_av_update)],
+    ["Группа администрирования", h.group || "—"], ["Подключение к KSC", fmt(h.last_connected)], ["Последняя видимость", fmt(h.last_visible)], ["Антивирусные базы", fmt(avBases(d.kaspersky) ?? h.last_av_update)],
     ["Полная проверка", fmt(h.last_full_scan)], ["Постоянная защита", h.rtp_state_label || "—"], ["Идентификатор в KSC", <span className="mono">{h.host_id}</span>]];
   const st = h.ksc_status;
   return (
@@ -248,11 +254,11 @@ function HostDetail({ ctx, hostId }: { ctx: Ctx; hostId?: string }) {
           <div className="input-icon w-search"><Icon name="search" size={16} /><input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Название, версия или производитель" aria-label="Фильтр программ" /><MaskHint /></div></div>
         <div className="table-scroll">
           <table className="table compact virt">
-            <thead><tr>{([["name", "Программа"], ["version", "Версия"], ["publisher", "Производитель"], ["install_date", "Установлена"]] as const)
+            <thead><tr>{([["name", android ? "Приложение" : "Программа"], ["version", "Версия"], ["publisher", android ? "Пакет" : "Производитель"], ["install_date", "Установлена"]] as const)
               .map(([key, label]) => <SortTh key={key} k={key} label={label} sort={swKey} desc={swSort.desc}
                 onSort={() => setSwSort({ key, desc: swKey === key && !swSort.desc })} />)}</tr></thead>
-            <tbody><VirtualRows list={swList} colSpan={4} estimate={32} row={(s) => <tr><td><Link to={`/software?q=${encodeURIComponent(s.name)}`}>{s.name}</Link></td><td className="mono">{s.version}</td><td className="small">{s.publisher || "—"}</td><td className="nowrap">{fmtDate(s.install_date)}</td></tr>} />
-              {!sw.length && <tr><td colSpan={4}><Empty icon="search" title={filter ? "Ничего не найдено" : "Программ нет"}>{filter ? "Измените текст фильтра." : "KSC не передавал сведений о программах этого компьютера."}</Empty></td></tr>}
+            <tbody><VirtualRows list={swList} colSpan={4} estimate={32} row={(s) => <tr><td>{s.package ? s.name : <Link to={`/software?q=${encodeURIComponent(s.name)}`}>{s.name}</Link>}</td><td className="mono">{s.version}</td><td className={s.package ? "small mono" : "small"}>{s.package || s.publisher || "—"}</td><td className="nowrap">{fmtDate(s.install_date)}</td></tr>} />
+              {!sw.length && <tr><td colSpan={4}><Empty icon="search" title={filter ? "Ничего не найдено" : "Программ нет"}>{filter ? "Измените текст фильтра." : d.software_note || "KSC не передавал сведений о программах этого компьютера."}</Empty></td></tr>}
             </tbody>
           </table>
         </div>

@@ -62,6 +62,8 @@ def test_hosts_and_activity():
     assert H.ip_str(h["ip_int"]) == "192.0.2.21"
     sw = asyncio.run(client.run(q.SOFTWARE_ON_HOST, {"id": 2}, max_rows=100))
     assert len(sw) == 9
+    apps = asyncio.run(H.mobile_apps(client, [50, 2]))
+    assert [(a["name"], a["version"], a["package"]) for a in apps[50]] == [("com.example.noname", "1.0", "com.example.noname"), ("Радио", "2.0", "com.example.radio")] and 2 not in apps
     st = asyncio.run(client.run(q.HOST_STATUS, {"id": 7}, max_rows=1))[0]
     assert st["status"] == 1 and st["mask"] & 16384
 

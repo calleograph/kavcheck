@@ -246,3 +246,11 @@ INSERT INTO dbo.v_akpub_wus_upd_revision_vuln VALUES
 INSERT INTO dbo.v_akpub_wus_upd_host_state_vuln VALUES
     (1,6,1,1,5),(2,6,2,1,7),(3,6,3,1,2),(4,7,3,1,5),(5,7,1,2,5),(6,7,4,1,5);
 GO
+
+-- Приложения мобильных устройств (KES для Android): названия, версии и пакеты — в общем словаре; у второго приложения нет названия
+CREATE TABLE dbo.hst_mobile_inventory_app_dict (nId bigint PRIMARY KEY, wstrName nvarchar(512) NOT NULL);
+CREATE TABLE dbo.hst_mobile_inventory_app (nId bigint PRIMARY KEY, nHostId bigint NOT NULL, nPackage bigint NOT NULL, nDisplayname bigint NULL, nDisplayversion bigint NULL, profile int NOT NULL DEFAULT 0, binSessionId varbinary(16) NULL);
+GO
+INSERT INTO dbo.hst_mobile_inventory_app_dict VALUES (1, N'com.example.radio'), (2, N'Радио'), (3, N'2.0'), (4, N'com.example.noname'), (5, N'1.0');
+INSERT INTO dbo.hst_mobile_inventory_app (nId, nHostId, nPackage, nDisplayname, nDisplayversion) VALUES (1, 50, 1, 2, 3), (2, 50, 4, NULL, 5);
+GO

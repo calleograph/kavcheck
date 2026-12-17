@@ -59,7 +59,7 @@ async def test_name_rules_for_new_and_existing_cards(client, app):
     assert (plan["checked"], plan["total"], plan["busy"], plan["unmatched"]) == (6, 1, 1, 2)
     assert [(i["inv_no"], i["type_new"], i["location_new"]) for i in plan["items"]] == [("T-1", "Рабочая станция", "")]
     assert plan["ksc_checked"] == 4 and [r["ksc"] for r in plan["rules"]] == [2, 1, 1, 1] and plan["ksc_kinds"] == {
-        "server": {"rule": 2, "os": 2}, "workstation": {"rule": 2, "os": 2}, "other": {"rule": 0, "os": 0}}           # компьютеры KSC: по этим же правилам делит «Обзор»
+        "server": {"rule": 2, "os": 2}, "workstation": {"rule": 2, "os": 2}, "mobile": {"rule": 0, "os": 0}, "other": {"rule": 0, "os": 0}}           # компьютеры KSC: по этим же правилам делит «Обзор»
     assert [r["matched"] for r in plan["rules"]] == [1, 3, 0, 1] and plan["prefixes"] == [{"prefix": "BBB-", "n": 2}]
     assert (await client.post(f"{API}/name-rules", json={"rules": rules, "dry_run": False})).status_code == 422
     assert (await put(rules)).status_code == 200
@@ -138,7 +138,7 @@ async def test_name_rules_split_overview_and_protection(client, app, monkeypatch
     assert [(h["name"], h["kind_rule"]) for h in hosts] == [("free-1", ""), ("SRV-01", "SRV-")]
     page = (await client.get("/api/v1/protection", params={"device_kind": "server", "sort": "name", "desc": False})).json()
     assert [(h["name"], h["kind"], h.get("kind_rule")) for h in page["items"]] == [("free-1", "server", None), ("SRV-01", "server", "SRV-")]
-    assert page["summary"]["hosts"] == 2 and page["summary"]["kinds"] == {"server": 2, "workstation": 2, "other": 0}     # сводка — по выбранному типу, счётчики типов — по всей области
+    assert page["summary"]["hosts"] == 2 and page["summary"]["kinds"] == {"server": 2, "workstation": 2, "mobile": 0, "other": 0}     # сводка — по выбранному типу, счётчики типов — по всей области
     preview = (await client.post("/api/v1/quick/preview", json={"kind": "quick_protection", "params": {"device_kind": "workstation"}})).json()
     assert {(r["name"], r["kind"]) for r in preview["items"]} == {("WS-001.example.local", "рабочая станция"), ("free-2", "рабочая станция")}
     assert {"label": "Тип компьютера", "text": "рабочая станция"} in preview["doc"]["conditions"]

@@ -27,16 +27,24 @@ STALE_DAYS = 7
 BASES_DAYS = 3
 _SERVER = re.compile(r"server|сервер", re.I)
 _DESKTOP = re.compile(r"windows|macos|mac os|os x|desktop|workstation|рабоч", re.I)
+_MOBILE = re.compile(r"android|\bios\b|ipados|iphone|ipad", re.I)
 
 
-KIND_RU = {"server": "сервер", "workstation": "рабочая станция", "other": "не определён"}
+KIND_RU = {"server": "сервер", "workstation": "рабочая станция", "mobile": "мобильное устройство", "other": "не определён"}
+KINDS = tuple(KIND_RU)
+
+
+def mobile_os(os_name: str | None) -> bool:
+    return bool(_MOBILE.search(os_name or ""))
 
 
 def kind_of(r: dict) -> str:
-    """server | workstation | other (тип не определён: например, «Linux» без редакции). Правило имени точнее названия ОС."""
+    """server | workstation | mobile (Android, iOS) | other (тип не определён: например, «Linux» без редакции). Правило имени точнее названия ОС."""
     if r.get("kind"):
         return r["kind"]
     os_name = r.get("os") or ""
+    if mobile_os(os_name):
+        return "mobile"
     if _SERVER.search(os_name):
         return "server"
     if r.get("platform") == "Linux" or (not os_name):
@@ -71,6 +79,7 @@ METRICS: dict[str, tuple[str, object]] = {
     "never": ("Агент ни разу не подключался", lambda r, d, n: r.get("last_connected") is None),
     "servers": ("Активные серверы", lambda r, d, n: is_active(r, d) and kind_of(r) == "server"),
     "workstations": ("Активные рабочие станции", lambda r, d, n: is_active(r, d) and kind_of(r) == "workstation"),
+    "mobile": ("Активные мобильные устройства", lambda r, d, n: is_active(r, d) and kind_of(r) == "mobile"),
     "other_os": ("Активные, тип не определён", lambda r, d, n: is_active(r, d) and kind_of(r) == "other"),
     "visible": ("Были видны в сети", lambda r, d, n: bool(r.get("last_visible") and (n - r["last_visible"]).days <= d)),
     "agent_installed": ("Установлен Агент администрирования", lambda r, d, n: bool(r.get("agent_build"))),

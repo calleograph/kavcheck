@@ -12,7 +12,7 @@ import { LocationPicker, refsOf, useInv } from "./InvBits";
 
 export interface NameRule { mask: string; type_id: number | null; location_id: number | null }
 interface Plan {
-  checked: number; ksc_checked: number; ksc_kinds: Record<"server" | "workstation" | "other", { rule: number; os: number }>; unmatched: number; busy: number; total: number; types: number; locations: number;
+  checked: number; ksc_checked: number; ksc_kinds: Partial<Record<"server" | "workstation" | "mobile" | "other", { rule: number; os: number }>>; unmatched: number; busy: number; total: number; types: number; locations: number;
   items: { id: number; inv_no: string; name: string; mask: string; type_old: string; type_new: string; location_new: string }[];
   rules: { mask: string; matched: number; ksc: number; problem: string }[]; prefixes: { prefix: string; n: number }[];
 }
@@ -89,8 +89,9 @@ export default function InvNameRules({ rules, saved, saving, onChange, onSave }:
     {done && <div className={`alert ${done.error_count ? "warn" : "info"}`} role="status"><div className="alert-body">Изменено: {cards(done.changed)}. Прежние значения видны в истории каждой карточки.
       {!!done.error_count && <> Не изменено: {cards(done.error_count)}. <ul>{done.errors.slice(0, 10).map((e) => <li key={e.id}><Link to={`/inventory/assets/${e.id}`}>{e.inv_no}</Link>: {e.error}</li>)}</ul></>}</div></div>}
     {plan && <div className="stack" aria-live="polite">
-      {!!plan.ksc_checked && <p className="small">«Обзор» и «Состояние защиты», компьютеров KSC: <b>{num(plan.ksc_checked)}</b> · {([["server", "серверы"], ["workstation", "рабочие станции"], ["other", "тип не определён"]] as const)
-        .map(([k, label], i) => <span key={k}>{i > 0 && " · "}{label} — <b>{num(plan.ksc_kinds[k].rule)}</b>{plan.ksc_kinds[k].rule !== plan.ksc_kinds[k].os && <span className="muted nowrap"> (по ОС {num(plan.ksc_kinds[k].os)})</span>}</span>)}</p>}
+      {!!plan.ksc_checked && <p className="small">«Обзор» и «Состояние защиты», компьютеров KSC: <b>{num(plan.ksc_checked)}</b> · {([["server", "серверы"], ["workstation", "рабочие станции"], ["mobile", "мобильные"], ["other", "тип не определён"]] as const)
+        .filter(([k]) => plan.ksc_kinds[k] && (k === "server" || k === "workstation" || plan.ksc_kinds[k]!.rule || plan.ksc_kinds[k]!.os))
+        .map(([k, label], i) => { const c = plan.ksc_kinds[k]!; return <span key={k}>{i > 0 && " · "}{label} — <b>{num(c.rule)}</b>{c.rule !== c.os && <span className="muted nowrap"> (по ОС {num(c.os)})</span>}</span>; })}</p>}
       <p className="small">Инвентаризация: проверено <b>{cards(plan.checked)}</b> · изменится: <b>{num(plan.total)}</b> (тип — {num(plan.types)}, местоположение — {num(plan.locations)}) · без правила: <b>{num(plan.unmatched)}</b>
         {!!plan.busy && <> · пропущено из-за открытых документов: <b>{num(plan.busy)}</b></>}</p>
       {!!plan.items.length && <div className="table-scroll"><StaticTable className="table compact">

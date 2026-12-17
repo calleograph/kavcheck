@@ -20,7 +20,7 @@ export const PROBLEM_SHORT: Record<ProblemKey, string> = { no_av: "нет ант
 export const shortProduct = (s: string) => s.replace(/^Kaspersky\s+/, "").replace(" for ", " для ");
 const daysAgo = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : null);
 const PROTECTION_DATES = { bases: "Дата баз", scan: "Полная проверка", connected: "Подключение к KSC" };
-const KIND: [DeviceKind, string, string][] = [["server", "Серверы", "сервер"], ["workstation", "Рабочие станции", "рабочая станция"], ["other", "Тип не определён", "не определён"]];
+const KIND: [DeviceKind, string, string][] = [["server", "Серверы", "сервер"], ["workstation", "Рабочие станции", "рабочая станция"], ["mobile", "Мобильные", "мобильное устройство"], ["other", "Тип не определён", "не определён"]];
 const ONLINE = { online: "В сети", offline: "Не в сети", unknown: "Нет данных" } as Record<string, string>;
 const PROTECTION_COLUMNS: Record<string, string> = { status_reason: "Причина статуса KSC", online_state: "Онлайн", product_text: "Защитный продукт", rtp_text: "Постоянная защита" };
 for (const [key, name] of Object.entries(PROTECTION_DATES)) {
@@ -134,8 +134,8 @@ export default function ProtectionPage({ ctx }: { ctx: Ctx }) {
         {s && (all || s.hidden_hosts > 0) && <button type="button" className="link-btn" onClick={() => setAll(!all)}>{all ? "Скрыть неактивные" : `Включить неактивные (${num(s.hidden_hosts)})`}</button>}
       </div>
       {s && <div className="prot-kinds"><Segmented label="Тип компьютеров" value={kind} onChange={(value) => setParams({ kind: value })}
-        options={[["", `Все ${num(s.kinds.server + s.kinds.workstation + s.kinds.other)}`], ...KIND.filter(([id]) => id !== "other" || s.kinds.other > 0 || kind === id)
-          .map(([id, label]) => [id, `${label} ${num(s.kinds[id])}`] as [string, string])]} /></div>}
+        options={[["", `Все ${num(Object.values(s.kinds).reduce((a, b) => a + (b ?? 0), 0))}`], ...KIND.filter(([id]) => ["server", "workstation"].includes(id) || (s.kinds[id] ?? 0) > 0 || kind === id)
+          .map(([id, label]) => [id, `${label} ${num(s.kinds[id] ?? 0)}`] as [string, string])]} /></div>}
       <div className="meters">
         <div className="meter" title="Защита работает и базы актуальны. Другие замечания, например давность полной проверки, не исключают компьютер из этого показателя."><span className="l">Защищены</span><span className={`v ${s?.hosts && pct(s.protected) < 90 ? "warn-text" : ""}`}>{s ? (s.hosts ? `${pct(s.protected)}%` : "—") : "…"}</span><span className="t">{s ? `${num(s.protected)} из ${num(s.hosts)} · базы не старше ${s.bases_days} сут` : ""}</span></div>
         {([["no_av", "Без антивируса", "по данным KSC"], ["rtp_off", "Защита не работает", "остановлена, в сбое или не запущена"], ["bases_old", "Устаревшие базы", `старше ${s?.bases_days ?? "…"} сут или нет даты`]] as [ProblemKey, string, string][]).map(([k, l, t]) => (

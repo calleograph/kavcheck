@@ -99,3 +99,11 @@ Kaspersky документирует адрес узла и адрес подк�
 ## Несколько Серверов администрирования
 
 На одном SQL Server могут быть несколько баз KSC с одинаковой структурой — по базе на Сервер администрирования. KAV Checker подключает каждую отдельным источником.
+
+## Мобильные устройства: одноразовый код «Анти-Вора»
+
+Одноразовый код разблокировки KES для Android (консоль: свойства устройства → Приложения → KES для Android → Анти-Вор) в SQL-базе KSC не хранится. Проверено на KSC 15: у мобильного устройства `hst_mobile_device.binRestoreData` пустое, `hst_ss_prodinfo_s` содержит только 16-байтовые хэши разделов Агента и коннектора (`KLNAG_*`, `KLCONN_*`), разделов KES для Android там нет. Консоль читает код из хранилища параметров устройства на Сервере администрирования; извне он доступен только через Open API (`HostGroup.SS_Read`, `SS_PRODINFO`/`SS_SETTINGS`) под учётной записью консоли KSC, а не под SQL-логином. KAV Checker этот канал не использует. [Разблокировка устройства](https://support.kaspersky.com/KESMob/10SP4MR3/ru-RU/138758.htm) · [HostGroup.SS_Read](https://support.kaspersky.com/help/KSC/15.1/KSCAPI/a00532_aad22bccb30793b8aa7cd4e2d3a3f513c.html)
+
+## Мобильные устройства: приложения
+
+KSC хранит приложения мобильных устройств отдельно от реестра ПО (`v_akpub_application`): `hst_mobile_inventory_app` (`nHostId` = `Hosts.nId`, `nPackage`, `nDisplayname`, `nDisplayversion`) со словарём `hst_mobile_inventory_app_dict`. На реальной базе KSC 15 с планшетами Android названия приложений приходят на языке устройства, у части записей названия нет — показывается пакет. `umdm_dev` для устройств KES заполнен скупо: модель «Handset», производитель, память и соответствие политике пустые, IMEI — единично; KAV Checker эти поля не показывает. Запрос — `MOBILE_APPS_ON_HOSTS`, функция `FEATURE_OBJECTS["mobile_apps"]`.

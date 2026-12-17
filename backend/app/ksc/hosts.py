@@ -167,3 +167,19 @@ def linux_release_label(package: str) -> str:
         if package.startswith(name):
             return package
     return package
+
+
+async def mobile_apps(client, ids: list[int], max_rows: int = 200_000) -> dict[int, list[dict]] | None:
+    """Приложения мобильных устройств (KES для Android) группами по 100 компьютеров: {host_id: [{install_id, name, version, package}]}.
+    None — прочитать не удалось (нет объектов в старой версии KSC, нет прав, тайм-аут): вызывающий сообщает об этом, а не показывает пустой список."""
+    from .driver import KscError  # noqa: PLC0415
+
+    out: dict[int, list[dict]] = {}
+    try:
+        for i in range(0, len(ids), 100):
+            for r in await client.run(q.MOBILE_APPS_ON_HOSTS.format(ids=q.ids_list(ids[i:i + 100])), max_rows=max_rows):
+                out.setdefault(int(r["host_id"]), []).append({"install_id": int(r["install_id"]), "name": r.get("name") or r.get("package") or "",
+                                                              "version": r.get("version") or "", "package": r.get("package") or ""})
+    except KscError:
+        return None
+    return out

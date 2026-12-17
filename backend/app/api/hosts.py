@@ -13,6 +13,7 @@ from ..ksc import hosts as H
 from ..ksc import protection as P
 from ..ksc import queries as q
 from ..ksc.driver import KscError
+from ..overview.calc import mobile_os
 from ..models import DeviceUser, KscSource
 from .schemas import CalendarDate, HostVulnFilters, OnlineState
 from .vulns import unsupported
@@ -122,6 +123,9 @@ async def host(host_id: int, request: Request, su: SessionUser = Depends(require
         status = await client.run(q.HOST_STATUS, {"id": host_id}, max_rows=1) if feats.get("protection", {}).get("ok", True) else []
     except KscError as exc:
         raise _ksc(exc) from None
+    apps = None                                                         # планшеты и телефоны: приложения KES для Android — отдельный список KSC
+    if not software and mobile_os(rows[0].get("os_name")) and feats.get("mobile_apps", {}).get("ok", True):
+        apps = (await H.mobile_apps(client, [host_id]))
     now = datetime.now(timezone.utc)
     h = H.host_row(rows[0], groups, now)
     await attach_software_release(db, src.id, h, software)
@@ -132,7 +136,10 @@ async def host(host_id: int, request: Request, su: SessionUser = Depends(require
     general = await request.app.state.settings_svc.get(db, "general")
     return {"host": h, "activity_days": general.activity_days, "fetched_at": now,
             "software": [{"install_id": int(s["install_id"]), "product_id": int(s["product_id"]), "name": s.get("name") or "", "version": s.get("version") or "", "publisher": s.get("publisher") or "",
-                          "install_date": s.get("install_date"), "is_msi": bool(s.get("is_msi"))} for s in software],
+                          "install_date": s.get("install_date"), "is_msi": bool(s.get("is_msi"))} for s in software]
+                        + [{"install_id": a["install_id"], "product_id": 0, "name": a["name"], "version": a["version"], "publisher": "", "install_date": None, "is_msi": False,
+                            "package": a["package"]} for a in (apps or {}).get(host_id, [])],
+            "software_note": "Список приложений мобильного устройства недоступен: в базе KSC нет его объектов или их не удалось прочитать." if apps is None and not software and mobile_os(rows[0].get("os_name")) else "",
             "kaspersky": [{"product_code": k.get("product_code"), "product": k.get("product") or k.get("product_code"), "build": k.get("build"), "state": P.PRODUCT_STATE.get(k.get("state"), str(k.get("state"))),
                            "av_bases_date": k.get("av_bases_date"), "is_av": bool(k.get("is_av")), "has_rtp": bool(k.get("has_rtp"))} for k in kaspersky]}
 

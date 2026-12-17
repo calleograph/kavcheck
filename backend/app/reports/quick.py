@@ -520,6 +520,12 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             for r in await client.run(q.SOFTWARE_ON_HOSTS.format(ids=q.ids_list(ids[i:i + 100])), max_rows=2_000_000):
                 soft_by.setdefault(int(r["host_id"]), []).append(r)
             ctx.progress(f"программы: компьютеров {min(i + 100, len(ids))} из {len(ids)}")
+    mobile_by: dict[int, list[dict]] = {}                        # приложения KES для Android: только в список ПО, в сопоставление с внешними базами не входят (как в карточке)
+    if avail["software"] and not _missing(ctx, "mobile_apps"):
+        got = await H.mobile_apps(client, ids, max_rows=ctx.max_rows)
+        if got is None:
+            notes.append("Приложения мобильных устройств не включены в «Установленное ПО»: их список в базе KSC не удалось прочитать.")
+        mobile_by = got or {}
     if avail["vulns"]:
         per_host = max(VULN_MIN_PER_HOST, ctx.max_rows // max(1, len(ids)))        # построчный список — не более этого числа самых опасных на компьютер (предел отчёта делится поровну); счётчики и сводка — полные
         async with ctx.sm() as db:
@@ -583,6 +589,8 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             for s in soft_by.get(hid, []):
                 soft_rows.append({"host_id": hid, "name": names.get(hid, str(hid)), "program": s.get("name") or "", "version": s.get("version") or "",
                                   "publisher": s.get("publisher") or "", "install_date": s.get("install_date")})
+            for a in mobile_by.get(hid, []):
+                soft_rows.append({"host_id": hid, "name": names.get(hid, str(hid)), "program": a["name"], "version": a["version"], "publisher": a["package"], "install_date": None})
         if avail["events"]:
             for e in await EV.all_rows(client, days=EVENT_DAYS, types=[], host_id=hid, max_rows=ctx.max_rows):
                 ev_rows.append({"host_id": hid, "host": names.get(hid, str(hid)), "at": e["at"], "type_ru": e["type_title"], "threat": e["threat"] or "",
@@ -666,7 +674,7 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                                                         col("last_full_scan", "Полная проверка (UTC)", "date"), col("agent", "Агент", "mono"), col("ksc_status", "Статус KSC"),
                                                                         col("reasons", "Причины статуса KSC")], "rows": prot_rows})
     if avail["software"]:
-        tables.append({"id": "software", "title": "Установленное ПО", "columns": [col("name", "Компьютер"), col("program", "Программа"), col("version", "Версия", "mono"), col("publisher", "Производитель"),
+        tables.append({"id": "software", "title": "Установленное ПО", "columns": [col("name", "Компьютер"), col("program", "Программа"), col("version", "Версия", "mono"), col("publisher", "Производитель (Android — пакет)"),
                                                                                   col("install_date", "Установлена", "date")], "rows": soft_rows})
     if avail["vulns"]:
         tables.append({"id": "vulns", "title": "Уязвимости", "columns": [col("host", "Компьютер"), col("severity_ru", "Опасность", "sev"), col("kla_id", "Уязвимость (KLA)", "mono"),

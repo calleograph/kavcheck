@@ -136,6 +136,11 @@ SOFTWARE_ON_HOST = ("SELECT a.nId AS install_id, a.nProductId AS product_id, a.w
 # тот же состав, что у SOFTWARE_ON_HOST (карточка), для группы компьютеров одним запросом: отчёт по нескольким компьютерам не делает запрос на каждый
 SOFTWARE_ON_HOSTS = ("SELECT a.nHostId AS host_id, a.nId AS install_id, a.nProductId AS product_id, a.wstrDisplayName AS name, a.wstrBuild AS version, a.wstrPublisher AS publisher, "
                      "a.tmInstallDate AS install_date, a.bMsiInstaller AS is_msi FROM dbo.v_akpub_application a WHERE a.nHostId IN ({ids}) ORDER BY a.nHostId, a.wstrDisplayName")
+# приложения мобильных устройств (KES для Android): отдельный список KSC, в реестр ПО (v_akpub_application) не входят; названия и версии — через словарь
+MOBILE_APPS_ON_HOSTS = ("SELECT a.nHostId AS host_id, a.nId AS install_id, n.wstrName AS name, v.wstrName AS version, p.wstrName AS package "
+                        "FROM dbo.hst_mobile_inventory_app a JOIN dbo.hst_mobile_inventory_app_dict p ON p.nId = a.nPackage "
+                        "LEFT JOIN dbo.hst_mobile_inventory_app_dict n ON n.nId = a.nDisplayname LEFT JOIN dbo.hst_mobile_inventory_app_dict v ON v.nId = a.nDisplayversion "
+                        "WHERE a.nHostId IN ({ids}) ORDER BY a.nHostId, n.wstrName")
 KASPERSKY_ON_HOST = ("SELECT p.wstrProductNameId AS product_code, p.wstrProductDisplayName AS product, p.wstrProductBuildNumber AS build, p.nState AS state, "
                      "p.tmAvbasesDate AS av_bases_date, p.bAvProduct AS is_av, p.bHasRtp AS has_rtp FROM dbo.v_akpub_hst_prdstate p WHERE p.nHost = %(id)s")
 HOST_STATUS = "SELECT s.nStatus AS status, s.nStatusMask AS mask FROM dbo.v_akpub_host_status s WHERE s.nId = %(id)s"
@@ -315,6 +320,7 @@ FEATURE_OBJECTS = {
     "hardware": ("hst_hwinv_dev", "hwinv_dev_name", "hwinv_dev_descr", "hwinv_dev_manuf", "v_akpub_host"),
     "inventory_network": ("v_akpub_host",),
     "windows_updates": ("v_akpub_wus_upd_host_state_vuln", "v_akpub_wus_upd_revision_vuln"),
+    "mobile_apps": ("hst_mobile_inventory_app", "hst_mobile_inventory_app_dict"),
 }
 
 
