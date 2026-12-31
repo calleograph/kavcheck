@@ -13,7 +13,6 @@ from pydantic import AwareDatetime, Field
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import llm
 from ..auth.deps import SessionUser, get_db, require_admin
 from ..auth.sessions import revoke_sessions
 from ..db import xact_lock
@@ -205,6 +204,10 @@ async def put_settings(group: str, request: Request, body: dict[str, Any] = Body
         from ..services.autoupdate import CHANNEL_LOCK
 
         await xact_lock(db, CHANNEL_LOCK)
+    if group == "llm":
+        from ..llm_profiles import adopt
+
+        await adopt(svc, db)
     try:
         changed = await svc.update(db, group, body, actor=su.display_name)
     except SettingsError as exc:
@@ -216,20 +219,6 @@ async def put_settings(group: str, request: Request, body: dict[str, Any] = Body
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action=f"settings.{group}.update", target_type="settings", target_id=group, details={"changed": changed})
     await db.commit()
     return await svc.public(db, group)
-
-
-@router.post("/llm/test")
-async def llm_test(request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """Проверка сохранённого подключения: уходит только служебная фраза."""
-    cfg = await request.app.state.settings_svc.get(db, "llm")
-    try:
-        answer = await llm.chat(cfg, "Отвечай одним словом.", "Напиши: OK")
-        out = {"ok": True, "message": f"Модель отвечает: {answer[:100]}"}
-    except llm.LlmError as exc:
-        out = {"ok": False, "message": str(exc)}
-    write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="llm.test", target_type="settings", target_id="llm", details={"ok": out["ok"]})
-    await db.commit()
-    return out
 
 
 # ----------------------------------------------------------------------------------------------- правила группировки

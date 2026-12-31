@@ -145,8 +145,14 @@ export interface PtLogEvent { id: number; at: string; level: "debug" | "info" | 
   rc: number | null; ms: number | null; retry: string; attempt: number | null; incomplete: boolean; detail: string }
 export interface PtStageState { ru: string; state: "pending" | "running" | "done" | "skipped" | "error" | "cancelled" | "limited"; note?: string; ms?: number }
 export interface PtDiag { reasons: { text: string; engine: string; stage: string; n: number; hosts: number; event_id: number | null; retry: string }[]; skipped: Record<string, string>; completeness: string; no_version: number }
+export interface LlmProfile { id: string; name: string; is_default: boolean; key_set: boolean; header_names: string[];
+  config: { type: "openai_compatible" | "openai" | "anthropic"; base_url: string; model: string; temperature: number; send_temperature: boolean; supports_system: boolean; max_tokens: number; timeout_s: number; verify_tls: boolean } }
+export interface LlmData { items: LlmProfile[]; enabled: boolean; tasks: Record<string, { title: string; pick: string; profile: string; model: string }> }
+export interface LlmTestResult { ok: boolean; message: string; ms: number; model: string; url: string }
+export interface LlmStats { items: { task: string; model: string; profile: string; calls: number; failed: number; avg_ms: number; chars_in: number; chars_out: number; last: string }[]; errors: { at: string; task: string; model: string; error: string; actor: string }[] }
+export interface LlmBulletin { cves: string[]; summary: string; products: { name: string; versions: string }[]; model: string; error: string }
 export interface LlmPreview { system: string; prompt: string; model: string }
-export interface PtJobFull extends PtJob { llm?: boolean; events: PtLogEvent[]; changes: PtChanges | null; stages: Record<string, PtStageState>; diag: PtDiag; log: { total: number; warn: number; error: number } }
+export interface PtJobFull extends PtJob { llm?: { finding: boolean; plan: boolean }; events: PtLogEvent[]; changes: PtChanges | null; stages: Record<string, PtStageState>; diag: PtDiag; log: { total: number; warn: number; error: number } }
 export interface LogType { key: string; title: string; owner: string; location: string; format: string; purpose: string; kind: string; tab: string; days: number; max_mb: number; archive: boolean; mandatory: boolean;
   rows: number; bytes: number; oldest: string | null; archives: number; archive_bytes: number }
 export interface LogsOverview { items: LogType[]; external: { key: string; title: string; owner: string; location: string; format: string; purpose: string }[]; settings: Record<string, number | boolean | Record<string, number>>;
@@ -793,6 +799,17 @@ export const api = {
       return r.json() as Promise<{ events: number; added: number; skipped: number; note: string }>;
     },
   },
+  llm: {
+    tasks: () => req<Record<string, boolean>>("GET", "/llm/tasks"),
+    profiles: () => req<LlmData>("GET", "/llm/profiles"),
+    save: (id: string | undefined, body: unknown) => req<LlmProfile>(id ? "PUT" : "POST", id ? `/llm/profiles/${id}` : "/llm/profiles", body),
+    setDefault: (id: string) => req<void>("POST", `/llm/profiles/${id}/default`),
+    remove: (id: string) => req<void>("DELETE", `/llm/profiles/${id}`),
+    test: (p: { profile?: string; task?: string }) => req<LlmTestResult>("POST", `/llm/test${qs(p)}`),
+    stats: (days: number) => req<LlmStats>("GET", `/llm/stats${qs({ days })}`),
+    bulletin: (text: string) => req<LlmBulletin>("POST", "/llm/bulletin", { text }),
+    explain: (text: string) => req<{ text: string; model: string }>("POST", "/llm/explain", { text }),
+  },
   vdb: {
     sources: () => req<{ items: VdbSourceInfo[]; vulns: number; ecosystems: string[]; storage: { db_bytes: number | null; tmp_bytes: number; free_bytes: number } }>("GET", "/vdb/sources"),
     syncAll: () => req<{ queued: string[] }>("POST", "/vdb/sync-all"),
@@ -904,7 +921,6 @@ export const api = {
     testSource: (id: string) => req<DiagResult>("POST", `/admin/sources/${id}/test`),
     pingSource: (id: string) => req<{ ok: boolean; ms: number; error?: string }>("POST", `/admin/sources/${id}/ping`),
     settings: (group: string) => req<SettingsValues>("GET", `/admin/settings/${group}`),
-    llmTest: () => req<{ ok: boolean; message: string }>("POST", "/admin/llm/test"),
     saveSettings: (group: string, body: SettingsValues) => req<SettingsValues>("PUT", `/admin/settings/${group}`, body),
     ldap: {
       connections: () => req<{ items: LdapConn[] }>("GET", "/admin/ldap/connections"),

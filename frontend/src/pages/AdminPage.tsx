@@ -36,6 +36,7 @@ const LEDE: Record<string, string> = {
   mail: "Автоматическая отправка отчётов ответственным: расписания, история отправок, подключение к серверу почты.",
   org: "Название организации, подразделение, логотип и примечания для шапок и подвалов отчётов.",
   catalog: "Как записи реестра KSC объединяются в продукты и ветки: состояние каталога, ручные исправления, правила для опытных.",
+  llm: "Подключения к языковым моделям, назначение модели по задачам, статистика запросов и диагностика.",
   ptchecks: "Pentest: движок Nuclei и шаблоны (версия, контрольная сумма, обновление), каталог проверок Nmap NSE и Nuclei с политикой безопасности и решениями администратора.",
   updates: "Версия KAV Checker, релизы GitHub, обновление, откат и резервные копии.",
   journal: "Входы, проверки и запросы к источникам, формирование отчётов, ошибки.",
@@ -65,8 +66,9 @@ export default function AdminPage({ ctx }: { ctx: Ctx; version: string }) {
       {tab === "system" && <TechAdmin onOpen={go} />}
       {tab === "sources" && <SourcesAdmin ctx={ctx} />}
       {tab === "licenses" && <LicensesAdmin sources={ctx.sources} />}
-      {tab === "pentest" && <div className="stack"><PentestAdmin /><LlmAdmin /></div>}
+      {tab === "pentest" && <PentestAdmin />}
       {tab === "ptchecks" && <ChecksAdmin />}
+      {tab === "llm" && <LlmAdmin />}
       {tab === "users" && <UsersAdmin ctx={ctx} />}
       {tab === "admins" && <UsersAdmin ctx={ctx} administrators />}
       {tab === "hier" && <HierarchyAdmin />}

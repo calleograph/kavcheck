@@ -2473,3 +2473,30 @@ class InvKscSoftware(Base):
     host_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     read_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     products: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+
+class LlmProfile(Base):
+    """Подключение к языковой модели; ключ и секретные заголовки зашифрованы."""
+    __tablename__ = "llm_profiles"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    config: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    secret_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class LlmCall(Base):
+    """Статистика обращений к моделям: без текстов запросов и ответов."""
+    __tablename__ = "llm_calls"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False, index=True)
+    task: Mapped[str] = mapped_column(String(30), nullable=False)
+    profile: Mapped[str] = mapped_column(String(120), nullable=False)
+    model: Mapped[str] = mapped_column(String(120), nullable=False)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    chars_in: Mapped[int] = mapped_column(Integer, nullable=False)
+    chars_out: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    error: Mapped[str] = mapped_column(String(300), nullable=False, default="")

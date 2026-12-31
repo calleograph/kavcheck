@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -41,14 +42,19 @@ def _is_ip(value: str) -> bool:
         return False
 
 
+def hide_secrets(text: str) -> str:
+    """Пароли, ключи, cookie и длинные токены. Адреса и имена остаются."""
+    out = scrub(str(text))
+    for rx in _SECRETS:
+        out = rx.sub("<секрет>", out)
+    return _URL_AUTH.sub(r"\1<секрет>@", out)
+
+
 def mask(text: str, names: tuple[str, ...] | list[str] = ()) -> str:
     """Убирает секреты и заменяет адреса и имена обозначениями. Бросает LlmError, если после очистки что-то осталось."""
     if not text:
         return ""
-    out = scrub(str(text))
-    for rx in _SECRETS:
-        out = rx.sub("<секрет>", out)
-    out = _URL_AUTH.sub(r"\1<секрет>@", out)
+    out = hide_secrets(text)
     seen: dict[str, str] = {}
 
     def alias(kind: str, value: str) -> str:
@@ -70,39 +76,70 @@ def mask(text: str, names: tuple[str, ...] | list[str] = ()) -> str:
     return out
 
 
-async def chat(cfg, system: str, user: str, *, transport: httpx.AsyncBaseTransport | None = None) -> str:
-    if not (cfg.enabled and cfg.base_url and cfg.model):
-        raise LlmError("Языковая модель не настроена (Администрирование → Pentest)")
-    headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
-    body = {"model": cfg.model, "temperature": 0.1, "max_tokens": 2000, "stream": False,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+@dataclass
+class Conn:
+    base_url: str
+    model: str
+    type: str = "openai_compatible"
+    api_key: str = ""
+    headers: dict = field(default_factory=dict)
+    temperature: float = 0.1
+    send_temperature: bool = True
+    supports_system: bool = True
+    max_tokens: int = 2000
+    timeout_s: int = 120
+    verify_tls: bool = True
+
+
+async def chat(cfg: Conn, system: str, user: str, *, transport: httpx.AsyncBaseTransport | None = None) -> str:
+    anthropic = cfg.type == "anthropic"
+    system_message = cfg.supports_system and not anthropic
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}] if system_message else [{"role": "user", "content": user if anthropic else f"{system}\n\n{user}"}]
+    body: dict = {"model": cfg.model, "messages": messages, "max_tokens": cfg.max_tokens}
+    if cfg.send_temperature:
+        body["temperature"] = cfg.temperature
+    if anthropic:
+        body["system"] = system
+        headers = {"x-api-key": cfg.api_key, "anthropic-version": "2023-06-01", **cfg.headers}
+    else:
+        body["stream"] = False
+        headers = {**({"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}), **cfg.headers}
+        if cfg.type == "openai":                                                   # новые модели OpenAI не принимают max_tokens
+            body["max_completion_tokens"] = body.pop("max_tokens")
     try:
         async with httpx.AsyncClient(timeout=cfg.timeout_s, verify=cfg.verify_tls, transport=transport, follow_redirects=False) as c:
-            r = await c.post(f"{cfg.base_url}/chat/completions", json=body, headers=headers)
+            r = await c.post(f"{cfg.base_url}/{'messages' if anthropic else 'chat/completions'}", json=body, headers=headers)
     except httpx.TimeoutException:
         raise LlmError(f"Модель не ответила за {cfg.timeout_s} с") from None
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise LlmError(f"Нет связи с моделью: {type(exc).__name__}") from None
     if r.status_code != 200:                                                        # тело ответа не показываем: провайдер может повторить в нём ключ или запрос
         hint = {401: "ключ не принят", 403: "доступ запрещён", 404: "проверьте адрес API и название модели", 402: "на счёте нет средств", 429: "превышен лимит запросов"}.get(r.status_code, "")
         raise LlmError(f"Модель вернула ошибку HTTP {r.status_code}{f': {hint}' if hint else ''}")
     try:
-        text = r.json()["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise LlmError("Ответ модели не в формате OpenAI chat/completions") from None
-    if not isinstance(text, str) or not text.strip():
-        raise LlmError("Модель вернула пустой ответ")
-    return text.strip()[:20_000]
+        data = r.json()
+        text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text") if anthropic else data["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise LlmError("Ответ модели в неожиданном формате: проверьте тип подключения") from None
+    text = re.sub(r"(?s)<think>.*?(</think>|\Z)", "", text or "").strip()              # рассуждения локальных моделей
+    if not text:
+        raise LlmError("Модель вернула пустой ответ (возможно, весь предел ушёл на рассуждения — увеличьте его в подключении)")
+    return text[:20_000]
+
+
+def parse_json(text: str) -> dict:
+    """Первый-последний объект JSON из ответа (в том числе внутри ```); не получилось — пустой словарь."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def parse_advice(text: str) -> dict:
     """JSON из ответа; если модель ответила обычным текстом — он становится пояснением, вывод «неясно»."""
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        data = json.loads(text[start:end + 1])
-        assert isinstance(data, dict)
-    except (ValueError, AssertionError):
-        data = {"explanation": text}
+    data = parse_json(text) or {"explanation": text}
     steps = lambda v: [str(x)[:600] for x in (v if isinstance(v, list) else [v] if v else [])][:8]
     verdict = data.get("verdict")
     return {"verdict": verdict if verdict in ("likely_false", "likely_real") else "unclear",

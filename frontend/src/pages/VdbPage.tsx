@@ -1,4 +1,5 @@
 import { StaticTable, useTableOrder } from "../components/TableSort";
+import { Bulletin, Explain, useLlmTasks } from "./vdb/Llm";
 import { useEffect, useState } from "react";
 import { CompactList } from "../components/CompactList";
 import { Link, useSearchParams } from "react-router-dom";
@@ -18,7 +19,7 @@ import { useColumnFilters, type ColumnFilter } from "../components/ColumnFilters
 import { Empty, PageHead, Segmented, SkelRows, SortTh, Tabs } from "../components/ui";
 import { fmt, fmtDate, num, plural, vulnId } from "../util";
 
-type Tab = "search" | "mine" | "sources";
+type Tab = "search" | "mine" | "news" | "sources";
 type Sev = "" | "critical" | "high" | "medium";
 const SEV_OPTS: [Sev, string][] = [["", "Все"], ["critical", "Критические"], ["high", "Высокие и выше"], ["medium", "Средние и выше"]];
 type Cat = "" | VdbCategory;
@@ -62,7 +63,7 @@ const rangeText = (a: VdbAffectedRow) => {
 /** Раздел «База уязвимостей»: поиск по внешним базам, проверка применимости к установленному ПО, находки для специалиста ИБ, состояние источников. */
 export default function VdbPage({ ctx }: { ctx: Ctx }) {
   const [sp, setSp] = useSearchParams();
-  const tab = (["search", "mine", "sources"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "search") as Tab;
+  const tab = (["search", "mine", "news", "sources"].includes(sp.get("tab") ?? "") ? sp.get("tab") : "search") as Tab;
   const linkedSource = ctx.sources.find(s => s.id === sp.get("source_id") && s.is_active);
   const searchContext = linkedSource ? { ...ctx, current: linkedSource } : ctx;
   const [counts, setCounts] = useState<VdbCounts | null>(null);
@@ -73,8 +74,8 @@ export default function VdbPage({ ctx }: { ctx: Ctx }) {
     <section>
       <PageHead title="База уязвимостей" lede="Справочник уязвимостей из независимых баз: NVD, CISA KEV, OSV, БДУ ФСТЭК. Кого затрагивают конкретные номера, покажет «Проверить уязвимости».">{isAnalyst(ctx.me.user.role) && check.button}</PageHead>
       <Tabs scrollable label="Вид" value={tab} onChange={(t) => setSp((p) => { p.set("tab", t); p.delete("v"); p.delete("source_id"); return p; })}
-        items={[{ id: "search", label: "Поиск" }, { id: "mine", label: "Затрагивают нашу инфраструктуру", count: counts?.new || undefined }, { id: "sources", label: "Источники и обновление" }]} />
-      {tab === "search" ? <SearchView ctx={searchContext} check={check} /> : tab === "mine" ? <MineView ctx={ctx} onCounts={setCounts} counts={counts} /> : <SourcesView ctx={ctx} />}
+        items={[{ id: "search", label: "Поиск" }, { id: "mine", label: "Затрагивают нашу инфраструктуру", count: counts?.new || undefined }, ...(isAnalyst(ctx.me.user.role) ? [{ id: "news", label: "Разбор новости" }] : []), { id: "sources", label: "Источники и обновление" }]} />
+      {tab === "news" ? <NewsView ctx={ctx} /> : tab === "search" ? <SearchView ctx={searchContext} check={check} /> : tab === "mine" ? <MineView ctx={ctx} onCounts={setCounts} counts={counts} /> : <SourcesView ctx={ctx} />}
       {check.panel}
     </section>
   );
@@ -107,6 +108,11 @@ function ReportHost({ ctx, report, onClose }: { ctx: Ctx; report: Report | null;
   return <QuickReportPanel kind="quick_extvulns" title={report.title} lede={report.plan ? "Приоритеты обновления по каталогу установленного ПО" : report.keys.length ? "Затронутые компьютеры: данные Kaspersky, внешних баз и снимков Windows" : "Потенциально затронутые компьютеры по внешним базам и каталогу установленного ПО"}
     sourceIds={ctx.current ? [ctx.current.id] : []} options={report.plan ? { scope: false } : { scope: true, ext: true, area: true, vulns: report.keys.length > 0 }}
     params={{ vuln_keys: report.keys, product_keys: report.products, search_filters: report.criteria, plan_filters: report.plan }} activityDays={ctx.me.activity_days} canReport={isAnalyst(ctx.me.user.role)} onClose={onClose} />;
+}
+
+function NewsView({ ctx }: { ctx: Ctx }) {
+  const [report, setReport] = useState<Report | null>(null);
+  return <><Bulletin sourceId={ctx.current?.id} sourceName={ctx.current?.name ?? ""} onReport={(keys) => setReport({ title: "Уязвимости из новости", keys })} /><ReportHost ctx={ctx} report={report} onClose={() => setReport(null)} /></>;
 }
 
 function SearchView({ ctx, check }: { ctx: Ctx; check: VulnCheck }) {
@@ -253,6 +259,7 @@ function InfraTable({ ctx, infra }: { ctx: Ctx; infra: { catalog: boolean; match
  *  Если в локальной базе записи нет (свежая или старая CVE), внешние базы опрашиваются сразу; если есть — по кнопке. */
 function IdLookup({ ctx, id, inBag, onBag, onOpen, onReport }: { ctx: Ctx; id: string; inBag: (key: string) => boolean; onBag: ((key: string) => void) | null; onOpen: (key: string) => void; onReport: ((key: string) => void) | null }) {
   const [r, setR] = useState<VdbLookup | null>(null); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const llmTasks = useLlmTasks();
   const run = (live: boolean) => { setBusy(true); setErr(""); api.vdb.lookup(id, live, ctx.current?.id).then(setR).catch((e) => setErr((e as ApiError).message)).finally(() => setBusy(false)); };
   useEffect(() => { setR(null); run(false); }, [id, ctx.current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const lv = r?.live; const key = r?.local?.key ?? lv?.key ?? id.toUpperCase();
@@ -290,6 +297,7 @@ function IdLookup({ ctx, id, inBag, onBag, onOpen, onReport }: { ctx: Ctx; id: s
                 <td className="mono small">{rangeText(a)}{a.fixed && <span className="sub">исправлено в {a.fixed}</span>}</td></tr>)}</tbody></StaticTable></div></details>}
         </>}
         {!lv && !r.local && <p className="muted small">Уязвимость не найдена ни в локальной базе, ни во внешних.</p>}
+        {isAnalyst(ctx.me.user.role) && llmTasks.cve_explain && <Explain id={key} />}
         <h3 className="vdb-h">Применимость к нашему контуру («{ctx.current?.name}»)</h3>
         <InfraTable ctx={ctx} infra={r.infrastructure} />
         {isSecurity(ctx.me.user.role) && /^CVE-\d{4}-\d{4,7}$/i.test(key) && <p className="small"><Link to={`/hunt?tab=new&cve=${encodeURIComponent(key)}`}>Найти на компьютерах (CVE Hunt): данные KSC и сетевая проверка</Link></p>}
@@ -359,6 +367,7 @@ function CvssBlock({ c }: { c: VdbCard }) {
 /** Карточка уязвимости: общие сведения, различия между источниками, сопоставление с установленным ПО и сведения каждого источника отдельно. */
 export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: string; onClose: () => void; onReport: (r: Report) => void }) {
   const [c, setC] = useState<VdbCard | null>(null); const [err, setErr] = useState("");
+  const llmTasks = useLlmTasks();
   useEffect(() => {
     let active = true;
     setC(null); setErr("");
@@ -376,6 +385,7 @@ export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: str
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}
       {!c && !err && <SkelRows rows={6} cols={2} />}
       {c && <div className="vdb-card">
+        {canReport && llmTasks.cve_explain && <Explain id={c.key} />}
         <CvssBlock c={c} />
         <OvalReference data={c.ovaldb} />
         <div className="vdb-badges">{c.exploited && <Kev />}{c.has_fix === true && <span className="badge ok">есть исправление</span>}{c.has_fix === false && <span className="badge">исправления нет</span>}
