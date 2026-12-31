@@ -47,7 +47,7 @@ const { chromium } = require("playwright");
     await page.locator(".gsearch.page").waitFor();
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", key: "л", ctrlKey: true })));
     await option("Обзор").waitFor();
-    assert.equal(await field.evaluate(e => e === document.activeElement), true);
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox");   // фокус ставится кадром позже
     await field.fill("demo");
     await page.getByText("Неполные данные · программы").waitFor();
     await option("demo-pc").first().waitFor();
