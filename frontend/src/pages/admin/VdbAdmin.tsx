@@ -18,6 +18,7 @@ export default function VdbAdmin() {
   const load = useCallback(() => api.vdb.sources().then((x) => { setD(x); setErr(""); }).catch((e) => setErr((e as ApiError).message)), []);
   useEffect(() => { void load(); }, [load]);
   const busy = d?.items.some((s) => s.status === "running" || s.requested);
+  const online = d?.items.filter(s => s.key !== "ovaldb" || String(s.settings.url ?? "").trim()) ?? [];
   useEffect(() => { if (!busy) return; const t = window.setInterval(load, 3000); return () => window.clearInterval(t); }, [busy, load]);
   if (!d) return <div className="card">{err ? <div className="alert error"><Icon name="alert" /><div className="alert-body">{err}</div></div> : <SkelRows rows={4} cols={3} />}</div>;
   return (
@@ -25,11 +26,11 @@ export default function VdbAdmin() {
       <div className="alert info"><Icon name="info" /><div className="alert-body">В локальной базе <b>{num(d.vulns)}</b> уязвимостей. Загрузкой занимается фоновая служба: ручной запуск ставит источник в очередь, выполнение — в течение минуты.
         При ошибке очередной загрузки остаётся последняя корректная копия; полные выгрузки (CISA KEV, БДУ) заменяют данные только после проверки целостности, предыдущая копия хранится для отката.</div></div>
       <div className="row">
-        <button className="btn" disabled={!d.items.some((s) => s.enabled && s.status !== "running")} onClick={async () => { try { const r = await api.vdb.syncAll(); show(r.queued.length ? `В очередь поставлено источников: ${r.queued.length}` : "Нет включённых источников"); void load(); } catch (e) { show((e as ApiError).message, "error"); } }}><Icon name="refresh" />Обновить все сейчас</button>
+        <button className="btn" disabled={!online.some((s) => s.enabled && s.status !== "running")} onClick={async () => { try { const r = await api.vdb.syncAll(); show(r.queued.length ? `В очередь поставлено источников: ${r.queued.length}` : "Нет включённых источников"); void load(); } catch (e) { show((e as ApiError).message, "error"); } }}><Icon name="refresh" />Обновить все сейчас</button>
         <span className="muted small">Расписание работает само (у каждого источника — свой интервал). Занято базой уязвимостей: <b>{d.storage.db_bytes != null ? bytes(d.storage.db_bytes) : "—"}</b>; временных файлов загрузки: <b>{bytes(d.storage.tmp_bytes)}</b> (удаляются после каждой загрузки); свободно на диске: <b>{bytes(d.storage.free_bytes)}</b>.
           Данные не накапливаются: устаревшие поколения и отозванные записи удаляются, у крупных источников хранится одна копия.</span>{toast}</div>
       <Analysis />
-      {d.items.some((s) => !s.enabled) && <EnableAll items={d.items} onChanged={load} />}
+      {online.some((s) => !s.enabled) && <EnableAll items={online} onChanged={load} />}
       {d.items.map((s) => <SourceCard key={s.key} s={s} ecosystems={d.ecosystems} onChanged={load} />)}
       <Mappings />
       <VdbJournalView />
@@ -204,24 +205,39 @@ const COMMON_ECO = ["Debian", "Ubuntu", "Alpine", "Red Hat", "AlmaLinux", "Rocky
 
 function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems: string[]; onChanged: () => void }) {
   const [enabled, setEnabled] = useState(s.enabled); const [hours, setHours] = useState(s.interval_hours); const [st, setSt] = useState<Record<string, unknown>>(s.settings);
+  useEffect(() => { setEnabled(s.enabled); }, [s.enabled]);
   const [key, setKey] = useState(""); const [clearKey, setClearKey] = useState(false);
   const [saving, setSaving] = useState(false); const [toast, show] = useToast(); const [confirm, setConfirm] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const dirty = enabled !== s.enabled || hours !== s.interval_hours || JSON.stringify(st) !== JSON.stringify(s.settings) || !!key || clearKey;
   const [label, tone] = STATUS[s.status] ?? [s.status, ""];
   const save = async () => {
+    if (ovaldb && url) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password || /[?#]/.test(url)) throw new Error();
+      } catch {
+        show("Укажите HTTPS-адрес файла без учётных данных, параметров и фрагмента.", "error");
+        return;
+      }
+    }
     setSaving(true);
     try { await api.vdb.updateSource(s.key, { enabled, interval_hours: hours, settings: st, ...(key ? { api_key: key } : clearKey ? { api_key: "" } : {}) }); setKey(""); setClearKey(false); show("Настройки источника сохранены"); onChanged(); }
     catch (e) { show((e as ApiError).message, "error"); } finally { setSaving(false); }
   };
   const run = async () => { try { await api.vdb.sync(s.key); show("Загрузка поставлена в очередь"); onChanged(); } catch (e) { show((e as ApiError).message, "error"); } };
   const [uploading, setUploading] = useState(false);
+  const source = s.key;
+  const json = source === "eol" || source === "kev";
+  const ovaldb = source === "ovaldb";
+  const url = String(st.url ?? "").trim();
   const upload = async (f: File | undefined) => {
-    if (!f || uploading || (s.key !== "bdu" && s.key !== "eol")) return;
-    if (s.key === "eol" && f.size > 16 * 1024 * 1024) { show("Файл больше 16 МБ", "error"); return; }
+    if (!f || !s.upload || uploading || (source !== "bdu" && !json && !ovaldb)) return;
+    if (ovaldb && f.size > 128 * 1024 * 1024) { show("Файл больше 128 МБ", "error"); return; }
+    if (json && f.size > 16 * 1024 * 1024) { show("Файл больше 16 МБ", "error"); return; }
     setUploading(true);
     try {
-      const r = await api.vdb.upload(f, s.key);
+      const r = await api.vdb.upload(f, source);
       show(`Файл получен (${Math.round(r.bytes / 1024)} КБ), разбор поставлен в очередь`); onChanged();
     } catch (e) { show((e as ApiError).message, "error"); }
     finally { setUploading(false); }
@@ -230,7 +246,7 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
   const eco = (st.ecosystems as string[] | undefined) ?? [];
   return (
     <section className="card vdb-source">
-      <div className="card-head"><h2>{s.title}</h2><span className={`badge ${tone}`}>{s.enabled ? label : "выключен"}</span><div className="spacer" />
+      <div className="card-head"><h2>{s.title}</h2><span className={`badge ${tone}`}>{s.enabled || ovaldb ? label : "выключен"}</span><div className="spacer" />
         <a className="small" href={s.url} target="_blank" rel="noopener noreferrer">{s.url.replace("https://", "")}<Icon name="external" size={12} className="ext" /></a></div>
       <p className="muted small">{s.terms}</p>
       <div className="vdb-state">
@@ -250,9 +266,16 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
       {s.last_error && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body"><b>Последняя ошибка:</b> {s.last_error}{s.records > 0 && <> Используется последняя корректная копия ({num(s.records)} записей).</>}</div></div>}
       <div className="form">
         <div className="cols">
-          <label className="check"><input type="checkbox" className="switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span className="check-body">Использовать источник</span></label>
-          <label>Обновлять<select value={hours} onChange={(e) => setHours(Number(e.target.value))}>{INTERVALS.map(([h, l]) => <option key={h} value={h}>{l}</option>)}{!INTERVALS.some(([h]) => h === hours) && <option value={hours}>каждые {hours} ч</option>}</select></label>
+          <label className="check"><input type="checkbox" className="switch" checked={enabled} disabled={ovaldb && !url} onChange={(e) => setEnabled(e.target.checked)} /><span className="check-body">{ovaldb ? "Обновлять по расписанию" : "Использовать источник"}</span></label>
+          <label>Обновлять<select value={hours} disabled={ovaldb && !url} onChange={(e) => setHours(Number(e.target.value))}>{INTERVALS.map(([h, l]) => <option key={h} value={h}>{l}</option>)}{!INTERVALS.some(([h]) => h === hours) && <option value={hours}>каждые {hours} ч</option>}</select></label>
         </div>
+        {ovaldb && <label>Адрес выгрузки OVALdb (необязательно)
+          <input type="url" className="mono" autoComplete="off" value={String(st.url ?? "")} onChange={(e) => {
+            set("url", e.target.value);
+            if (!e.target.value.trim()) setEnabled(false);
+          }} />
+          <span className="help">Для автоматической загрузки укажите HTTPS-адрес файла без логина, пароля, параметров и фрагмента. Без адреса загрузите OVAL Definitions XML до 128 МБ вручную. Сверка по CVE носит справочный характер.</span>
+        </label>}
         {s.key === "nvd" && <div className="cols">
           <label>Глубина истории<select value={Number(st.years_back ?? 3)} onChange={(e) => set("years_back", Number(e.target.value))}>{YEARS.map(([y, l]) => <option key={y} value={y}>{l}</option>)}</select>
             <span className="help">Первая загрузка — официальные ленты по годам (потоком, без сотен тысяч запросов): год ≈ 25–30 МБ в сжатом виде; файл скачивается, проверяется по контрольной сумме NIST, разбирается потоком (память не растёт с размером) и сразу удаляется. Более старые эксплуатируемые CVE догружаются по одной. Глубину можно увеличить позже: недостающие годы будут добавлены.</span></label>
@@ -267,7 +290,7 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         {s.key === "oval" && <>
           <OvalFeeds feeds={((st.feeds as { name: string; url: string }[] | undefined) ?? [])} state={s.feed_state ?? {}} onChange={(f) => set("feeds", f)} onFirst={() => { if (!enabled) setEnabled(true); }} />
         </>}
-        {s.key === "eol" && s.upload && <p className="muted small">Для сервера без доступа в интернет перенесите <a href="https://endoflife.date/api/v1/products/full" target="_blank" rel="noopener noreferrer">полный JSON endoflife.date</a> с другого компьютера. Размер до 16 МБ. Проверка файла проходит в фоне, расписание сохраняется.</p>}
+        {json && s.upload && <p className="muted small">Для сервера без доступа в интернет перенесите <a href={source === "kev" ? "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" : "https://endoflife.date/api/v1/products/full"} target="_blank" rel="noopener noreferrer">полный JSON {source === "kev" ? "CISA KEV" : "endoflife.date"}</a> с другого компьютера. Размер до 16 МБ. Проверка файла проходит в фоне, расписание сохраняется.</p>}
         {s.key === "bdu" && <>
           <label>Адрес XML-выгрузки<input className="mono" value={String(st.url ?? "")} onChange={(e) => set("url", e.target.value)} /><span className="help">Если сервер не имеет доступа к сайту БДУ, скачайте выгрузку вручную и загрузите файл ниже.</span></label>
           <label className="check"><input type="checkbox" className="switch" checked={st.verify_tls !== false} onChange={(e) => set("verify_tls", e.target.checked)} /><span className="check-body">Проверять сертификат сайта</span></label>
@@ -276,9 +299,9 @@ function SourceCard({ s, ecosystems, onChanged }: { s: VdbSourceInfo; ecosystems
         </>}
         <div className="form-actions">
           <button type="button" className="btn primary" onClick={save} aria-busy={saving} disabled={!dirty}><span>Сохранить</span></button>
-          <button type="button" className="btn" onClick={run} disabled={s.status === "running" || s.requested || uploading}><Icon name="refresh" />Обновить сейчас</button>
-          {s.upload && <><input ref={file} type="file" accept={s.key === "eol" ? ".json,application/json" : ".xml,.zip"} hidden onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-            <button type="button" className="btn" onClick={() => file.current?.click()} disabled={s.status === "running" || s.requested || uploading} aria-busy={uploading}><Icon name="upload" />{s.key === "eol" ? "Загрузить JSON" : "Загрузить файл выгрузки"}</button></>}
+          <button type="button" className="btn" onClick={run} disabled={s.status === "running" || s.requested || uploading || (ovaldb && (!url || dirty))}><Icon name="refresh" />Обновить сейчас</button>
+          {s.upload && <><input ref={file} type="file" accept={json ? ".json,application/json" : ovaldb ? ".xml" : ".xml,.zip"} hidden onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+            <button type="button" className="btn" onClick={() => file.current?.click()} disabled={s.status === "running" || s.requested || uploading} aria-busy={uploading}><Icon name="upload" />{json ? "Загрузить JSON" : ovaldb ? "Загрузить XML" : "Загрузить файл выгрузки"}</button></>}
           {s.can_restore && <button type="button" className="btn ghost" onClick={() => setConfirm(true)}>Вернуть предыдущую копию</button>}
           {dirty && <span className="badge warn">есть несохранённые изменения</span>}
         </div>

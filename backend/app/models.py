@@ -442,6 +442,13 @@ Index("ix_catalog_products_hosts", CatalogProduct.source_id, CatalogProduct.host
 
 
 # ------------------------------------------------------------------------------------------------ база уязвимостей (внешние источники)
+class VdbOvaldbCount(Base):
+    """Число определений со ссылкой на CVE в последней полной выгрузке OVALdb."""
+    __tablename__ = "vdb_ovaldb_counts"
+    cve: Mapped[str] = mapped_column(String(32), primary_key=True)
+    definitions: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class VdbSource(Base):
     """Внешний источник сведений об уязвимостях (nvd | kev | osv | bdu): настройки, расписание и состояние последней загрузки.
     Источники с полной выгрузкой (kev, bdu) пишутся в новое «поколение» и подменяют активное только после проверки; предыдущее поколение хранится для отката."""

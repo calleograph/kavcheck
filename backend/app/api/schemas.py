@@ -482,7 +482,7 @@ class QuickExtVulns(QuickScope):
     exploited_only: bool = False
     search_filters: VdbCatalogFilters | None = None
     plan_filters: VdbPlanFilters | None = None
-    source_keys: list[Literal["nvd", "kev", "osv", "bdu", "eol", "oval"]] | None = Field(default=None, max_length=6)
+    source_keys: list[Literal["nvd", "kev", "osv", "bdu", "eol", "oval", "ovaldb"]] | None = Field(default=None, max_length=7)
 
     @field_validator("nets")
     @classmethod

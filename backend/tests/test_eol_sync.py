@@ -90,7 +90,7 @@ async def test_offline_file_admin_validation_and_next_network_update(app, client
     assert (await client.post(url, content=raw)).status_code == 403
     await login(client, "admin", "Admin-Passw0rd-123")
     sources = (await client.get("/api/v1/vdb/sources")).json()["items"]
-    assert {s["key"] for s in sources if s["upload"]} == {"eol", "bdu"}
+    assert {s["key"] for s in sources if s["upload"]} == {"eol", "bdu", "kev", "ovaldb"}
     assert (await client.post(url.replace("/eol/", "/nvd/"), content=raw)).status_code == 404
     path = upload_path(app.state.settings, "eol")
     assert (await client.post(url, content=b"{}")).status_code == 422

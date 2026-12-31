@@ -11,7 +11,17 @@ import { bytes, fmt, num } from "../../util";
 const KIND_RU: Record<string, string> = { operational: "операционный", audit: "аудит (обязательные события)" };
 
 const catsText = (c: unknown) => Object.entries((c as Record<string, number>) || {}).map(([k, v]) => `${k}=${v}`).join(", ");
-const parseCats = (t: string): Record<string, number> => Object.fromEntries(t.split(/[,;\s]+/).filter(Boolean).map((x) => x.split("=")).filter((p) => p.length === 2).map(([k, v]) => [k.trim(), Number(v)]));
+export function parseCats(text: string): Record<string, number> {
+  const days: Record<string, number> = {};
+  for (const pair of text.replace(/\s*=\s*/g, "=").split(/[,;\s]+/).filter(Boolean)) {
+    const match = /^([\p{L}\p{N}]{1,24})=(\d+)$/u.exec(pair);
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 3650)
+      throw new Error("Укажите для каждой категории срок от 1 до 3650 суток, например auth=14, ksc=30.");
+    if (Object.hasOwn(days, match[1])) throw new Error("Категория «" + match[1] + "» указана дважды.");
+    days[match[1]] = Number(match[2]);
+  }
+  return days;
+}
 
 /** «Журналы и хранение»: реестр журналов (владелец, место, формат, назначение), сроки и объём каждого, архивы и общая квота. Аудит не удаляется молча; сбой записи журнала не влияет на работу приложения. */
 export default function LogsAdmin() {

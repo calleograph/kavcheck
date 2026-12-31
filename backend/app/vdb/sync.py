@@ -55,7 +55,7 @@ class VdbSync:
     async def _http(self, db: AsyncSession, key: str, row: VdbSource) -> Http:
         if self._http_factory:
             return self._http_factory(key)
-        pems = [c.pem for c in (await db.execute(select(CaCertificate))).scalars().all()] if key == "bdu" else []
+        pems = [c.pem for c in (await db.execute(select(CaCertificate))).scalars().all()] if key in ("bdu", "ovaldb") else []
         if key == "bdu" and (row.settings or {}).get("builtin_ca", True):
             pems = builtin_ca("russian_trusted_chain") + pems         # сертификаты Минцифры — только для соединений с БДУ
         return Http(verify=make_ssl(pems, bool((row.settings or {}).get("verify_tls", True))), timeout=90)
@@ -63,17 +63,6 @@ class VdbSync:
     async def run_source(self, key: str, trigger: str = "schedule", file: Path | None = None) -> bool:
         """Загрузить источник. Возвращает True при успехе. Ошибка не затрагивает действующие данные: последняя корректная база остаётся в работе."""
         if key in self._running or key not in S.SOURCES:
-            return False
-        free_mb = shutil.disk_usage(self._settings.data_dir).free >> 20
-        if free_mb < MIN_FREE_MB:               # плановая загрузка не должна добивать диск: останавливаемся заранее и говорим об этом
-            msg = f"Недостаточно места на диске: свободно {free_mb} МБ, для загрузки нужно не менее {MIN_FREE_MB} МБ. Освободите место (старые резервные копии, образы Docker) и нажмите «Обновить сейчас»"
-            async with self._sm() as db:
-                row = await db.get(VdbSource, key)
-                if row is not None:
-                    row.status, row.last_error, row.progress, row.requested_at, row.last_started_at = "error", msg, None, None, utcnow()
-                    await db.commit()
-            await self._journal.emit("system", "vdb_sync_failed", level="error", message=f"{S.INFO[key]['title']}: {msg}", data={"source": key, "trigger": trigger})
-            await J.emit(self._sm, "sync", f"{S.INFO[key]['title']}: загрузка не начата: {msg}", level="error", vdb_key=key, details={"free_mb": free_mb, "need_mb": MIN_FREE_MB})
             return False
         lease = await JOBS.acquire("vdb_sync", key)                 # загрузку источника выполняет один исполнитель (между несколькими worker тоже)
         if lease is None:
@@ -83,6 +72,19 @@ class VdbSync:
         run_id = 0
         outcome = ["success", None]
         try:
+            free_mb = shutil.disk_usage(self._settings.data_dir).free >> 20
+            if free_mb < MIN_FREE_MB:               # плановая загрузка не должна добивать диск: останавливаемся заранее и говорим об этом
+                msg = f"Недостаточно места на диске: свободно {free_mb} МБ, для загрузки нужно не менее {MIN_FREE_MB} МБ. Освободите место (старые резервные копии, образы Docker) и нажмите «Обновить сейчас»"
+                async with self._sm() as db:
+                    await lease.fence(db)
+                    row = await db.get(VdbSource, key, with_for_update=True)
+                    if row is not None:
+                        row.status, row.last_error, row.progress, row.requested_at, row.last_started_at = "error", msg, None, None, utcnow()
+                        await db.commit()
+                await self._journal.emit("system", "vdb_sync_failed", level="error", message=f"{S.INFO[key]['title']}: {msg}", data={"source": key, "trigger": trigger})
+                await J.emit(self._sm, "sync", f"{S.INFO[key]['title']}: загрузка не начата: {msg}", level="error", vdb_key=key, details={"free_mb": free_mb, "need_mb": MIN_FREE_MB})
+                outcome[:] = ["error", msg]
+                return False
             async with self._sm() as db:
                 row = await db.get(VdbSource, key, with_for_update=True)
                 if row is None:
@@ -141,7 +143,7 @@ class VdbSync:
                         from ..models import OvalDef  # noqa: PLC0415
 
                         row.records = int((await db.execute(select(func.count()).select_from(OvalDef))).scalar_one())
-                    elif key == "eol":
+                    elif key in ("eol", "ovaldb"):
                         row.records = ctx.fetched or row.records  # 304 сохраняет количество последней успешной загрузки
                     else:
                         row.records = int((await db.execute(select(func.count()).select_from(VdbRecord).where(VdbRecord.source == key, VdbRecord.generation == row.active_generation))).scalar_one())
@@ -190,6 +192,8 @@ class VdbSync:
                         r.last_started_at = None
                     continue
                 if r.key in self._running or r.status == "running" or await JOBS.is_live("vdb_sync", r.key):
+                    continue
+                if r.key == "ovaldb" and r.requested_at is None and not (r.settings or {}).get("url"):
                     continue
                 if r.key == "oval" and r.requested_at is None and not any(isinstance(f, dict) and f.get("url") for f in (r.settings or {}).get("feeds") or []):
                     continue                                        # плановая загрузка OVAL без заданных фидов бессмысленна: ошибка каждые 30 минут не нужна, ручной запуск объяснит причину

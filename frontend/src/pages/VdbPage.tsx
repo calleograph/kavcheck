@@ -28,6 +28,23 @@ const CAT_HINT: Record<VdbCategory, string> = { os: "Windows, ядро и дис
 const STAT_OPTS: [Stat, string][] = [["", "Любая"], ["confirmed", "Подтверждено"], ["potential", "Потенциально"], ["clarify", "Требует уточнения"], ["insufficient", "Данных недостаточно"]];
 const SRC_TITLE: Record<string, string> = { nvd: "NVD", kev: "CISA KEV", osv: "OSV", bdu: "БДУ ФСТЭК", cve: "CVE.org" };
 
+function OvalReference({ data, compact = false }: { data: VdbVulnRow["ovaldb"]; compact?: boolean }) {
+  if (!data) return null;
+  const result = !data.available ? "база не загружена" : data.matched
+    ? `${num(data.count)} ${plural(data.count, "определение", "определения", "определений")} с этим CVE`
+    : "совпадений по CVE нет";
+  if (compact) return data.available || data.last_failed
+    ? <span className="sub small">OVALdb · {result}{data.matched && " · справочно"}{data.last_failed && " · ошибка обновления"}</span>
+    : null;
+  return <div className={`alert ${data.last_failed ? "warn" : "info"}`}>
+    <Icon name={data.last_failed ? "alert" : "info"} />
+    <div className="alert-body"><b>OVALdb · {result}</b>
+      {data.last_failed && <div>Последняя загрузка завершилась ошибкой.</div>}
+      {data.available && <div>Сверка по номеру CVE не подтверждает наличие уязвимости на устройстве.{data.updated_at && ` Данные загружены ${fmt(data.updated_at)}.`}</div>}
+    </div>
+  </div>;
+}
+
 /** Параметры сервера для выбранного диапазона CVSS: готовый уровень или свои границы (свои важнее). */
 function scoreParams(range: string, lo: string, hi: string): { score_min?: number; score_max?: number; no_score?: boolean } {
   const num = (s: string) => { const n = Number(s.replace(",", ".")); return s.trim() !== "" && Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : undefined; };
@@ -64,13 +81,17 @@ export default function VdbPage({ ctx }: { ctx: Ctx }) {
 }
 
 type Report = { title: string; keys: string[]; products?: string[]; criteria?: Record<string, unknown>; plan?: Record<string, unknown> };
+const OVALDB_FILTER: ColumnFilter = { key: "ovaldb_match", label: "Сверка с OVALdb",
+  options: [["yes", "CVE есть в выгрузке"], ["no", "CVE нет в выгрузке"]] };
 const CATALOG_COLUMNS: ColumnFilter[] = [
+  OVALDB_FILTER,
   { key: "software", label: "Продукты" },
   { key: "finding", label: "Наша инфраструктура", options: [["not_found", "Не найдено"], ["confirmed", "Подтверждено источником"],
     ["potential", "Потенциально затронуто"], ["clarify", "Требуется уточнение"], ["fixed", "Исправлено"], ["insufficient", "Недостаточно данных"]] },
   { key: "installs_min", end: "installs_max", label: "Установок", type: "number" },
 ];
 const FINDING_COLUMNS: ColumnFilter[] = [
+  OVALDB_FILTER,
   { key: "affected_software", label: "Затронутое ПО" },
   { key: "installs_min", end: "installs_max", label: "Установок", type: "number" },
 ];
@@ -169,7 +190,7 @@ function SearchView({ ctx, check }: { ctx: Ctx; check: VulnCheck }) {
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.key}`} checked={sel.has(v.key)} onChange={() => sel.toggle(v.key)} /></td>
                   <ExpandCell id={`vd${v.key}`} open={ex.has(v.key)} onToggle={() => ex.toggle(v.key)} label={v.key} />
                   <td><button type="button" className="link-btn strong-link mono" onClick={() => setSp((p) => { p.set("v", v.key); return p; })}>{v.key}</button>{v.version_match && <span className={`badge ${v.version_match === "yes" ? "err" : "warn"} new-dot`}>{v.version_match === "yes" ? "затрагивает версию" : "версия требует уточнения"}</span>}
-                    <span className="sub vdb-title">{v.title || v.description}</span>{v.ids.length > 1 && <span className="sub mono small"><CompactList items={v.ids.filter((i) => i !== v.key)} label="идентификаторы" /></span>}</td>
+                    <span className="sub vdb-title">{v.title || v.description}</span><OvalReference data={v.ovaldb} compact />{v.ids.length > 1 && <span className="sub mono small"><CompactList items={v.ids.filter((i) => i !== v.key)} label="идентификаторы" /></span>}</td>
                   <td className="nowrap"><VdbAssessment v={v} onOpen={() => setSp(p => { p.set("v", v.key); return p; })} /><span className="sm-stack"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <Kev />}</span></td>
                   <td className="hide-sm"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
                   <td className="small hide-sm hide-lg vdb-prods"><CompactList items={v.products} sep="; " label="продукты" /></td>
@@ -356,6 +377,7 @@ export function VdbCardPanel({ ctx, id, onClose, onReport }: { ctx: Ctx; id: str
       {!c && !err && <SkelRows rows={6} cols={2} />}
       {c && <div className="vdb-card">
         <CvssBlock c={c} />
+        <OvalReference data={c.ovaldb} />
         <div className="vdb-badges">{c.exploited && <Kev />}{c.has_fix === true && <span className="badge ok">есть исправление</span>}{c.has_fix === false && <span className="badge">исправления нет</span>}
           {c.sources.map((s) => <span key={s} className="chip tiny">{SRC_TITLE[s] ?? s}</span>)}</div>
         <p className="vdb-dates muted small">Опубликована {fmtDate(c.published)} · изменена {fmtDate(c.modified)} · идентификаторы: <span className="mono">{c.ids.join(", ")}</span></p>
@@ -487,7 +509,7 @@ function MineView({ ctx, counts, onCounts }: { ctx: Ctx; counts: VdbCounts | nul
               <VirtualRows list={list} colSpan={7} estimate={64} row={(v) => (
                 <tr className={`clickable ${sel.has(v.key) ? "sel" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("input, button, a")) setSp((p) => { p.set("v", v.key); return p; }); }}>
                   <td className="check"><input type="checkbox" aria-label={`Выбрать ${v.key}`} checked={sel.has(v.key)} onChange={() => sel.toggle(v.key)} /></td>
-                  <td><button type="button" className="link-btn strong-link mono" onClick={() => setSp((p) => { p.set("v", v.key); return p; })}>{v.key}</button>{v.finding?.new && <span className="badge accent new-dot">новая</span>}<span className="sub vdb-title">{v.title || v.description}</span><span className="sub small">найдена {fmtDate(v.finding?.first_seen_at)}</span>{v.finding && <span className="sm-stack"><StatusBadge s={v.finding.status} label={v.finding.status_ru} /></span>}</td>
+                  <td><button type="button" className="link-btn strong-link mono" onClick={() => setSp((p) => { p.set("v", v.key); return p; })}>{v.key}</button>{v.finding?.new && <span className="badge accent new-dot">новая</span>}<span className="sub vdb-title">{v.title || v.description}</span><OvalReference data={v.ovaldb} compact /><span className="sub small">найдена {fmtDate(v.finding?.first_seen_at)}</span>{v.finding && <span className="sm-stack"><StatusBadge s={v.finding.status} label={v.finding.status_ru} /></span>}</td>
                   <td className="nowrap"><VdbAssessment v={v} onOpen={() => setSp(p => { p.set("v", v.key); return p; })} /><span className="sm-stack"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <Kev />}</span></td>
                   <td className="hide-sm"><VdbAssessment v={v} level onOpen={() => setSp(p => { p.set("v", v.key); return p; })} />{v.exploited && <span className="block kev-line"><Kev /></span>}</td>
                   <td className="hide-sm">{v.finding && <StatusBadge s={v.finding.status} label={v.finding.status_ru} />}</td>
@@ -609,7 +631,7 @@ const SOURCE_COLUMNS: ColumnFilter[] = [
   { key: "records_min", end: "records_max", label: "Записей", type: "number" },
   { key: "duration_min", end: "duration_max", label: "Длительность, с", type: "number" },
 ];
-const sourceState = (s: VdbSourceInfo) => s.enabled ? s.status : "disabled";
+const sourceState = (s: VdbSourceInfo) => s.enabled || s.key === "ovaldb" ? s.status : "disabled";
 
 function SourcesView({ ctx }: { ctx: Ctx }) {
   const [d, setD] = useState<{ items: VdbSourceInfo[]; vulns: number } | null>(null);

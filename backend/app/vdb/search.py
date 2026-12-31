@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from ..models import EolFinding, VdbFinding as F, VdbFindingProduct as FP, VdbVuln as V
+from ..models import EolFinding, VdbFinding as F, VdbFindingProduct as FP, VdbOvaldbCount, VdbSource, VdbVuln as V
 from ..search import any_of, clean, cve_id, is_mask, local_like
 from . import match as M
 from .normalize import SEV_RANK, norm
@@ -21,6 +21,7 @@ class CatalogFilters(BaseModel):
     software: str = Field(default="", max_length=200)
     min_severity: Literal["", "critical", "high", "medium", "low"] = ""
     exploited: bool = False
+    ovaldb_match: Literal["", "yes", "no"] = ""
     has_fix: bool | None = None
     score_min: float | None = Field(default=None, ge=0, le=10)
     score_max: float | None = Field(default=None, ge=0, le=10)
@@ -81,6 +82,10 @@ def catalog_query(source_id, f: CatalogFilters, *, keys=()):
         stmt = stmt.where(V.sev_rank >= SEV_RANK[f.min_severity])
     if f.exploited:
         stmt = stmt.where(V.exploited.is_(True))
+    if f.ovaldb_match:
+        loaded = select(VdbSource.key).where(VdbSource.key == "ovaldb", VdbSource.last_ok_at.is_not(None)).exists()
+        present = select(VdbOvaldbCount.cve).where(VdbOvaldbCount.cve == V.vuln_key).exists()
+        stmt = stmt.where(loaded, func.substr(V.vuln_key, 1, 4) == "CVE-", present if f.ovaldb_match == "yes" else ~present)
     stmt = score_filter(stmt, f.score_min, f.score_max, f.no_score)
     if f.has_fix is not None:
         stmt = stmt.where(V.has_fix.is_(True) if f.has_fix else or_(V.has_fix.is_(False), V.has_fix.is_(None)))

@@ -230,7 +230,7 @@ async def revision(db: AsyncSession, source_id) -> str:
     """Отпечаток состояния данных, от которых зависит сопоставление: версия данных источников (растёт, когда загрузка что-то изменила), число решений администратора, состав каталога источника KSC."""
     from ..models import VdbMapping  # noqa: PLC0415
 
-    srcs = (await db.execute(select(VdbSource.key, VdbSource.data_ver, VdbSource.active_generation, VdbSource.enabled).where(VdbSource.key.notin_(("eol", "oval"))).order_by(VdbSource.key))).all()
+    srcs = (await db.execute(select(VdbSource.key, VdbSource.data_ver, VdbSource.active_generation, VdbSource.enabled).where(VdbSource.key.notin_(("eol", "oval", "ovaldb"))).order_by(VdbSource.key))).all()
     maps = (await db.execute(select(func.count(), func.max(VdbMapping.created_at)).select_from(VdbMapping))).one()
     return "|".join([",".join(f"{k}:{v or 0}:{g}:{int(e)}" for k, v, g, e in srcs), f"{maps[0]}:{maps[1]}", await catalog_fingerprint(db, source_id)])
 
@@ -249,7 +249,8 @@ async def analysis_rev(db: AsyncSession, source_id) -> str:
     return rev_hash(await revision(db, source_id))
 
 
-DEFAULTS = {"kev": (True, 12, {}), "nvd": (False, 6, {"years_back": 3}), "osv": (False, 24, {"ecosystems": ["Debian", "Alpine", "Red Hat", "AlmaLinux", "Rocky Linux"]}),
+DEFAULTS = {"ovaldb": (False, 24, {"url": ""}),
+            "kev": (True, 12, {}), "nvd": (False, 6, {"years_back": 3}), "osv": (False, 24, {"ecosystems": ["Debian", "Alpine", "Red Hat", "AlmaLinux", "Rocky Linux"]}),
             "bdu": (False, 24, {"url": "https://bdu.fstec.ru/files/documents/vulxml.zip", "verify_tls": True, "builtin_ca": True}), "eol": (True, 24, {"url": "https://endoflife.date/api/v1"}), "oval": (False, 24, {"feeds": []})}
 
 

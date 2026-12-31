@@ -140,15 +140,17 @@ class Http:
         return {"ok": True, "status": code, "size": size, "ms": ms, "error": ""}
 
     async def download(self, url: str, dest: Path, *, etag: str = "", last_modified: str = "", max_bytes: int = MAX_BYTES,
-                       progress: Callable[[int, int], Awaitable[None]] | None = None, headers: dict | None = None) -> Downloaded:
+                       progress: Callable[[int, int], Awaitable[None]] | None = None, headers: dict | None = None, follow_redirects: bool = True) -> Downloaded:
         """Скачивание большого файла потоком (память — один блок). Проверяется свободное место по Content-Length до начала, размер — после (оборванный файл отклоняется).
         etag/last_modified — условный запрос: 304 возвращает not_modified без скачивания."""
         total, expected, last = 0, 0, time.monotonic()
         cond = {**(headers or {}), **{k: v for k, v in (("If-None-Match", etag), ("If-Modified-Since", last_modified)) if v}}
         try:
-            async with self._c.stream("GET", url, headers=cond) as r:
+            async with self._c.stream("GET", url, headers=cond, follow_redirects=follow_redirects) as r:
                 if r.status_code == 304:
                     return Downloaded(0, etag, last_modified, True)
+                if not follow_redirects and r.status_code != 200:
+                    raise FetchError(f"Ожидался прямой адрес полной выгрузки, получен HTTP {r.status_code}")
                 if r.status_code >= 400:
                     raise FetchError(f"{url.split('/')[2]}: HTTP {r.status_code}")
                 expected = int(r.headers.get("content-length") or 0)

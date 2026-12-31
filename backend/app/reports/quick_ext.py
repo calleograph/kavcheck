@@ -19,6 +19,7 @@ from ..ksc.driver import KscError, Session, SourceClient
 from ..models import VdbFinding, VdbFindingProduct, VdbRecord, VdbSource, VdbVuln, ZcHost, ZcSource
 from ..netsearch import parse_token
 from ..vdb import match as M
+from ..vdb import ovaldb
 from ..vdb.normalize import SEV_RANK, SEV_RU
 from ..vdb.plan import EOL_NAMES, PlanFilters, plan_page
 from ..vdb.classify import CATEGORY_RU
@@ -29,15 +30,42 @@ from . import audit
 from .quick import Ctx, _days, col, metric, apply_scope, host_part, scope_conditions, scope_notes
 
 LEVEL = {4: "critical", 3: "high"}
+OVALDB_COL = col("ovaldb", "Сверка CVE с OVALdb")
 EXT_COLS = [col("severity_ru", "Опасность", "sev"), col("vuln_key", "Уязвимость", "mono"), col("ids", "Идентификаторы", "mono"), col("title", "Название"), col("kev", "В каталоге CISA KEV"),
             col("status_ru", "Результат сопоставления"), col("found_by", "Чем найдено"), col("basis", "Основание"), col("program", "Программа"), col("installed_version", "Установленная версия", "mono"),
             col("name", "Компьютер"), col("ip", "IP-адрес", "mono"), col("os", "ОС"), col("group", "Группа администрирования"), col("last_connected", "Последнее подключение к KSC (UTC)", "date"),
-            col("active", "Связь за период"), col("online", "В сети сейчас"), col("sources", "Источники сведений"), col("fix", "Исправление")]
+            col("active", "Связь за период"), col("online", "В сети сейчас"), col("sources", "Источники сведений"), col("fix", "Исправление"), OVALDB_COL]
 SEV_LABEL = {"critical": "Критическая", "high": "Высокая", "warning": "Средняя и ниже"}
 CATALOG_COLS = [col("key", "Уязвимость", "mono"), col("title", "Название"), col("severity", "Критичность"), col("score", "CVSS", "num"),
                 col("software", "Продукты"), col("sources", "Источники"), col("published", "Опубликована", "date"), col("first_seen_at", "Найдена", "date"),
                 col("status", "Сопоставление с инфраструктурой"),
-                col("installs", "Установок", "num")]
+                col("installs", "Установок", "num"), OVALDB_COL]
+
+
+async def _add_ovaldb(ctx: Ctx, catalog: list[dict], vulns: list[dict], detections: list[dict], notes: list[str]) -> None:
+    """Сверяем уникальные ключи итоговой выборки один раз, независимо от количества установок."""
+    keys = {r["key"] for r in catalog} | {r["vuln_key"] for r in vulns}
+    if not keys:
+        return
+    async with ctx.sm() as db:
+        if db.bind.dialect.name == "postgresql":
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        refs = await ovaldb.lookup(db, sorted(keys))
+    labels = {}
+    for key, ref in refs.items():
+        if not ref["available"]:
+            labels[key] = "База не загружена"
+        else:
+            labels[key] = f"Определений: {ref['count']}" if ref["matched"] else "Совпадений нет"
+        if ref["last_failed"]:
+            labels[key] += " (ошибка обновления)"
+    for rows, field in ((catalog, "key"), (vulns, "vuln_key"), (detections, "vuln_key")):
+        for row in rows:
+            row["ovaldb"] = labels.get(row[field], "Нет номера CVE")
+    if refs:
+        updated = next(iter(refs.values()))["updated_at"]
+        when = f" Последняя успешная загрузка {updated:%d.%m.%Y %H:%M} UTC." if updated else ""
+        notes.append("OVALdb сверяется по номеру CVE. Наличие определения не подтверждает применимость к установленной версии." + when)
 
 
 async def _catalog_selection(db, sid, filters: CatalogFilters, keys: list[str]):
@@ -205,7 +233,7 @@ async def _build_sources(ctx: Ctx, keys: list[str]) -> dict:
         by_key = {r.key: r for r in await db.scalars(select(VdbSource).where(VdbSource.key.in_(keys)))}
     records = [by_key[key] for key in dict.fromkeys(keys) if key in by_key]
     status = {"ok": "Загружен", "running": "Идёт загрузка", "error": "Ошибка"}
-    rows = [{"title": INFO[r.key]["title"], "status": status.get(r.status, "Не загружался") if r.enabled else "Выключен",
+    rows = [{"title": INFO[r.key]["title"], "status": status.get(r.status, "Не загружался") if r.enabled or r.key == "ovaldb" else "Выключен",
              "last_ok_at": r.last_ok_at, "records": r.records,
              "duration": round(r.last_duration_ms / 1000, 1) if r.last_duration_ms is not None else None}
             for r in records]
@@ -369,7 +397,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         matches = [m for m in M.matches_from(matcher, affs)
                    if m.status in want and (not filter_products or m.product_key in product_selection)]
         meta = {v.vuln_key: v for i in range(0, len(keys), 400) for v in (await db.execute(select(VdbVuln).where(VdbVuln.vuln_key.in_(keys[i:i + 400])))).scalars().all()}
-        states = {s.key: s for s in (await db.execute(select(VdbSource))).scalars().all()}
+        states = {s.key: s for s in (await db.execute(select(VdbSource))).scalars().all() if s.key != "ovaldb"}
         aff_ids: dict[str, set[str]] = {}
         for a in affs:
             aff_ids.setdefault(a.vuln_key, set()).add(a.source)
@@ -506,6 +534,8 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             conds.append({"label": "Наша инфраструктура", "text": M.STATUS_RU.get(criteria.finding, "Не найдено")})
         if criteria.min_severity:
             conds.append({"label": "Опасность в базе", "text": SEV_RU[criteria.min_severity]})
+        if criteria.ovaldb_match:
+            conds.append({"label": "Сверка с OVALdb", "text": "CVE есть в выгрузке" if criteria.ovaldb_match == "yes" else "CVE нет в выгрузке"})
         for checked, title, value in ((criteria.affects, "Наша инфраструктура", "Только сопоставленные"),
                                       (criteria.exploited, "CISA KEV", "Известна эксплуатация"), (criteria.no_score, "CVSS", "Оценки нет"),
                                       (criteria.eol, "EOL", "Только продукты с проблемой поддержки"), (criteria.new_only, "Статус просмотра", "Только новые"),
@@ -564,6 +594,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
             g["note"] = windows_note(win_hosts, covered, review.get(g["vuln_key"], set()), ctx.windows)
             if not g["hosts"] and (not win_hosts or win_hosts - covered or win_hosts & review.get(g["vuln_key"], set())):
                 g["status_ru"] = "Компонент Windows: данных для ответа мало"
+    await _add_ovaldb(ctx, catalog_rows, vuln_rows, out, notes)
     by_key = {g["vuln_key"]: g for g in vuln_rows}
     checked = [{"id": raw, **{f: by_key[key or raw][f] for f in ("hosts", "status_ru", "severity_ru", "title", "kev", "by_ksc", "by_ext", "by_win", "note")}, "known": key is not None} for raw, key in asked.items() if (key or raw) in by_key]
     area_rows = area_summary(area, out)
@@ -589,7 +620,7 @@ async def build_extvulns(client: SourceClient, p: dict, ctx: Ctx) -> dict:
                                                                     col("kev", "В каталоге CISA KEV"), col("hosts", "Компьютеров", "num"),
                                                                     *([col("by_ksc", "Нашёл Kaspersky", "num"), col("by_ext", "По внешним базам", "num"), col("by_win", "По снимку Windows", "num")] if joint else []),
                                                                     col("installs", "Установок", "num"), col("status_ru", "Лучший статус"), *([col("note", "Пояснение")] if joint else []),
-                                                                    col("sources", "Источники"), col("fix", "Исправление")], "rows": vuln_rows}]}
+                                                                    col("sources", "Источники"), col("fix", "Исправление"), OVALDB_COL], "rows": vuln_rows}]}
 
 
 class ExtIndex:

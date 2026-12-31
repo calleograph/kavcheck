@@ -208,7 +208,8 @@ export interface VdbFinding { status: VdbStatus; status_ru: string; installs: nu
 export interface VdbScore { version: string; score: number; vector: string; severity: string; severity_ru: string; source: string; source_title: string; origin: string; origin_label: string; kind: string;
   updated: string | null; url: string; primary?: boolean }
 export interface VdbVulnRow { key: string; title: string; severity: string; severity_ru: string; severity_basis: "cvss" | "source" | ""; sev_rank: number; score: number | null; score_version: string; score_source: string; exploited: boolean; has_fix: boolean | null; published: string | null; modified: string | null;
-  sources: string[]; ids: string[]; products: string[]; description: string; finding?: VdbFinding; version_match?: "yes" | "unknown" }
+  sources: string[]; ids: string[]; products: string[]; description: string; finding?: VdbFinding; version_match?: "yes" | "unknown";
+  ovaldb?: { available: boolean; matched: boolean; count: number; updated_at: string | null; last_failed: boolean } }
 export interface VdbRunRow { started_at: string | null; finished_at: string | null; trigger: string; status: string; fetched: number; changed: number; duration_ms: number | null; error: string | null; channel: string; attempts: VdbAttempt[] }
 export interface VdbAttempt { channel: string; title: string; ok: boolean; error: string; ms: number; records: number }
 export interface VdbSourceInfo { channel: string; channels: string[]; attempts: VdbAttempt[]; key: string; title: string; url: string; terms: string; mode: "full" | "incremental"; enabled: boolean; interval_hours: number; settings: Record<string, unknown>; secret_set: boolean;
@@ -799,7 +800,7 @@ export const api = {
     updateSource: (key: string, body: { enabled?: boolean; interval_hours?: number; settings?: Record<string, unknown>; api_key?: string }) => req<VdbSourceInfo>("PUT", `/vdb/sources/${key}`, body),
     sync: (key: string) => req<{ requested: boolean }>("POST", `/vdb/sources/${key}/sync`),
     restore: (key: string) => req<VdbSourceInfo>("POST", `/vdb/sources/${key}/restore`),
-    upload: async (file: File, source: "bdu" | "eol" = "bdu") => {
+    upload: async (file: File, source: "bdu" | "eol" | "kev" | "ovaldb" = "bdu") => {
       const r = await fetch(`/api/v1/vdb/sources/${source}/upload`, { method: "POST", headers: { "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream" }, body: file, credentials: "same-origin" });
       if (!r.ok) { let m = `Ошибка ${r.status}`; try { const d = await r.json(); if (typeof d.detail === "string") m = d.detail; } catch { /* текст по умолчанию */ } throw new ApiError(r.status, m); }
       return r.json() as Promise<{ requested: boolean; bytes: number }>;

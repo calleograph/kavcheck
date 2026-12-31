@@ -297,6 +297,9 @@ class Jobs:
             for k, sc, rid, ow, st, stg, ver in dead:
                 db.add(JobRun(kind=k, scope=sc, run_id=rid, owner=ow, app_version=ver, started_at=st, finished_at=now, status="interrupted", stage=stg,
                               error="Исполнитель исчез: аренда не продлевалась и снята", duration_ms=int((now - st).total_seconds() * 1000)))
+            await db.flush()
+            for k, sc, *_ in dead:
+                await _prune(db, k, sc)
             await db.commit()
         for k, sc, *_ in dead:
             log.warning("Снята брошенная аренда задания", extra={"kind": k, "scope": sc})
@@ -324,7 +327,7 @@ class Jobs:
         """При старте: аренды прежнего процесса этого контейнера (то же имя хоста, другой экземпляр) заведомо мертвы — снимаются сразу, без ожидания `ttl`."""
         now = utcnow()
         async with self.sm() as db:
-            dead = (await db.execute(delete(JobLease).where(JobLease.owner.like(self.host + "%"), JobLease.owner != self.owner)
+            dead = (await db.execute(delete(JobLease).where(func.substr(JobLease.owner, 1, len(self.host)) == self.host, JobLease.owner != self.owner)
                                      .returning(JobLease.kind, JobLease.scope, JobLease.run_id, JobLease.owner, JobLease.started_at, JobLease.stage, JobLease.app_version))).all()
             for k, sc, rid, ow, st, stg, ver in dead:
                 db.add(JobRun(kind=k, scope=sc, run_id=rid, owner=ow, app_version=ver, started_at=st, finished_at=now, status="interrupted", stage=stg,

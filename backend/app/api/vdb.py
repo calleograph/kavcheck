@@ -20,6 +20,8 @@ from ..models import CatalogProduct, KscSource, ProductClass, VdbAffected, VdbFi
 from ..services.audit import write_audit
 from ..vdb import match as M
 from ..vdb import sources as S
+from ..vdb import ovaldb
+from ..vdb.fetch import FetchError
 from ..vdb import journal as VJ
 from ..vdb import lookup as L
 from ..vdb import store
@@ -32,7 +34,7 @@ from ..vdb.sync import MIN_ANALYSIS_H, analyze, upload_path
 
 router = APIRouter(prefix="/vdb", tags=["vdb"])
 ECOSYSTEMS = S.OSV_ECOSYSTEMS
-MAX_UPLOAD = {"bdu": 400 << 20, "eol": MAX_DOCUMENT}
+MAX_UPLOAD = {"bdu": 400 << 20, "eol": MAX_DOCUMENT, "kev": S.KEV_MAX_BYTES, "ovaldb": ovaldb.MAX_BYTES}
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -92,6 +94,8 @@ async def sync_all(su: SessionUser = Depends(require_admin), db: AsyncSession = 
     rows = (await db.execute(select(VdbSource).where(VdbSource.enabled.is_(True)))).scalars().all()
     queued = []
     for r in rows:
+        if r.key == "ovaldb" and not (r.settings or {}).get("url"):
+            continue
         if r.key in S.INFO and r.status != "running":
             r.requested_at = utcnow()
             queued.append(r.key)
@@ -249,6 +253,12 @@ class SourceIn(BaseModel):
 
 def _clean_settings(key: str, cur: dict, new: dict) -> dict:
     out = dict(cur)
+    if key == "ovaldb" and "url" in new:
+        url = str(new["url"] or "").strip()
+        try:
+            out["url"] = ovaldb.check_url(url) if url else ""
+        except FetchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     if key == "nvd":
         if "years_back" in new:
             out["years_back"] = max(1, min(30, int(new["years_back"])))
@@ -306,6 +316,8 @@ async def update_source(key: str, body: SourceIn, request: Request, su: SessionU
     if body.settings is not None:
         r.settings = _clean_settings(key, r.settings or {}, body.settings)
         changed.append("settings")
+    if key == "ovaldb" and r.enabled and not (r.settings or {}).get("url"):
+        raise HTTPException(status_code=422, detail="Для расписания OVALdb нужен прямой HTTPS-адрес полной выгрузки XML")
     if body.api_key is not None and key == "nvd":
         r.secret_enc = request.app.state.settings_svc.encrypt(body.api_key, f"vdb.{key}") if body.api_key else None
         changed.append("api_key")
@@ -321,6 +333,8 @@ async def sync_source(key: str, su: SessionUser = Depends(require_admin), db: As
         raise HTTPException(status_code=404, detail="Источник не найден")
     if r.status == "running":
         raise HTTPException(status_code=409, detail="Загрузка уже выполняется")
+    if key == "ovaldb" and not (r.settings or {}).get("url"):
+        raise HTTPException(status_code=422, detail="Загрузите файл XML или укажите адрес выгрузки OVALdb")
     r.requested_at = utcnow()
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="vdb.source.sync", target_type="vdb_source", target_id=key)
     await db.commit()
@@ -387,6 +401,14 @@ def _vuln_out(v: VdbVuln, f: VdbFinding | None = None) -> dict:
     return out
 
 
+async def _with_ovaldb(db: AsyncSession, items: list[dict]) -> list[dict]:
+    matches = await ovaldb.lookup(db, (item["key"] for item in items))
+    for item in items:
+        if item["key"] in matches:
+            item["ovaldb"] = matches[item["key"]]
+    return items
+
+
 @router.get("/vulns")
 async def vulns(request: Request, filters: CatalogFilters = Depends(), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
                 su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
@@ -401,12 +423,12 @@ async def vulns(request: Request, filters: CatalogFilters = Depends(), offset: i
         if version := filters.version.strip():
             hits, best, approximate = await version_matches(db, stmt, filters.q, version)
             rows = [{**_vuln_out(v, finding), "version_match": best[v.vuln_key]} for v, finding in hits[offset:offset + limit]]
-            return {"items": rows, "total": len(hits), "offset": offset, "limit": limit, "approximate": approximate, "version": version}
+            return {"items": await _with_ovaldb(db, rows), "total": len(hits), "offset": offset, "limit": limit, "approximate": approximate, "version": version}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     total = int((await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one())
     rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
-    return {"items": [_vuln_out(v, f) for v, f in rows], "total": total, "offset": offset, "limit": limit}
+    return {"items": await _with_ovaldb(db, [_vuln_out(v, f) for v, f in rows]), "total": total, "offset": offset, "limit": limit}
 
 
 def _score_out(s: dict, ext: dict[str, str]) -> dict:
@@ -523,7 +545,9 @@ async def vuln_card(key: str, request: Request, su: SessionUser = Depends(requir
             infra = _infra(M.matches_from(M.Matcher(prods, maps), await M.affected_for(db, [k]), only_active=False))
         else:
             infra = {"catalog": False, "matches": []}
-    return {**_vuln_out(v), "description": v.description, "cvss": cvss, "records": records, "differences": diffs, "infrastructure": infra}
+    card = {**_vuln_out(v), "description": v.description, "cvss": cvss, "records": records, "differences": diffs, "infrastructure": infra}
+    await _with_ovaldb(db, [card])
+    return card
 
 
 # ------------------------------------------------------------------------------------------------ находки для специалиста ИБ
@@ -553,7 +577,7 @@ async def findings(filters: CatalogFilters = Depends(), status: str = Query("", 
             item["finding"].update(status=p.status, status_ru=M.STATUS_RU.get(p.status, p.status),
                                    installs=p.installs, hosts_max=p.hosts, products=[product])
         items.append(item)
-    return {"items": items, "total": total, "offset": offset, "limit": limit, "summary": counts}
+    return {"items": await _with_ovaldb(db, items), "total": total, "offset": offset, "limit": limit, "summary": counts}
 
 
 async def finding_counts(db: AsyncSession, source_id: uuid.UUID) -> dict:

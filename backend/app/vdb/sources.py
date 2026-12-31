@@ -27,9 +27,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import VdbRecord, VdbSource, utcnow
-from . import parsers, store
+from . import ovaldb, parsers, store
 from .fetch import FetchError, Http, tempdir
-from .normalize import Rec
+from .normalize import Rec, parse_dt
 from .stream import batches, iter_array, sha256_stream
 
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -49,6 +49,9 @@ OSV_ECOSYSTEMS = ("AlmaLinux", "Alpaquita", "Alpine", "Android", "Azure Linux", 
                   "Rocky Linux", "Root", "RubyGems", "SUSE", "SwiftURL", "TuxCare", "Ubuntu", "VSCode", "Wolfi", "crates.io", "npm", "opam", "openEuler", "openSUSE")
 OSV_DEFAULT = ["Debian", "Alpine", "Red Hat", "AlmaLinux", "Rocky Linux"]       # ≈120 МБ архивов; Ubuntu (≈750 МБ) включается отдельно
 INFO = {
+    "ovaldb": {"title": "OVALdb (АЛТЭКС-СОФТ)", "url": "https://www.redcheck.ru/", "mode": "full", "own_store": True,
+               "channels": ["Полный XML OVAL Definitions по HTTPS", "Файл XML"],
+               "terms": "Справочная сверка по CVE. Число записей — уникальные CVE в выгрузке. Совпадение не подтверждает уязвимость устройства. Используйте разрешённую полную выгрузку OVALdb."},
     "nvd": {"title": "NVD (NIST)", "url": "https://nvd.nist.gov/", "mode": "incremental", "channels": ["Ленты JSON 2.0 (nvd.nist.gov/feeds)", "API 2.0 (services.nvd.nist.gov)"],
             "terms": "Открытые данные правительства США. Первая загрузка — официальные ленты по годам (сотни мегабайт, потоком), дальше — лента «изменённые» (суточные изменения); запасной канал — API 2.0 (без ключа 5 запросов за 30 с)"},
     "kev": {"title": "CISA KEV", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog", "mode": "full", "keep_previous": True, "channels": ["cisa.gov (JSON)", "GitHub cisagov/kev-data (JSON)"],
@@ -186,15 +189,37 @@ async def run_channels(ctx: RunCtx, channels: list[Channel]) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ CISA KEV
+KEV_MAX_BYTES = 16 << 20
+
+
 def _kev_channel(name: str, default_url: str) -> Callable[[RunCtx], Awaitable[None]]:
     async def run(ctx: RunCtx) -> None:
         url = (ctx.settings.get("url") if name == "cisa" else "") or default_url
         await ctx.begin_full()
         await ctx.progress("загрузка каталога CISA KEV")
-        doc = await ctx.http.json(url)
-        if not isinstance(doc, dict) or "vulnerabilities" not in doc:
+        if ctx.file is not None:
+            if ctx.file.stat().st_size > KEV_MAX_BYTES:
+                raise FetchError("Файл CISA KEV больше 16 МБ")
+            doc = json.loads(ctx.file.read_bytes())
+        else:
+            doc = await ctx.http.json(url)
+        if not isinstance(doc, dict) or not isinstance(doc.get("vulnerabilities"), list):
             raise FetchError("Ответ не похож на каталог CISA KEV (нет списка vulnerabilities)")
+        if ctx.file is not None:
+            items = doc["vulnerabilities"]
+            released = parse_dt(doc.get("dateReleased"))
+            previous = parse_dt(ctx.cursor.get("released"))
+            if not released or released > ctx.now + timedelta(days=1) or (previous and released < previous):
+                raise FetchError("Проверьте дату выпуска KEV: нужна актуальная выгрузка с dateReleased")
+            if not isinstance(doc.get("catalogVersion"), str) or not doc["catalogVersion"].strip():
+                raise FetchError("Нет версии каталога KEV")
+            if type(doc.get("count")) is not int or doc["count"] != len(items) or any(
+                not isinstance(v, dict) or not isinstance(v.get("cveID"), str) for v in items
+            ):
+                raise FetchError("Неполный каталог KEV: проверьте count и записи CVE")
         recs = list(parsers.parse_kev(doc))
+        if ctx.file is not None and len({r.ext_id for r in recs}) != doc["count"]:
+            raise FetchError("Каталог KEV содержит повторы или некорректные CVE")
         if not recs:
             raise FetchError("В каталоге нет ни одной записи: файл неполный")
         for i in range(0, len(recs), 500):
@@ -206,6 +231,9 @@ def _kev_channel(name: str, default_url: str) -> Callable[[RunCtx], Awaitable[No
 
 
 async def run_kev(ctx: RunCtx) -> None:
+    if ctx.file is not None:
+        await run_channels(ctx, [("file", "Файл JSON CISA KEV", _kev_channel("file", ""))])
+        return
     await run_channels(ctx, [(n, t, _kev_channel(n, u)) for (n, u), t in zip(KEV_URLS, INFO["kev"]["channels"])])
 
 
@@ -683,4 +711,9 @@ async def run_oval(ctx: RunCtx) -> None:
     await run_channels(ctx, [("oval", INFO["oval"]["channels"][0], _oval_feeds)])
 
 
-SOURCES: dict[str, Callable[[RunCtx], Awaitable[None]]] = {"kev": run_kev, "bdu": run_bdu, "nvd": run_nvd, "osv": run_osv, "eol": run_eol, "oval": run_oval}
+async def run_ovaldb(ctx: RunCtx) -> None:
+    file = ctx.file is not None
+    await run_channels(ctx, [("file" if file else "https", INFO["ovaldb"]["channels"][int(file)], ovaldb.load)])
+
+
+SOURCES: dict[str, Callable[[RunCtx], Awaitable[None]]] = {"kev": run_kev, "bdu": run_bdu, "nvd": run_nvd, "osv": run_osv, "eol": run_eol, "oval": run_oval, "ovaldb": run_ovaldb}

@@ -181,6 +181,26 @@ async def test_nvd_initial_corrupt_feed_leaves_no_partial_generation(app):
 
 
 # ------------------------------------------------------------------------------------------------ KEV, каналы
+async def test_kev_upload_is_offline_and_preserves_last_good_catalog(app, client):
+    await init(app)
+    calls = []
+    sync = make_sync(app, lambda r: calls.append(r) or httpx.Response(200, json=KEV))
+    await login(client, "admin", "Admin-Passw0rd-123")
+    url = "/api/v1/vdb/sources/kev/upload"
+    doc = dict(KEV, dateReleased="2024-01-02T00:00:00Z")
+    assert (await client.post(url, content=json.dumps(doc))).status_code == 202
+    assert await sync.run_source("kev", "manual")
+    good = await src(app, "kev")
+    assert good.channel == "file" and good.records == 4
+    for bad in (dict(doc, count=5), dict(doc, dateReleased="2023-01-01"),
+                dict(doc, vulnerabilities=doc["vulnerabilities"][:1] * 4)):
+        assert (await client.post(url, content=json.dumps(bad))).status_code == 202
+        assert not await sync.run_source("kev", "manual")
+        row = await src(app, "kev")
+        assert row.active_generation == good.active_generation and row.records == 4
+    assert not calls
+
+
 async def test_kev_switches_to_github_channel_and_records_attempts(app):
     await init(app)
 
@@ -427,6 +447,25 @@ async def test_restart_clears_running_status_and_orphan_generations(app):
     async with app.state.session_maker() as db:
         left = (await db.execute(select(func.count()).select_from(VdbRecord).where(VdbRecord.source == "kev", VdbRecord.generation == active + 5))).scalar_one()
         assert left == 0
+
+
+async def test_low_disk_space_cannot_overwrite_another_workers_load(app, monkeypatch):
+    from app.vdb import sync as sync_mod
+
+    await init(app)
+    async with app.state.session_maker() as db:
+        row = await db.get(VdbSource, "kev")
+        row.status, row.progress = "running", "loading"
+        await db.commit()
+
+    async def busy(kind, key):
+        return None
+
+    monkeypatch.setattr(sync_mod.JOBS, "acquire", busy)
+    monkeypatch.setattr(sync_mod, "MIN_FREE_MB", 1 << 50)
+    assert not await make_sync(app, None).run_source("kev")
+    row = await src(app, "kev")
+    assert (row.status, row.progress) == ("running", "loading")
 
 
 async def test_low_disk_space_stops_scheduled_load_with_clear_message(app, monkeypatch):
