@@ -16,7 +16,7 @@ from . import llm
 from .models import AppSetting, LlmCall, LlmProfile, utcnow
 from .services.settings import SettingsError, SettingsService
 
-TASKS = {"bulletin": "Разбор новости об уязвимости", "cve_explain": "Объяснение CVE",
+TASKS = {"ask": "Чат «Спросить у KAV Checker»", "bulletin": "Разбор новости об уязвимости", "cve_explain": "Объяснение CVE",
          "pentest_finding": "Pentest: разбор находки", "pentest_plan": "Pentest: план устранения"}
 MAX_PROFILES = 20
 
@@ -32,6 +32,7 @@ class Config(BaseModel):
     max_tokens: int = Field(default=2000, ge=100, le=64000)
     timeout_s: int = Field(default=120, ge=10, le=280)          # меньше proxy_read_timeout nginx (300 с)
     verify_tls: bool = True
+    internal: bool = False                                       # модель внутри сети: чат не скрывает имена компьютеров и людей
 
     @field_validator("base_url")
     @classmethod
@@ -97,7 +98,7 @@ async def resolve(svc: SettingsService, db: AsyncSession, task: str) -> LlmProfi
 
 def connection(svc: SettingsService, row: LlmProfile) -> llm.Conn:
     s = secrets_of(svc, row)
-    return llm.Conn(**validate(row.config).model_dump(), api_key=s["key"], headers=s["headers"])
+    return llm.Conn(**validate(row.config).model_dump(exclude={"internal"}), api_key=s["key"], headers=s["headers"])
 
 
 async def send(db: AsyncSession, task: str, name: str, conn: llm.Conn, system: str, user: str, actor: str) -> str:

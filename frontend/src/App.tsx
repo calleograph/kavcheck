@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, type ApiError, isSecurity, setAllSources, setCsrf, setSourceId, setUnauthorizedHandler, type Me, type QuickPrefs, type SourceRef } from "./api";
+import { api, type ApiError, isAnalyst, isSecurity, setAllSources, setCsrf, setSourceId, setUnauthorizedHandler, type Me, type QuickPrefs, type SourceRef } from "./api";
 import { Icon, Mark } from "./components/Icons";
 import { Empty, ToTop } from "./components/ui";
 import { GlobalSearch } from "./components/GlobalSearch";
@@ -9,6 +9,7 @@ import ChangePasswordPage from "./pages/ChangePasswordPage";
 import SecurityPage from "./pages/SecurityPage";
 import DashboardPage from "./pages/DashboardPage";
 import QuickPage, { SEARCH_EVENT } from "./pages/QuickPage";
+import AskPage from "./pages/AskPage";
 // разделы загружаются по первому обращению: стартовая загрузка — оболочка, вход и главная
 const HierarchyPage = lazy(() => import("./pages/HierarchyPage"));
 const PentestPage = lazy(() => import("./pages/PentestPage"));
@@ -347,6 +348,7 @@ export default function App() {
       <Suspense fallback={<div className="center"><span className="spin" role="status" aria-label="Загрузка" /></div>}>
         <Routes>
           <Route path="/" element={<QuickPage ctx={ctx} />} />
+          <Route path="/ask" element={isAnalyst(ctx.me.user.role) ? <AskPage /> : <Navigate to="/" replace />} />
           <Route path="/overview" element={<DashboardPage key={`${currentId}:${allOn}`} ctx={ctx} />} />
           <Route path="/software" element={<SoftwarePage key={currentId} ctx={ctx} />} />
           <Route path="/software/p/:key" element={<ProductPage key={currentId} ctx={ctx} />} />

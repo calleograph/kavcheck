@@ -146,11 +146,14 @@ export interface PtLogEvent { id: number; at: string; level: "debug" | "info" | 
 export interface PtStageState { ru: string; state: "pending" | "running" | "done" | "skipped" | "error" | "cancelled" | "limited"; note?: string; ms?: number }
 export interface PtDiag { reasons: { text: string; engine: string; stage: string; n: number; hosts: number; event_id: number | null; retry: string }[]; skipped: Record<string, string>; completeness: string; no_version: number }
 export interface LlmProfile { id: string; name: string; is_default: boolean; key_set: boolean; header_names: string[];
-  config: { type: "openai_compatible" | "openai" | "anthropic"; base_url: string; model: string; temperature: number; send_temperature: boolean; supports_system: boolean; max_tokens: number; timeout_s: number; verify_tls: boolean } }
+  config: { type: "openai_compatible" | "openai" | "anthropic"; base_url: string; model: string; temperature: number; send_temperature: boolean; supports_system: boolean; max_tokens: number; timeout_s: number; verify_tls: boolean; internal: boolean } }
 export interface LlmData { items: LlmProfile[]; enabled: boolean; tasks: Record<string, { title: string; pick: string; profile: string; model: string }> }
 export interface LlmTestResult { ok: boolean; message: string; ms: number; model: string; url: string }
 export interface LlmStats { items: { task: string; model: string; profile: string; calls: number; failed: number; avg_ms: number; chars_in: number; chars_out: number; last: string }[]; errors: { at: string; task: string; model: string; error: string; actor: string }[] }
 export interface LlmBulletin { cves: string[]; summary: string; products: { name: string; versions: string }[]; model: string; error: string }
+export interface AskTable { title: string; columns: string[]; rows: string[][]; links: string[]; total: number }
+export interface AskMessage { id: number; role: "user" | "assistant"; text: string; tables: AskTable[]; model: string; at: string }
+export interface AskSessionRow { id: string; title: string; updated_at: string }
 export interface LlmPreview { system: string; prompt: string; model: string }
 export interface PtJobFull extends PtJob { llm?: { finding: boolean; plan: boolean }; events: PtLogEvent[]; changes: PtChanges | null; stages: Record<string, PtStageState>; diag: PtDiag; log: { total: number; warn: number; error: number } }
 export interface LogType { key: string; title: string; owner: string; location: string; format: string; purpose: string; kind: string; tab: string; days: number; max_mb: number; archive: boolean; mandatory: boolean;
@@ -798,6 +801,12 @@ export const api = {
       if (!r.ok) { let m = `Ошибка ${r.status}`; try { const d = await r.json(); if (typeof d.detail === "string") m = d.detail; } catch { /* текст по умолчанию */ } throw new ApiError(r.status, m); }
       return r.json() as Promise<{ events: number; added: number; skipped: number; note: string }>;
     },
+  },
+  ask: {
+    sessions: () => req<{ items: AskSessionRow[] }>("GET", "/ask/sessions"),
+    session: (id: string) => req<{ id: string; title: string; messages: AskMessage[] }>("GET", `/ask/sessions/${id}`),
+    remove: (id: string) => req<void>("DELETE", `/ask/sessions/${id}`),
+    send: (text: string, session_id?: string) => req<{ session_id: string; title: string; messages: AskMessage[] }>("POST", "/ask", { text, session_id }),
   },
   llm: {
     tasks: () => req<Record<string, boolean>>("GET", "/llm/tasks"),

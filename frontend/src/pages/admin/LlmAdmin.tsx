@@ -53,7 +53,7 @@ function Assign({ data, reload, go }: { data: LlmData; reload: () => Promise<voi
 }
 
 interface Edit { id?: string; name: string; config: LlmProfile["config"]; key: string; clear: boolean; keySet: boolean; headers: string; headerNames: string[] }
-const NEW: LlmProfile["config"] = { type: "openai_compatible", base_url: "", model: "", temperature: 0.1, send_temperature: true, supports_system: true, max_tokens: 2000, timeout_s: 120, verify_tls: true };
+const NEW: LlmProfile["config"] = { type: "openai_compatible", base_url: "", model: "", temperature: 0.1, send_temperature: true, supports_system: true, max_tokens: 2000, timeout_s: 120, verify_tls: true, internal: false };
 const toEdit = (p?: LlmProfile): Edit => ({ id: p?.id, name: p?.name ?? "", config: { ...NEW, ...p?.config }, key: "", clear: false, keySet: p?.key_set ?? false, headers: "", headerNames: p?.header_names ?? [] });
 
 function Connections({ data, reload }: { data: LlmData; reload: () => Promise<void> }) {
@@ -89,6 +89,7 @@ function Connections({ data, reload }: { data: LlmData; reload: () => Promise<vo
         <label className="check"><input type="checkbox" checked={c.send_temperature} onChange={(e) => set({ send_temperature: e.target.checked })} />Передавать температуру (часть новых моделей её не принимает)</label>
         {c.type !== "anthropic" && <label className="check"><input type="checkbox" checked={c.supports_system} onChange={(e) => set({ supports_system: e.target.checked })} />Модель принимает системное сообщение</label>}
         <label className="check"><input type="checkbox" checked={c.verify_tls} onChange={(e) => set({ verify_tls: e.target.checked })} />Проверять сертификат сервера</label>
+        <label className="check"><input type="checkbox" checked={c.internal} onChange={(e) => set({ internal: e.target.checked })} />Модель внутри нашей сети: в чате не скрывать имена компьютеров, IP, логины и ФИО</label>
         <div className="row"><button className="btn primary" disabled={busy}>{busy ? <span className="spin" /> : null}Сохранить</button><button type="button" className="btn ghost" onClick={() => setEdit(null)}>Отмена</button></div>
       </form>
     );

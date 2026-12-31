@@ -2500,3 +2500,24 @@ class LlmCall(Base):
     chars_out: Mapped[int] = mapped_column(Integer, nullable=False)
     actor: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     error: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+
+
+class AskSession(Base):
+    """Разговор в чате «Спросить у KAV Checker»; aliases — обозначения имён для внешней модели."""
+    __tablename__ = "ask_sessions"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    aliases: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    __table_args__ = (Index("ix_ask_sessions_user", "user_id", "updated_at"),)
+
+
+class AskMessage(Base):
+    __tablename__ = "ask_messages"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("ask_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(10), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    data: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
