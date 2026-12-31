@@ -2605,3 +2605,6 @@ input.mini { min-height: 28px; padding: 2px 8px; font-size: var(--fs-sm); }
 .rs-grid .picker, .rs-grid .tag-input { width: 100%; }
 .tag-input select { flex: 1; min-width: 120px; min-height: 26px; padding-block: 0; border: 0; background-color: transparent; box-shadow: none; }
 @media (max-width: 640px) { .rs-main { flex-direction: column; gap: 0; } .rs-main .muted { max-width: 100%; } .rs-x { width: 40px; height: 40px; } }
+
+.pt-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pt-llm { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; font-size: var(--fs-sm); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; }

@@ -5,6 +5,7 @@ import { PageHead } from "../components/ui";
 import SourcesAdmin from "./admin/SourcesAdmin";
 import LicensesAdmin from "./admin/LicensesAdmin";
 import PentestAdmin from "./admin/PentestAdmin";
+import LlmAdmin from "./admin/LlmAdmin";
 import ChecksAdmin from "./admin/ChecksAdmin";
 import UsersAdmin from "./admin/UsersAdmin";
 import GeneralAdmin from "./admin/GeneralAdmin";
@@ -64,7 +65,7 @@ export default function AdminPage({ ctx }: { ctx: Ctx; version: string }) {
       {tab === "system" && <TechAdmin onOpen={go} />}
       {tab === "sources" && <SourcesAdmin ctx={ctx} />}
       {tab === "licenses" && <LicensesAdmin sources={ctx.sources} />}
-      {tab === "pentest" && <PentestAdmin />}
+      {tab === "pentest" && <div className="stack"><PentestAdmin /><LlmAdmin /></div>}
       {tab === "ptchecks" && <ChecksAdmin />}
       {tab === "users" && <UsersAdmin ctx={ctx} />}
       {tab === "admins" && <UsersAdmin ctx={ctx} administrators />}

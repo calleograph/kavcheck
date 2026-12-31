@@ -639,7 +639,32 @@ class GeoIPSettings(_Group):
         return data
 
 
-GROUPS: dict[str, type[_Group]] = {"hier": HierSettings, "tech": TechSettings, "appearance": AppearanceSettings, "bi": BiSettings, "pentest": PentestSettings, "general": GeneralSettings, "autoupdate": AutoUpdateSettings, "ldap": LdapSettings, "reports": ReportsSettings, "auth_security": AuthSecuritySettings, "smtp": SmtpSettings,
+class LlmSettings(_Group):
+    """Языковая модель для разбора находок (app/llm.py): одно OpenAI-совместимое подключение. По умолчанию выключено — без него данные никуда не уходят."""
+    SECRETS: ClassVar[tuple[str, ...]] = ("api_key",)
+    enabled: bool = False
+    base_url: str = Field(default="", max_length=500)     # https://api.deepseek.com/v1, http://<свой сервер>:11434/v1
+    model: str = Field(default="", max_length=120)
+    api_key: str = ""
+    verify_tls: bool = True
+    timeout_s: int = Field(default=120, ge=10, le=280)    # меньше proxy_read_timeout nginx (300 с)
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and not re.fullmatch(r"https?://[^\s@?#]+", value):
+            raise ValueError("Адрес API: http(s)://сервер/путь, без логина, пароля и параметров")
+        return value
+
+    @model_validator(mode="after")
+    def _complete(self):
+        if self.enabled and not (self.base_url and self.model):
+            raise ValueError("Чтобы включить, укажите адрес API и название модели")
+        return self
+
+
+GROUPS: dict[str, type[_Group]] = {"llm": LlmSettings, "hier": HierSettings, "tech": TechSettings, "appearance": AppearanceSettings, "bi": BiSettings, "pentest": PentestSettings, "general": GeneralSettings, "autoupdate": AutoUpdateSettings, "ldap": LdapSettings, "reports": ReportsSettings, "auth_security": AuthSecuritySettings, "smtp": SmtpSettings,
                                    "organization": OrganizationSettings, "zonecache": ZonecacheSettings, "eol": EolSettings, "devices": DevicesSettings, "hardware": HardwareSettings, "logs": LogsSettings, "adaudit": AdAuditSettings, "inventory": InventorySettings, "geoip": GeoIPSettings}
 
 

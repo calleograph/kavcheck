@@ -145,7 +145,8 @@ export interface PtLogEvent { id: number; at: string; level: "debug" | "info" | 
   rc: number | null; ms: number | null; retry: string; attempt: number | null; incomplete: boolean; detail: string }
 export interface PtStageState { ru: string; state: "pending" | "running" | "done" | "skipped" | "error" | "cancelled" | "limited"; note?: string; ms?: number }
 export interface PtDiag { reasons: { text: string; engine: string; stage: string; n: number; hosts: number; event_id: number | null; retry: string }[]; skipped: Record<string, string>; completeness: string; no_version: number }
-export interface PtJobFull extends PtJob { events: PtLogEvent[]; changes: PtChanges | null; stages: Record<string, PtStageState>; diag: PtDiag; log: { total: number; warn: number; error: number } }
+export interface LlmPreview { system: string; prompt: string; model: string }
+export interface PtJobFull extends PtJob { llm?: boolean; events: PtLogEvent[]; changes: PtChanges | null; stages: Record<string, PtStageState>; diag: PtDiag; log: { total: number; warn: number; error: number } }
 export interface LogType { key: string; title: string; owner: string; location: string; format: string; purpose: string; kind: string; tab: string; days: number; max_mb: number; archive: boolean; mandatory: boolean;
   rows: number; bytes: number; oldest: string | null; archives: number; archive_bytes: number }
 export interface LogsOverview { items: LogType[]; external: { key: string; title: string; owner: string; location: string; format: string; purpose: string }[]; settings: Record<string, number | boolean | Record<string, number>>;
@@ -180,7 +181,7 @@ export interface PtFindingRow { id: number; ip: string; host: string; proto: str
 export interface PtScore { score: number; version: string; severity_ru?: string; vector?: string; origin_label?: string; url?: string; source_title?: string }
 export interface PtFindingDetail extends Omit<PtFindingRow, "service" | "host"> { host: string; evidence: Record<string, unknown> & { match?: { vendor?: string; product?: string; version?: string; via?: string; sources: { source: string; ext_id: string; affected: string; verdict: string }[]; notes: string[] };
     checks?: { script: string; state: string; output: string; engine?: string; template?: string; matched_at?: string; extracted?: string[]; missing?: string[]; methods?: string[]; algorithms?: string[] }[]; limits?: string;
-    distro?: { release: string; installed: string; fixed: string; state: string }; oval?: { status: string; reason: string; at: string; by: string; facts?: string; definitions: { def_id: string; feed: string; title: string; version: number; result: string; reason?: string; tests?: { id: string; kind: string; name?: string; status: string; detail: string }[] }[] } };
+    distro?: { release: string; installed: string; fixed: string; state: string }; llm?: { verdict: "likely_false" | "likely_real" | "unclear"; explanation: string; how_to_check: string[]; fix: string[]; at: string; by: string; model: string }; oval?: { status: string; reason: string; at: string; by: string; facts?: string; definitions: { def_id: string; feed: string; title: string; version: number; result: string; reason?: string; tests?: { id: string; kind: string; name?: string; status: string; detail: string }[] }[] } };
   service: { name: string; product: string; version: string; extrainfo: string; tunnel: string; cpe: string[]; method: string; conf: number; banner: string; scripts: { id: string; output: string; state?: string; ids?: string[] }[] } | null;
   scan: { at: string | null; job: string; nmap: string; vdb_rev: string };
   category?: string; category_ru?: string; category_help?: string; engines_ru?: string[];
@@ -600,6 +601,10 @@ export const api = {
     findings: (id: string, p: Record<string, string | number | boolean | undefined>) => req<{ items: PtFindingRow[]; total: number }>("GET", `/pentest/jobs/${id}/findings${qs(p)}`),
     finding: (id: string, fid: number) => req<PtFindingDetail>("GET", `/pentest/jobs/${id}/findings/${fid}`),
     oval: (id: string, fid: number) => req<PtFindingDetail>("POST", `/pentest/jobs/${id}/findings/${fid}/oval`),
+    llmFinding: (id: string, fid: number) => req<PtFindingDetail>("POST", `/pentest/jobs/${id}/findings/${fid}/llm`),
+    llmFindingPreview: (id: string, fid: number) => req<LlmPreview>("POST", `/pentest/jobs/${id}/findings/${fid}/llm?preview=true`),
+    llmSummary: (id: string) => req<{ text: string; model: string }>("POST", `/pentest/jobs/${id}/llm-summary`),
+    llmSummaryPreview: (id: string) => req<LlmPreview>("POST", `/pentest/jobs/${id}/llm-summary?preview=true`),
     hosts: (id: string, p: Record<string, string | number | boolean | undefined>) => req<{ items: PtHostRow[]; total: number }>("GET", `/pentest/jobs/${id}/hosts${qs(p)}`),
     host: (ip: string, jobId?: string) => req<PtHostCard>("GET", `/pentest/hosts/${encodeURIComponent(ip)}${qs({ job_id: jobId })}`),
     modes: () => req<PtModes>("GET", "/pentest/modes"),
@@ -899,6 +904,7 @@ export const api = {
     testSource: (id: string) => req<DiagResult>("POST", `/admin/sources/${id}/test`),
     pingSource: (id: string) => req<{ ok: boolean; ms: number; error?: string }>("POST", `/admin/sources/${id}/ping`),
     settings: (group: string) => req<SettingsValues>("GET", `/admin/settings/${group}`),
+    llmTest: () => req<{ ok: boolean; message: string }>("POST", "/admin/llm/test"),
     saveSettings: (group: string, body: SettingsValues) => req<SettingsValues>("PUT", `/admin/settings/${group}`, body),
     ldap: {
       connections: () => req<{ items: LdapConn[] }>("GET", "/admin/ldap/connections"),
