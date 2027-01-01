@@ -6,7 +6,6 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 FREQ = ("daily", "weekly", "monthly")
-FREQ_RU = {"daily": "ежедневно", "weekly": "еженедельно", "monthly": "ежемесячно"}
 WEEKDAYS = ["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"]
 
 

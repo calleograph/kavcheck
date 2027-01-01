@@ -17,7 +17,7 @@ from ..auth.deps import get_db
 from ..db import xact_lock
 from ..infra import connectors as K
 from ..infra.racks import rack_rows
-from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, findings_order, findings_where, ip_rows, objects_order, objects_where
+from ..infra.filters import FindingColumns, IpColumns, ObjectColumns, _asset_scope, findings_order, findings_where, ip_rows, objects_order, objects_where
 from ..infra import netscan as NS
 from ..infra import sync as S
 from ..inventory import core as C
@@ -246,7 +246,7 @@ async def objects(filters: Annotated[ObjectPage, Query()], ix: Ix = Depends(inv_
 
 @router.get("/infra/objects/{oid}")
 async def object_card(oid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = Depends(get_db)):
-    o = await db.get(InfraObject, oid)
+    o = (await db.execute(select(InfraObject).where(InfraObject.id == oid, *_asset_scope(ix.acc, InfraObject.asset_id)))).scalar_one_or_none()
     if o is None:
         raise HTTPException(status_code=404, detail="Объект не найден")
     s = await db.get(InfraSource, o.source_id)

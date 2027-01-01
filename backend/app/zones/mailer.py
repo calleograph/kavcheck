@@ -23,11 +23,13 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..ksc.driver import KscError
 from ..models import MailOutbox, ReportSchedule, Zone
 from ..reports import quick_export
 from ..services import mail as M
 from ..services.audit import Journal
 from ..services.jobs import JOBS
+from ..services.resources import MemoryPressure
 from . import detection_mail as DM
 from . import report as R
 from . import schedule as SC
@@ -373,6 +375,8 @@ class Mailer:
                 res = M.SendResult(False, False, str(exc))
             except _Fail as f:
                 res = M.SendResult(False, f.transient, str(f))
+            except (KscError, MemoryPressure) as exc:          # короткий сбой KSC или нехватка памяти — повторить позже
+                res = M.SendResult(False, True, f"Не удалось подготовить отчёт: {str(exc)[:200]}")
             except Exception as exc:  # noqa: BLE001
                 log.exception("Сбой подготовки письма", extra={"outbox": str(oid)})
                 res = M.SendResult(False, False, f"Не удалось подготовить отчёт: {type(exc).__name__}: {str(exc)[:200]}")

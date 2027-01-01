@@ -198,7 +198,6 @@ VULNS_ON_HOST_FILTERED = f"""SELECT TOP (%(top)s) o.nId AS occurrence_id, d.nId 
 {VULN_FROM}
 WHERE {{where}} AND o.nHostId = %(host)s
 ORDER BY d.nKlSeverity DESC, o.tmDetectTime DESC"""
-VULNS_ON_HOST = VULNS_ON_HOST_FILTERED.format(where=VULNS_WHERE)
 # Быстрые отчёты: действующие обнаружения целиком (уязвимость × компьютер × программа) с данными компьютера; keyset по o.nId, выбор — в {extra}
 VULN_DETAIL = f"""SELECT TOP ({{top}}) o.nId AS occurrence_id, d.nId AS descr_id, d.wstrPrimaryName AS kla_id, d.nKlSeverity AS severity, d.wstrDescriptionURL AS url,
        vp.nId AS vp_id, vp.wstrName AS product, ev.strProductDisplVersion AS product_version, p.wstrDisplayName AS app_name, p.wstrDisplayVersion AS app_version,

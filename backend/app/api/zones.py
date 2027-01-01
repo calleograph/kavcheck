@@ -284,6 +284,7 @@ async def preview_composition(body: PreviewIn, request: Request, su: SessionUser
     general = await request.app.state.settings_svc.get(db, "general")
     found, active, online, shared, total_hosts, matched = [], 0, 0, 0, 0, 0
     sids, _all, srcs = await _scope(db, su)
+    days = (await ZR.zone_days_map(db)).get(me) or general.activity_days        # свой период активности зоны, как на её странице
     prepared = False
     for src in srcs:                                         # по сохранённым данным компьютеров, порциями: KSC не опрашивается
         async for chunk in ZR.base_records(db, src.id):
@@ -293,7 +294,7 @@ async def preview_composition(body: PreviewIn, request: Request, su: SessionUser
                 if me not in r["zone_candidates"]:
                     continue
                 matched += 1
-                act = r["days_since_connection"] is not None and r["days_since_connection"] <= general.activity_days
+                act = r["days_since_connection"] is not None and r["days_since_connection"] <= days
                 active += act
                 online += r.get("online") is True
                 other = [names[z] for z in r["zone_candidates"] if z != me]
@@ -431,6 +432,11 @@ async def csv_apply(request: Request, mode: str = Query("add_update", pattern="^
 
 
 # ------------------------------------------------------------------------------------------------ страницы анализа
+def _portal_host(h: dict, su: SessionUser) -> dict:
+    """Ответственному за зону не показываются названия источников KSC и чужие зоны компьютера."""
+    return {**h, "source": "", "zones": [z for z in h["zones"] if z in su.zone_ids]} if su.is_zone else h
+
+
 def _host_out(h: dict) -> dict:
     """Строка таблицы компьютеров зоны (без строк обнаружений: они — в карточке компьютера)."""
     return {"source_id": h["source_id"], "source": h["source"], "host_id": h["host_id"], "name": h["name"], "fqdn": h["fqdn"], "ip": h["ip"], "os": h["os"], "group": h["group"],
@@ -604,7 +610,7 @@ async def dashboard(zid: str, request: Request, state: str = Query("", pattern="
         notes = []
         fr = {**fr, "errors": [{"source": "KSC", "error": "часть данных не обновилась, причину видит администратор"}] if fr["errors"] else []}
     top = await db.get(ZcDashboard, (zid, "top")) if (all_ok or su.is_zone) and not source_id else None      # приоритеты считаются по всем источникам: при ограниченном доступе не показываются
-    return {"top": {"items": top.payload.get("items", []), "built_at": top.built_at} if top is not None else None, "zone": info, "stats": stat, "activity_days": days, "total": total, "offset": offset, "limit": limit, "items": items,
+    return {"top": {"items": top.payload.get("items", []), "built_at": top.built_at} if top is not None else None, "zone": info, "stats": stat, "activity_days": days, "total": total, "offset": offset, "limit": limit, "items": [_portal_host(h, su) for h in items],
             "sources": [] if su.is_zone else [{"id": str(s.id), "name": s.name} for s in srcs], "notes": notes, "fetched_at": fr["data_at"], "conflicts": conflicts, "ext_included": ext, "freshness": fr,
             "ext_cap": (await request.app.state.settings_svc.get(db, "zonecache")).ext_per_host}
 
@@ -665,7 +671,7 @@ async def host_card(zid: str, source_id: str, host_id: int, request: Request, ex
     av = h["av"] or {}
     prot = [{"key": k, "title": P.PROBLEMS[k][0], "detail": R._detail(h, k, 3, 30)} for k in h["problems"]]  # noqa: SLF001
     rows = {o: {b: [{k: v for k, v in r.items() if k not in ("zones",)} for r in rs] for b, rs in h["rows"][o].items()} for o in ("ksc", "ext")}
-    return {**_host_out(h), "zones_info": zs, "candidates": [] if su.is_zone else [{"id": z, "name": infos[z]["name"] if z in infos else z} for z in h["zone_candidates"]], "zone_via": h["zone_via"], "protection": prot,
+    return {**_host_out(_portal_host(h, su)), "zones_info": zs, "candidates": [] if su.is_zone else [{"id": z, "name": infos[z]["name"] if z in infos else z} for z in h["zone_candidates"]], "zone_via": h["zone_via"], "protection": prot,
             "av": {"product": av.get("product"), "build": av.get("build"), "state": av.get("state_label"), "bases": av.get("bases"), "rtp": h["rtp_label"], "last_full_scan": h["last_full_scan"], "agent": h["agent_build"],
                    "ksc_status": h["ksc_status"]}, "rows": rows}
 

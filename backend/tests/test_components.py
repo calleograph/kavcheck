@@ -38,6 +38,10 @@ def test_registry_covers_requirements_and_dockerfile_and_versions_fit_bounds():
         for op, bound in re.findall(r"(>=|<)\s*([0-9][0-9.]*)", bounds):
             c = C.compare(v, bound)
             assert (c >= 0) if op == ">=" else (c < 0), f"{pkg}: проверенная версия {v} вне диапазона {bounds}"
+    pinned = {x.split("==")[0].lower() for x in (ROOT / "backend/constraints.txt").read_text().splitlines() if "==" in x}
+    for line in (ROOT / "backend/requirements.txt").read_text().splitlines():
+        if m := re.match(r"[A-Za-z0-9_.\-]+", line):
+            assert m.group(0).lower() in pinned, f"{m.group(0)}: нет точной версии в backend/constraints.txt"
     docker = (ROOT / "backend/Dockerfile").read_text()
     assert reg["nuclei"]["verified"] == re.search(r"ARG NUCLEI_VERSION=(\S+)", docker).group(1)
     assert reg["nuclei_templates"]["verified"] == re.search(r"ARG NUCLEI_TEMPLATES_VERSION=(\S+)", docker).group(1)

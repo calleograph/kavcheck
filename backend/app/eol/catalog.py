@@ -3,7 +3,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, PlainSerializer
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 
 from ..models import CatalogProduct, EolFinding, EolMapping, EolProduct, EolRelease, KscSource
 from ..search import any_field, any_of, matcher
@@ -68,7 +68,7 @@ async def products(db, sids, *, q="", category="", vendor="", state="", sort="na
     hosts = select(counts.c.p, func.count().label("hosts")).group_by(counts.c.p).subquery()
     inst = (select(F.eol_product.label("p"), func.count().label("cnt"))
             .where(F.source_id.in_(sids), F.eol_product != "", F.status.in_(R.PROBLEM_STATUSES)).group_by(F.eol_product).subquery())
-    sup = (select(L.product.label("p"), func.sum(case((func.coalesce(L.eol_from, date(9999, 1, 1)) > date.today(), 1), else_=0)).label("supported"))
+    sup = (select(L.product.label("p"), func.sum(case((and_(L.eol_from.is_(None), L.eol_flag.is_(True)), 0), (func.coalesce(L.eol_from, date(9999, 1, 1)) > date.today(), 1), else_=0)).label("supported"))
            .group_by(L.product).subquery())
     j = P.__table__.outerjoin(inst, inst.c.p == P.name).outerjoin(sup, sup.c.p == P.name).outerjoin(hosts, hosts.c.p == P.name)
     supported = func.coalesce(sup.c.supported, 0)

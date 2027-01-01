@@ -179,7 +179,7 @@ def platform_ok(a, mask: int) -> bool | None:
     if not p or p.startswith("plugin:"):
         return None
     bit = {"windows": 1, "linux": 2}.get(p)
-    return None if bit is None else bool(mask & bit)
+    return None if bit is None or not mask & 3 else bool(mask & bit)        # платформа установки неизвестна — не отсеивать
 
 
 @dataclass

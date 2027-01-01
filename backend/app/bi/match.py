@@ -285,7 +285,7 @@ async def run(sm: async_sessionmaker[AsyncSession], bi_source_id, *, force: bool
             select(BiDevice.id, BiDevice.name, BiDevice.short, BiDevice.names, BiDevice.aliases, BiDevice.os_family, BiDevice.av)
             .where(BiDevice.source_id == bi_source_id, BiDevice.generic.is_(False)))).all()]
         locals_: dict[int, set] = defaultdict(set)
-        for d, email in (await db.execute(select(BiOwner.device_id, BiPerson.email).join(BiPerson, BiPerson.id == BiOwner.person_id).where(BiOwner.source_id == bi_source_id, BiPerson.email != ""))).all():
+        for d, email in (await db.execute(select(BiOwner.device_id, BiPerson.email).join(BiPerson, BiPerson.id == BiOwner.person_id).where(BiOwner.source_id == bi_source_id, BiOwner.present.is_(True), BiPerson.email != ""))).all():
             locals_[int(d)].add(email.split("@", 1)[0].lower())
         await xact_lock(db, f"bi-match:{bi_source_id}")              # до чтения решений: решение администратора, зафиксированное во время расчёта, иначе дало бы дубль пары
         kept = list((await db.execute(select(BiMatch).where(BiMatch.bi_source_id == bi_source_id, BiMatch.level.in_(KEEP)))).scalars())

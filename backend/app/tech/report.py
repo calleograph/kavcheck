@@ -15,7 +15,7 @@ from typing import Any
 
 SECRET_KEY = re.compile(r"(pass(word)?|secret|token|authorization|cookie|api[_-]?key|master[_-]?key|credential|private|session)", re.I)
 _URL_CRED = re.compile(r"([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@", re.I)
-_ASSIGN = re.compile(r"(?i)\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|MASTER_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)([^\s,;&\"']+)")
+_ASSIGN = re.compile(r"(?i)\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|MASTER_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;&\"']+)")
 _QUERY = re.compile(r"(?i)((?:access_token|token|key|secret|password|pwd)=)[^&\s\"']+")
 _IP4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b")
 _IP6 = re.compile(r"\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b", re.I)
@@ -70,7 +70,8 @@ class Masker:
 
 def build(state: dict, *, external: bool) -> dict:
     """Содержимое отчёта: без длинной истории замеров (последние 20 точек), с обезличенными текстами SQL."""
-    names = [x["name"] for x in state["sources"]["ksc"]] + [x["name"] for x in state["sources"]["bi"]]
+    srcs = state["sources"]["ksc"] + state["sources"]["bi"]
+    names = [x["name"] for x in srcs] + [x["host"] for x in srcs if x.get("host")]        # и имена серверов: они бывают без домена
     m = Masker(external, names)
     services = []
     for sv in state["services"]:

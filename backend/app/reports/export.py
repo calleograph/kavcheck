@@ -18,6 +18,11 @@ def safe_text(s: str) -> str:
     return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") and not _NUMBER.match(s) else s
 
 
+def _cut(s: str) -> str:
+    """Предел ячейки Excel — 32 767 знаков: обрезанный список помечается, а не выглядит полным."""
+    return s if len(s) <= 30000 else s[:30000] + "… (обрезано)"
+
+
 def _cell(v):
     if isinstance(v, str):
         return safe_text(v)
@@ -35,7 +40,7 @@ def _text(v) -> str:
         return ""
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
-    return str(v)
+    return safe_text(v) if isinstance(v, str) else str(v)
 
 
 def _json_default(v):
@@ -48,16 +53,6 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     with path.open("w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False, default=_json_default) + "\n")
-
-
-def read_all_jsonl(path: Path, cap: int = 500_000) -> list[dict]:
-    out = []
-    with path.open("r", encoding="utf-8") as f:
-        for n, line in enumerate(f):
-            if n >= cap:
-                break
-            out.append(json.loads(line))
-    return out
 
 
 def read_jsonl(path: Path, offset: int, limit: int) -> list[dict]:
@@ -98,7 +93,7 @@ def org_header(ws, org: dict | None, title: str = "") -> int:
             ws.append([text], font=font)
             n += 1
     if n and title:
-        ws.append([title], font=Font(bold=True, size=13))
+        ws.append([safe_text(title)], font=Font(bold=True, size=13))
         ws.append([])
         n += 2
     return n
@@ -194,7 +189,7 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
         vs.freeze()
         vs.append(["Ветка", "Установок", "Уникальных компьютеров", "Пакеты"])
         for b in summary.get("branches", []):
-            vs.append([_cell(x) for x in (b["branch"], b["installs"], b["hosts"], ", ".join(b["packages"])[:30000])])
+            vs.append([_cell(x) for x in (b["branch"], b["installs"], b["hosts"], _cut(", ".join(b["packages"])))])
         vs.filter(4)
         hs = bk.sheet("Компьютеры")
         hs.freeze()
@@ -207,7 +202,7 @@ def write_xlsx(path: Path, kind: str, rows: list[dict], summary: dict, meta: dic
             f = rs[0]
             branches = sorted({r["branch"] for r in rs if r["branch"]})
             hs.append([_cell(x) for x in (*([f.get("source")] if multi else []), f["name"], f["fqdn"], f["ip"], f["os"], f["linux_release"], f["group"], f["last_connected"], f["activity"], ", ".join(branches), len(rs),
-                                          "; ".join(f"{r['app_name']} {r['app_version']}" for r in rs)[:30000])])
+                                          _cut("; ".join(f"{r['app_name']} {r['app_version']}" for r in rs)))])
         hs.filter(12 if multi else 11)
     ws = bk.sheet("Установки" if kind == "software_hosts" else "Компьютеры")
     ws.widths(*_autosize(columns, rows))

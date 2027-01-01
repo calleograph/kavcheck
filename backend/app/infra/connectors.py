@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -257,6 +258,9 @@ async def fetch_netbox(src, secret: str, c: httpx.AsyncClient) -> list[dict]:
             d = await _get(c, url, headers=h)
             out += d.get("results") or []
             url = d.get("next")
+            if url:                       # из ссылки берётся только путь: токен не уходит на другой адрес или по http
+                u, b = urlsplit(url), urlsplit(base)
+                url = urlunsplit((b.scheme, b.netloc, u.path, u.query, ""))
         return out
     return parse_netbox(await all_of("/api/dcim/devices/"), await all_of("/api/virtualization/virtual-machines/"), await all_of("/api/ipam/ip-addresses/"),
                         await all_of("/api/ipam/prefixes/"), await all_of("/api/ipam/vlans/"), await all_of("/api/dcim/sites/"), await all_of("/api/dcim/racks/"))

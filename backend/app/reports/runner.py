@@ -584,9 +584,8 @@ class Runner:
         return n
 
     async def loop(self) -> None:
-        await self.recover_orphans()
         last_cleanup = utcnow() - timedelta(hours=2)
-        last_orphan = utcnow()
+        last_orphan = utcnow() - timedelta(hours=1)                 # первое восстановление — внутри защищённого цикла: сбой базы при старте не убивает очередь
         while True:
             try:
                 job = await self._claim() if len(self._tasks) < self._cfg.report_concurrency else None        # лишние задания ждут в очереди (видны как «в очереди»), а не занимают «в работе»

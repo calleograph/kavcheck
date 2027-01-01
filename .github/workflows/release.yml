@@ -10,13 +10,18 @@ permissions:
   packages: write
 
 jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
   release:
+    needs: ci        # образы и релиз — только после зелёных проверок этого тега
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Тег, VERSION и CHANGELOG согласованы
         run: test "${GITHUB_REF_NAME}" = "v$(tr -d '[:space:]' < VERSION)" && ./scripts/release.sh check
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - name: Сборка и публикация образов
         env:
@@ -41,7 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with: { fetch-depth: 0, persist-credentials: false }
       - name: Копирование образов релиза с сохранением дайджестов
         if: vars.MIRROR_IMAGE_REPO != ''

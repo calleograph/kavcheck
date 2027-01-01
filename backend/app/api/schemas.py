@@ -1042,12 +1042,3 @@ class TemplateIn(BaseModel):
     kind: str = Field(pattern=r"^(software_hosts|hosts|version_audit|quick_zone|quick_triage|quick_vulns|quick_hosts|quick_protection|quick_events|quick_extvulns|quick_eol|quick_devices|quick_overview|quick_pentest|quick_hunt|quick_bi|quick_hier|quick_ad|quick_adaudit|quick_admin|quick_sessions|quick_inv|quick_employee_protection|quick_detections|quick_catalog)$")
     params: dict
     shared: bool = True
-
-
-class CheckIn(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    selection: ReportParams
-    cve: str | None = Field(default=None, max_length=300)
-    severity: str = Field(default="medium", pattern=r"^(low|medium|high|critical)$")
-    description: str | None = Field(default=None, max_length=4000)
-    comment: str | None = Field(default=None, max_length=4000)

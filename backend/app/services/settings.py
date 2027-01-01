@@ -427,7 +427,6 @@ class HierSettings(_Group):
         return out
 
 
-AD_CATEGORIES = ("user", "admin", "service", "temp", "contractor")
 
 
 class AdClassRule(BaseModel):

@@ -395,3 +395,15 @@ async def test_totp_user_cannot_log_in_with_password_only_without_master_key(cli
     finally:
         app.state.settings_svc.box = box
     assert r.status_code == 503 and r.json()["detail"]["code"] == "totp_unavailable" and "kavcheck_session" not in r.cookies
+
+
+async def test_parallel_guesses_do_not_outrun_the_lockout(client, app, monkeypatch):
+    import asyncio
+
+    from app.auth import service as A
+
+    checked = []
+    real = A.verify_password
+    monkeypatch.setattr(A, "verify_password", lambda h, p: (checked.append(1), real(h, p))[1])
+    rs = await asyncio.gather(*[client.post("/api/v1/auth/login", json={"login": "admin", "password": "wrong-password"}, headers={"Origin": "http://testserver"}) for _ in range(14)])
+    assert len(checked) <= app.state.settings.login_max_failures and 429 in {r.status_code for r in rs}

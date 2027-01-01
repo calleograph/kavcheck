@@ -70,7 +70,7 @@ async def build_bi(client: SourceClient | None, p: dict, ctx: Ctx) -> dict:
         prov = "; ".join(f"«{s.name}» — выгрузка от {R.d(snaps.get(s.id))}" for s in srcs if (bsid is None or s.id == bsid)) or "BI-источники не подключены"
         cond = [{"label": "Вид отчёта", "text": TITLE[view]}, {"label": "Сведения BI", "text": prov}]
         for k, label in (("q", "Поиск"), ("dept", "Подразделение"), ("os", "ОС"), ("filter", "Отбор")):
-            if p.get(k):
+            if p.get(k) and view != "problems":        # «Проблемы защиты» эти отборы не применяют
                 cond.append({"label": label, "text": str(p[k])})
         if view == "problems":
             doc = await _problems(db, p, ctx)

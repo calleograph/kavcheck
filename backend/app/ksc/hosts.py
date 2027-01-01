@@ -1,7 +1,6 @@
 """Компьютеры: активность по tmLastNagentConnected (пороги в сутках), IP из целого числа, путь группы, дистрибутив Linux."""
 from __future__ import annotations
 
-import re
 from datetime import date, datetime, time, timedelta, timezone
 
 from ..netsearch import addresses, parse as parse_query
@@ -58,8 +57,7 @@ def host_row(h: dict, groups: dict[int, dict] | None, now: datetime | None = Non
             "group": group_path(groups, h.get("group_id")) if groups else (h.get("group_name") or ""),
             "last_connected": _utc(h.get("last_connected")), "last_visible": _utc(h.get("last_visible")), "last_info_update": _utc(h.get("last_info_update")),
             "last_av_update": _utc(h.get("last_av_update")), "last_full_scan": _utc(h.get("last_full_scan")),
-            "days_since_connection": days, "activity": status, "active": days is not None and days <= (now_days if (now_days := None) else 1e9),
-            "status_bits": h.get("status_bits"), "online": online(h.get("status_bits")), "rtp_state": h.get("rtp_state"), "is_slave": bool(h.get("is_slave")), "pkg_mgr": {1: "RPM", 2: "dpkg"}.get(h.get("pkg_mgr"), ""),
+            "days_since_connection": days, "activity": status, "status_bits": h.get("status_bits"), "online": online(h.get("status_bits")), "rtp_state": h.get("rtp_state"), "is_slave": bool(h.get("is_slave")), "pkg_mgr": {1: "RPM", 2: "dpkg"}.get(h.get("pkg_mgr"), ""),
             "linux_release": release or "", "created": _utc(h.get("created"))}
 
 
@@ -151,22 +149,6 @@ def releases_sync(session, host_ids: list[int]) -> dict[int, str]:
         for r in session.query(q.RELEASE_PACKAGES.format(ids=q.ids_list(host_ids[k:k + 500])), max_rows=10_000):
             out[int(r["host_id"])] = f"{r['name']} {r['version']}"
     return out
-
-
-def linux_release_label(package: str) -> str:
-    """Понятное имя дистрибутива по версии пакета base-files / *-release (эвристика)."""
-    m = re.search(r"deb(\d+)u", package)
-    if m:
-        return f"Debian {m.group(1)}"
-    m = re.search(r"base-files (\d+)ubuntu", package)
-    if m:
-        return {"10": "Ubuntu 18.04", "11": "Ubuntu 20.04", "12": "Ubuntu 22.04", "13": "Ubuntu 24.04"}.get(m.group(1), "Ubuntu")
-    if "astra" in package:
-        return "Astra Linux"
-    for name in ("centos", "almalinux", "rocky", "oraclelinux", "redhat"):
-        if package.startswith(name):
-            return package
-    return package
 
 
 async def mobile_apps(client, ids: list[int], max_rows: int = 200_000) -> dict[int, list[dict]] | None:

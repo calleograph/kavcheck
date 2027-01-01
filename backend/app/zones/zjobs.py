@@ -28,7 +28,6 @@ from . import snapshot as SN
 from . import zread as ZR
 
 log = logging.getLogger("app.zonecache")
-STALE_JOB = timedelta(minutes=10)
 PROBE_EVERY = timedelta(minutes=15)
 CATCHUP = timedelta(hours=6)
 RETRY_AFTER_FAIL = timedelta(minutes=30)
@@ -122,7 +121,7 @@ class ZoneCache:
             for s in srcs:                                         # источник без подготовленных данных (первый запуск после обновления): рассчитать сразу, не дожидаясь ночи
                 zs = await SN.get_zc(db, s.id)
                 if zs.gen == 0:
-                    failed = (await db.execute(select(ZcJob).where(ZcJob.kind == "all", ZcJob.status == "failed", ZcJob.finished_at >= now - RETRY_AFTER_FAIL))).scalars().first()
+                    failed = (await db.execute(select(ZcJob).where(ZcJob.kind == "all", (ZcJob.status == "failed") | ((ZcJob.status == "done") & (ZcJob.error != "")), ZcJob.finished_at >= now - RETRY_AFTER_FAIL))).scalars().first()
                     if failed is None:
                         await enqueue(db, "all", trigger="initial", by="первый расчёт")
             await db.commit()

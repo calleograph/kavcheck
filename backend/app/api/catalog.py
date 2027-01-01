@@ -28,12 +28,9 @@ from ..services import os_inventory as O
 from ..services.audit import write_audit
 from ..services.sources import deduplicate_sources
 from .schemas import OverrideIn, PreviewIn
+from .vulns import _ksc
 
 router = APIRouter(tags=["catalog"])
-
-
-def _ksc(exc: KscError) -> HTTPException:
-    return HTTPException(status_code=502 if exc.code in ("connect", "auth", "query") else 422, detail={"code": exc.code, "message": exc.message})
 
 
 async def _state(db: AsyncSession, source_id: uuid.UUID) -> dict:

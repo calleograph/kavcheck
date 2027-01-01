@@ -341,7 +341,7 @@ function Mappings() {
         {!items ? <SkelRows rows={3} cols={4} /> : (
           <StaticTable className="table compact"><thead><tr><th>Производитель / продукт</th><th>Действие</th><th>Продукт каталога</th><th className="hide-sm">Кто и когда</th><th><span className="sr-only">Удалить</span></th></tr></thead>
             <tbody>{items.map((m) => <tr key={m.id}><td className="mono">{m.vendor_key || "*"} / {m.product_key}</td><td>{m.action === "map" ? <span className="badge ok">считать</span> : <span className="badge warn">исключить</span>}</td><td className="mono">{m.catalog_key}</td>
-              <td className="small hide-sm">{m.created_by} · {fmt(m.created_at)}</td><td className="actions"><button className="btn mini ghost icon" aria-label="Удалить решение" onClick={async () => { await api.vdb.removeMapping(m.id); void load(); }}><Icon name="trash" size={15} /></button></td></tr>)}
+              <td className="small hide-sm">{m.created_by} · {fmt(m.created_at)}</td><td className="actions"><button className="btn mini ghost icon" aria-label="Удалить решение" onClick={async () => { if (!window.confirm("Удалить решение о сопоставлении?")) return; try { await api.vdb.removeMapping(m.id); void load(); } catch (x) { window.alert((x as Error).message); } }}><Icon name="trash" size={15} /></button></td></tr>)}
               {!items.length && <tr><td colSpan={5}><Empty icon="sliders" title="Решений нет">Сопоставление работает автоматически; добавляйте решения, если находите ложные или пропущенные совпадения.</Empty></td></tr>}</tbody></StaticTable>)}
       </div>
       {toast}

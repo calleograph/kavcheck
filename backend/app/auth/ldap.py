@@ -326,7 +326,6 @@ def authenticate(cfg: LdapConfig, login: str, password: str) -> LdapIdentity:
         _close(svc)
 
 
-_UNAVAILABLE = ("server_unavailable", "tls_error", "service_account_error", "config_error", "search_error")
 
 
 class Directory:

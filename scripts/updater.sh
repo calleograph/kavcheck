@@ -147,7 +147,7 @@ run_action() {
     printf '=== %s: %s — останавливаю процессы обновления ===\n' "$(date '+%F %T')" "$reason" >> "$logf"
     kill -TERM -- "-$pid" 2>/dev/null; sleep 8; kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
     STEP_NAME="восстановление после остановки"; write_status
-    (cd "$REPO_ROOT" && KC_RECOVER_CODE="$reason" timeout 1200 env "${pass[@]}" "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$logf" 2>&1 9>&-)
+    (cd "$REPO_ROOT" && KC_RECOVER_CODE="$reason" timeout "${UPD_TIMEOUT_TOTAL:-5400}" env "${pass[@]}" "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$logf" 2>&1 9>&-)
     rc=124
   else wait "$pid"; rc=$?; fi
   rm -f "$PRIV/.op.pid"; OP_PID=0; FINISHED="$(date +%s)"; EXIT="$rc"; STATE=idle; [ "$rc" -eq 0 ] && RESULT=ok || RESULT=failed
@@ -186,6 +186,10 @@ handle_request() {
   if [ "$action" = restore ]; then [[ "$target" =~ ^[A-Za-z0-9._-]{1,120}\.dump$ ]] || { reject "некорректное имя резервной копии"; return 0; }
   else [[ "$target" =~ ^(v?[0-9]+\.[0-9]+\.[0-9]+)?$ ]] || { reject "некорректная версия"; return 0; }; fi
   REQ="$rid"; BY="$by"; ACTION="$action"; TARGET="$target"; MODE="$mode"
+  # Веб не может поставить выпуск старше установленного (в старых — исправленные уязвимости): для возврата есть «Откат».
+  if [[ "$action" =~ ^(update|helper)$ ]] && [ -n "$target" ]; then
+    [ "$(printf '%s\n%s\n' "${target#v}" "$(installed_version)" | sort -V | tail -1)" = "${target#v}" ] || { reject "версия $target ниже установленной — используйте «Откат»"; return 0; }
+  fi
   if [[ "$action" =~ ^(update|helper|rollback|restore)$ ]] && [ "${UPD_ALLOW_WEB_CHANGES:-1}" != 1 ]; then
     reject "Операция разрешена только из командной строки сервера"; return 0
   fi
@@ -216,7 +220,7 @@ dispatch() {
   opid="$(cat "$PRIV/.op.pid" 2>/dev/null || echo 0)"
   if [ "$opid" -gt 0 ] 2>/dev/null && kill -0 "$opid" 2>/dev/null; then       # операция осталась без наблюдателя: останавливаем и приводим установку в порядок
     kill -TERM -- "-$opid" 2>/dev/null; sleep 8; kill -KILL -- "-$opid" 2>/dev/null
-    (cd "$REPO_ROOT" && KC_RECOVER_CODE=internal timeout 1200 "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$CH/update.log" 2>&1 9>&-)
+    (cd "$REPO_ROOT" && KC_RECOVER_CODE=internal timeout "${UPD_TIMEOUT_TOTAL:-5400}" "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$CH/update.log" 2>&1 9>&-)
   fi
   rm -f "$PRIV/.op.pid" "$PRIV/.request.running"; OP_PID=0
   report_write failed "обработка запроса" "$(version_file_read)" "?" "Внутренняя ошибка помощника при выполнении запроса (${msg:-код $rc}). Служба продолжает работать: повторите действие. Подробности: journalctl -u $UNIT -n 100" internal
@@ -244,7 +248,7 @@ cmd_run() {
   STATE=recovering; ACTION=recover; STEP_NAME="проверка после запуска"; write_status
   if [ -f "$(marker_file)" ]; then
     : >> "$CH/update.log"; printf '=== %s: найдено прерванное обновление, помощник проверяет состояние ===\n' "$(date '+%F %T')" >> "$CH/update.log"
-    timeout 1200 "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$CH/update.log" 2>&1 9>&-
+    timeout "${UPD_TIMEOUT_TOTAL:-5400}" "$REPO_ROOT/scripts/recover.sh" --env "$ENV_FILE" >>"$CH/update.log" 2>&1 9>&-
   fi
   STATE=idle; ACTION=""; STEP_NAME=""; write_status; backups_json 2>/dev/null || true
   local last_check=0 last_system=0 last_cont=0 last_dirs=0 now self; self="$(sha256sum "$REPO_ROOT/scripts/updater.sh" 2>/dev/null | cut -d' ' -f1)"

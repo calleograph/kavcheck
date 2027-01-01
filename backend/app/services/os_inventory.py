@@ -18,7 +18,6 @@ from .catalog_filters import Count, Text
 Platform = Literal["", "windows", "linux", "other"]
 ReleaseSort = Literal["name", "version", "build", "platform", "computers"]
 HostSort = Literal["name", "ip", "group", "source", "last_connected"]
-OsSort = Literal["name", "version", "build", "platform", "computers", "ip", "group", "source", "last_connected"]
 
 
 class OsFilters(BaseModel):

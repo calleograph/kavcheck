@@ -22,12 +22,9 @@ from ..ksc.grouping import Rule
 from ..models import GroupingRule, KscSource
 from ..services.sources import deduplicate_sources
 from .schemas import CalendarDate, ReportParams
+from .vulns import _ksc
 
 router = APIRouter(prefix="/software", tags=["software"])
-
-
-def _ksc(exc: KscError) -> HTTPException:
-    return HTTPException(status_code=502 if exc.code in ("connect", "auth", "query") else 422, detail={"code": exc.code, "message": exc.message})
 
 
 async def load_rule(db: AsyncSession, key: str) -> Rule:

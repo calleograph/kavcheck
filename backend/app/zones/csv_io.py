@@ -18,7 +18,6 @@ from .match import KIND_TITLE, RuleError, ZoneDef, ZoneIndex, normalize_rule, pa
 MAX_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 20000
 MODES = ("add_update", "add_only", "replace")
-MODE_TITLE = {"add_update": "Добавить новые и обновить существующие", "add_only": "Только добавить новые", "replace": "Полная замена (опасно)"}
 
 COLUMNS = ["Идентификатор зоны", "Зона", "Описание", "Назначение", "Приоритет", "Тип признака", "Значение признака", "Комментарий к признаку",
            "Ответственный", "Должность", "Email", "Роль получателя", "Рассылка"]
@@ -208,13 +207,13 @@ def parse(data: bytes) -> Parsed:
                 _err(out.errors, line_no, str(e), "Значение признака")
                 continue
         elif r.note and not (r.email or r.contact):
-            _err(out.warnings, line_no, "Комментарий к признаку без значения — строка пропущена", "Комментарий к признаку")
+            _err(out.warnings, line_no, "Комментарий к признаку без значения — комментарий не сохранён", "Комментарий к признаку")
         if r.email:
             if not valid_email(r.email):
                 _err(out.errors, line_no, f"Адрес электронной почты «{r.email}» записан неверно", "Email")
                 continue
         elif r.contact or r.position:
-            _err(out.warnings, line_no, "Указан ответственный без адреса электронной почты: получателем он не станет, строка пропущена", "Email")
+            _err(out.warnings, line_no, "Указан ответственный без адреса электронной почты: получателем он не станет", "Email")
             r.contact = r.position = ""
         out.rows.append(r)
     return out

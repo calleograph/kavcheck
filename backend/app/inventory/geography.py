@@ -43,7 +43,6 @@ GEO_REASONS = {
     "unobserved": "Нет сетевого наблюдения",
     "pending": "Причина появится после обработки снимка",
 }
-POINT_REASONS = ("site_point", "egress_point")
 RULE_REFS = {"source_id": KscSource, "infra_source_id": InfraSource, "site_id": InvLocation, "location_id": InvLocation,
              "branch_id": InvRef, "dept_id": InvRef, "type_id": InvRef, "resp_id": InvPerson, "zone_id": Zone}
 PROPOSAL_FIELDS = ("location_id", "dept_id", "branch_id", "resp_id", "zone_id")

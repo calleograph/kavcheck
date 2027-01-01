@@ -384,7 +384,7 @@ function HostDrawer({ ctx, zid, sid, hid, section, severity, onClose, onTriage, 
         <div className="host-card-head">
           {h.zones_info.length ? h.zones_info.map((z) => <span key={z.id} className="zone-chip">{z.name}{z.contacts.length ? ` · ${z.contacts.map((c) => c.name || c.email).slice(0, 2).join(", ")}` : ""}</span>) : <span className="zone-chip warn">Без ответственного</span>}
           {h.zone_conflict && <span className="zone-chip warn" title={h.candidates.map((c) => c.name).join(", ")}>подходит зонам: {h.candidates.map((c) => c.name).join(", ")}</span>}
-          <span className="muted small">Подключение к KSC: {fmt(h.last_connected)} · группа KSC: {h.group || "—"} · источник: {h.source}</span>
+          <span className="muted small">Подключение к KSC: {fmt(h.last_connected)} · группа KSC: {h.group || "—"}{h.source && <> · источник: {h.source}</>}</span>
         </div>
         <div className="row wrap"><p className="small">{h.summary}.</p><div className="spacer" />
           {ctx.me.user.role !== "viewer" && <ReportButton onClick={() => setReport(true)} title={`Состояние и обнаружения · ${h.name}`} />}</div>

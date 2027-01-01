@@ -10,7 +10,7 @@ from datetime import datetime
 from functools import reduce
 from operator import add
 
-from sqlalchemy import and_, case, delete, exists, func, literal, or_, select
+from sqlalchemy import and_, case, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .. import search as msearch
@@ -411,12 +411,6 @@ async def source_states(db: AsyncSession, sids: list[uuid.UUID] | None = None) -
     return out
 
 
-async def dashboard_payload(db: AsyncSession, zone_id: str, sids: list[uuid.UUID] | None, *, default_days: int, zone_days: dict[str, int]) -> dict:
-    st = (await group_stats(db, sids=sids, zone_id=zone_id, default_days=default_days, zone_days=zone_days)).get(zone_id) or _empty_stats()
-    cc = (await conflict_counts(db, sids)).get(zone_id, (0, 0))
-    return {"stats": st, "conflicts": cc[1], "hosts_all": cc[0]}
-
-
 def _empty_stats() -> dict:
     z = {"total": 0, "in_scope": 0, "inactive": 0, "active": 0, "online": 0, "offline": 0, "online_unknown": 0, "critical": 0, "other_vulns": 0, "any_vulns": 0, "protection": 0, "potential": 0, "ok": 0,
          "state": {k: 0 for k in D.STATE_ORDER}, "severity": {"critical": 0, "high": 0, "warning": 0, "none": 0}, "vulns": {"critical": 0, "high": 0, "warning": 0},
@@ -506,7 +500,3 @@ async def refresh_top(sm: async_sessionmaker, zone_ids: list[str] | None, *, def
 
 async def read_dashboard(db: AsyncSession, zone_id: str) -> ZcDashboard | None:
     return await db.get(ZcDashboard, (zone_id, "default"))
-
-
-async def drop_dashboards(db: AsyncSession, keep: set[str]) -> None:
-    await db.execute(delete(ZcDashboard).where(ZcDashboard.zone_id.notin_(keep | {UNASSIGNED})))

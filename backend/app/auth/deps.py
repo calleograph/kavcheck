@@ -71,10 +71,6 @@ class SessionUser:
                    frozenset(str(x) for x in (u.source_ids or [])), s.current_source_id, bool(s.must_totp), s.second_factor)
 
 
-def get_settings_dep(request: Request) -> Settings:
-    return request.app.state.settings
-
-
 async def get_db(request: Request):
     async with request.app.state.session_maker() as session:
         yield session

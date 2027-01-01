@@ -59,7 +59,7 @@ export function ConfirmDialog({ title, body, confirmLabel, typed, danger = true,
   return (
     <Modal title={title} guard={false} onClose={busy ? () => undefined : onClose}
       footer={<><button className="btn ghost" onClick={onClose} disabled={busy}>Отмена</button>
-        <button className={`btn ${danger ? "danger" : "primary"}`} onClick={go} aria-busy={busy} disabled={typed !== undefined && word.trim().toLowerCase() !== typed.toLowerCase()}><span>{confirmLabel}</span></button></>}>
+        <button className={`btn ${danger ? "danger" : "primary"}`} onClick={go} aria-busy={busy} disabled={busy || typed !== undefined && word.trim().toLowerCase() !== typed.toLowerCase()}><span>{confirmLabel}</span></button></>}>
       <div className="muted">{body}</div>
       {typed && <label>Для подтверждения введите «{typed}»<input value={word} onChange={(e) => setWord(e.target.value)} autoFocus autoComplete="off" /></label>}
       {err && <div className="alert error" role="alert"><Icon name="alert" /><div className="alert-body">{err}</div></div>}

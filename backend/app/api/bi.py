@@ -626,13 +626,14 @@ async def ksc_users(q: str = Query("", max_length=200), all_os: bool = False, so
                     su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):
     """Пользователи KSC по накопленным наблюдениям (только источники, доступные пользователю)."""
     sids = [s.id for s in deduplicate_sources(srcs)[0]] if source_id is None else [s.id for s in srcs if s.id == source_id]
-    if person_q and not pd(su):
+    see_bi = su.is_analyst and (su.is_admin or su.all_sources)        # сведения о сотруднике — те же права, что и у раздела людей
+    if person_q and not see_bi:
         raise HTTPException(status_code=403, detail="Отбор по сотрудникам BI недоступен для этой роли")
-    if sort == "bi" and not pd(su):
+    if sort == "bi" and not see_bi:
         raise HTTPException(status_code=403, detail="Сортировка по сотрудникам BI недоступна для этой роли")
     out = await R.ksc_users(db, sids, q=q, all_os=all_os, offset=offset, limit=limit, host_q=host_q, person_q=person_q,
                              hosts_min=hosts_min, hosts_max=hosts_max, session_from=session_from, session_to=session_to, in_session=in_session, sort=sort, desc=desc)
-    if not pd(su):
+    if not see_bi:
         for it in out["items"]:
             it["bi_person"] = None
     return out

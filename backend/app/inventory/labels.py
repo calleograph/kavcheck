@@ -96,7 +96,7 @@ def render_pdf(labels: list[Label], cfg: InventorySettings) -> bytes:
                 words, first = text.split(), ""
                 while words and stringWidth((first + " " + words[0]).strip(), font, size) <= tw:
                     first = (first + " " + words.pop(0)).strip()
-                parts = [first or text, " ".join(words)] if words else [text]
+                parts = [first, " ".join(words)] if first and words else [text]
             for part in parts:
                 if y - size < y0 + pad + code_h:
                     break

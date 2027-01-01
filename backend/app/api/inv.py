@@ -654,9 +654,10 @@ async def link(aid: int, body: LinkBody, ix: Ix = Depends(inv_ctx), db: AsyncSes
         h = await zc_host(db, body.source_id, body.host_id)
         a.ksc_source_id, a.ksc_host_id, a.ksc_link, a.linked_at = body.source_id, body.host_id, "confirmed", utcnow()
         a.ksc_name = (h.name if h else "")[:300]
+        ch = [{"f": "ksc", "label": "Компьютер KSC", "old": old, "new": f"{a.ksc_name} ({body.host_id})"}]
         if h is not None and not a.hostname:
             a.hostname = h.name.split(".")[0].lower()[:255]
-        ch = [{"f": "ksc", "label": "Компьютер KSC", "old": old, "new": f"{a.ksc_name} ({body.host_id})"}]
+            ch.append({"f": "hostname", "label": "Имя компьютера", "old": "", "new": a.hostname})
     await C.record(db, a, "link", ch, ix.su.display_name, comment=body.comment)
     audit(db, ix, "asset.link", a.inv_no, {"source": str(body.source_id) if body.source_id else None, "host": body.host_id})
     await db.commit()

@@ -557,7 +557,7 @@ async def ksc_users(db: AsyncSession, sids: list[uuid.UUID], *, q: str = "", all
                 group.append(name)                 # совпадающее имя не объединяет устройства разных источников
     bi_by = {}
     if rows:
-        for p in (await db.execute(select(BiPerson).where(or_(*(func.lower(BiPerson.email).like(re.sub(r"[\\\\%_]", lambda m: "\\" + m.group(), r.login) + "@%", escape="\\") for r in rows))).order_by(BiPerson.id))).scalars():
+        for p in (await db.execute(select(BiPerson).where(BiPerson.present.is_(True), or_(*(func.lower(BiPerson.email).like(re.sub(r"[\\\\%_]", lambda m: "\\" + m.group(), r.login) + "@%", escape="\\") for r in rows))).order_by(BiPerson.id))).scalars():
             bi_by.setdefault(p.email.split("@", 1)[0].lower(), p)
     return {"total": total, "items": [{"login": r.login, "domain": r.domain, "hosts": int(r.hosts), "host_names": names[(r.login, r.domain)], "last_session_at": r.last_session_at, "now": bool(r.now),
                                        "bi_person": ({"id": bi_by[r.login].id, "name": bi_by[r.login].full_name, "department": bi_by[r.login].department} if r.login in bi_by else None)} for r in rows],

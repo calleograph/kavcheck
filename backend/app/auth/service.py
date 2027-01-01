@@ -112,6 +112,17 @@ class AuthService:
         await db.commit()
         return n
 
+    async def _take_attempt(self, db: AsyncSession, key: str) -> None:
+        """Попытка считается ДО проверки пароля: иначе пачка одновременных запросов проверяется вся, а лимит срабатывает после."""
+        if await self._record_failure(db, key) is None:
+            await self._check_throttle(db, key)
+
+    async def _return_attempt(self, db: AsyncSession, key: str) -> None:
+        """Проверка не состоялась (каталог недоступен, учётная запись отключена) — это не неверный пароль."""
+        await db.execute(update(LoginFailure).where(LoginFailure.key == _h(key), LoginFailure.count > 0).values(count=LoginFailure.count - 1)
+                         .execution_options(synchronize_session=False))
+        await db.commit()
+
     async def _record_success(self, db: AsyncSession, key: str) -> None:
         row = await db.get(LoginFailure, _h(key))
         if row:
@@ -126,25 +137,25 @@ class AuthService:
             raise AuthError("invalid_credentials", reason="bad_login_format")
         norm = login.split("\\")[-1].split("@")[0].lower()
         key = norm                                      # счётчик неудач — по логину без домена: «a\\jsmith», «b\\jsmith» не обходят блокировку для jsmith
-        await self._check_throttle(db, key)
+        await self._take_attempt(db, key)
         local = (await db.execute(select(User).where(User.auth_source == "local", func.lower(User.username) == norm))).scalar_one_or_none()
         if local is not None and local.password_hash and "\\" not in login and "@" not in login and not domain:
             if verify_password(local.password_hash, password):
                 if not local.is_active:
+                    await self._return_attempt(db, key)
                     raise AuthError("account_disabled", reason="local_disabled", detail="локальная учётная запись отключена в KAV Checker")
                 await self._record_success(db, key)
                 return await self.second_factor(db, local, groups=[])
-            await self._record_failure(db, key)
             raise AuthError("invalid_credentials", reason="local_bad_password", detail="локальная учётная запись: пароль не подошёл")
         directory = await self._ldap.directory(db)
         if not directory.configs:
-            await self._record_failure(db, key)
             raise AuthError("invalid_credentials" if local is None else "not_configured", reason="ldap_not_configured")
         try:
             ident = await asyncio.to_thread(directory.authenticate, login, password, domain)
         except ldapmod.LdapError as exc:
+            if exc.code not in ("invalid_credentials", "user_not_found", "ambiguous_user", "bad_login"):
+                await self._return_attempt(db, key)
             if exc.code in ("invalid_credentials", "user_not_found", "ambiguous_user", "bad_login"):
-                await self._record_failure(db, key)
                 raise AuthError.from_ldap("invalid_credentials", exc) from None
             if exc.code in ("choose_domain", "unknown_domain"):
                 raise AuthError.from_ldap("choose_domain", exc) from None
@@ -284,7 +295,7 @@ class AuthService:
         """Повторное подтверждение пароля вошедшего пользователя (включение и отключение 2FA, сброс администратором)."""
         if not password or len(password) > 512:
             return False
-        await self._check_throttle(db, user.username)
+        await self._take_attempt(db, user.username)
         ok = False
         if user.auth_source == "local":
             ok = bool(user.password_hash and verify_password(user.password_hash, password))
@@ -296,6 +307,6 @@ class AuthService:
                 ok = ident.guid == user.ldap_guid
             except ldapmod.LdapError:
                 ok = False
-        if not ok:
-            await self._record_failure(db, user.username)
+        if ok:
+            await self._record_success(db, user.username)
         return ok

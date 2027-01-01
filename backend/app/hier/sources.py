@@ -118,7 +118,7 @@ def read_ldap(cfg: L.LdapConfig, extra_filter: str = "", progress=None) -> Colle
         if code == 4:                                                                # сервер оборвал выдачу по лимиту: неполную выгрузку публиковать нельзя
             raise SourceError(f"Каталог вернул не все записи: сервер ограничил размер ответа (получено {len(by_dn)}). Увеличьте лимит выдачи для сервисной учётной записи "
                               "(в Active Directory — политика LDAP MaxResultSetSize, по умолчанию 262144) либо сузьте Base DN и фильтр.")
-        if code not in (0, None) and not pending:
+        if code not in (0, None):
             raise SourceError({10: f"Base DN «{cfg.base_dn}» обслуживает другой сервер: укажите контроллер этого домена.", 32: f"Base DN «{cfg.base_dn}» не найден в каталоге.",
                                50: "У сервисной учётной записи нет прав на чтение каталога."}.get(code, f"Каталог вернул ошибку: {res.get('description') or code}"))
         unknown = {m.lower(): m for _r, m in pending if m and m.lower() not in by_dn}

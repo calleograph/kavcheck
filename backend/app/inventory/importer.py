@@ -189,7 +189,10 @@ class Resolver:
         stmt = select(InvRef.id).where(InvRef.kind == kind, ieq(InvRef.name, name))
         if kind == "model" and parent:
             stmt = stmt.where(InvRef.parent_id == parent)
-        rid = (await self.db.execute(stmt.limit(1))).scalar_one_or_none()
+        found = (await self.db.execute(stmt.limit(2))).scalars().all()
+        if kind == "model" and not parent and len(found) > 1:
+            raise ValueError(f"Модель «{name}» есть у нескольких производителей: укажите производителя")
+        rid = found[0] if found else None
         if rid is None and self.create and kind not in ("type", "status"):              # классы типов и состояния статусов задаёт администратор
             if kind == "model" and not parent:
                 raise ValueError(f"Модель «{name}»: укажите производителя")

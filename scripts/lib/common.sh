@@ -242,7 +242,27 @@ CHECK_KEY
 
 # restore_db_exact ДАМП [ВИД] — точный возврат внутренней базы к копии: текущая база не удаляется, а переименовывается (<имя>_<вид>_<время>, вид по умолчанию failed),
 # создаётся пустая база и в неё восстанавливается копия; при ошибке прежняя база возвращается на место.
+# Точка отката записывается только после успешного обновления (из метки): неудачное обновление не должно затирать прежнюю.
+save_rollback_point() {
+  local kv
+  for kv in version:old_ver commit:old_commit tag:old_tag head:prev_head start:start_head repo:old_repo; do state_set "previous_${kv%%:*}" "$(marker_get "${kv#*:}")"; done
+}
+# Долгие pg_dump и pg_restore молчат, а помощник останавливает операцию без вывода: раз в минуту сообщаем, что работа идёт (общий тайм-аут остаётся).
+heartbeat_start() { ( while sleep "${KC_HEARTBEAT_S:-60}"; do echo "  … $1: выполняется"; done ) 8>&- 9>&- & HEARTBEAT_PID=$!; }
+heartbeat_stop() { [ -n "${HEARTBEAT_PID:-}" ] && { kill "$HEARTBEAT_PID"; wait "$HEARTBEAT_PID"; } 2>/dev/null; HEARTBEAT_PID=""; return 0; }
+# Сигнал посреди восстановления: недовосстановленная база отодвигается, прежняя получает своё имя.
+restore_abort() {
+  trap '' TERM INT HUP; heartbeat_stop
+  local db="$POSTGRES_DB" keep="$1" part="${POSTGRES_DB}_failed_$(date +%Y%m%d%H%M%S)9" q='psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -tAc'
+  part="${part%9}"; [ "$part" != "$keep" ] || part="${part}_part"
+  dc exec -T postgres sh -c "$q \"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()\"" >/dev/null 2>&1
+  dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$db\" RENAME TO \"$part\"'" >/dev/null 2>&1
+  if dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$keep\" RENAME TO \"$db\"'" >/dev/null 2>&1; then action_log "восстановление прервано — прежняя база возвращена"
+  else action_log "восстановление прервано, прежнюю базу вернуть не удалось: проверьте в PostgreSQL базы $keep и $db"; fi
+  exit 143
+}
 restore_db_exact() {
+  dc up -d postgres >/dev/null 2>&1; wait_healthy 120 postgres || return 1          # после перезагрузки сервера база может ещё подниматься
   backup_key_matches "$1" && restore_verified_db "$@" 7<"$1"
 }
 
@@ -255,9 +275,16 @@ restore_verified_db() {
   local q='psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -tAc'
   dc exec -T postgres sh -c "$q \"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()\"" >/dev/null 2>&1
   dc exec -T postgres sh -c "$q 'ALTER DATABASE \"$db\" RENAME TO \"$keep\"'" >/dev/null || { warn "Не удалось отложить текущую базу — восстановление не начато"; return 1; }
+  trap "restore_abort '$keep'" TERM INT HUP
+  heartbeat_start "восстановление базы"
+  local restored=0
   if dc exec -T postgres sh -c "$q 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'" >/dev/null &&
       dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$db" --no-owner --exit-on-error <&7 &&
       { [ "${3:-}" != migrate ] || dc run --rm --no-deps backend alembic upgrade head >/dev/null; }; then
+    restored=1
+  fi
+  heartbeat_stop; trap guard_term TERM INT HUP
+  if [ "$restored" = 1 ]; then
     action_log "база восстановлена из копии $(basename "$bk"); прежняя база сохранена как $keep"
     return 0
   fi

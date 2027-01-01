@@ -27,7 +27,7 @@ from ..ksc import protection as P
 from ..ksc import queries as q
 from ..ksc import vulns as V
 from ..ksc.driver import KscError
-from ..models import KscSource, VdbAnalysis, Zone, ZcDashboard, ZcDetection, ZcHost, ZcHostZone, ZcSource, utcnow
+from ..models import KscSource, VdbAnalysis, VulnTriage, Zone, ZcDetection, ZcHost, ZcHostZone, ZcSource, utcnow
 from ..reports import quick
 from ..reports.quick_ext import ext_meta, ext_row
 from ..reports.quick import SEV_RU
@@ -281,6 +281,7 @@ async def build_source(bc: BuildCtx, src: KscSource, *, hosts: set[int] | None =
         groups = await H.groups_map(client)
         where = "h.bIsSlaveServer = 0" if excl else "1 = 1"
         ids = sorted(int(r["host_id"]) for r in await client.run(q.HOST_IDS.format(where=where), max_rows=2_000_000))
+        tindex.live = set(ids)
         if partial:
             ids = [i for i in ids if i in hosts]
         n_hosts = len(ids)
@@ -424,6 +425,10 @@ async def build_source(bc: BuildCtx, src: KscSource, *, hosts: set[int] | None =
             if (le := CURRENT.get()) is not None and le.kind == "zonecache":
                 await le.fence(db)                       # аренда перехвачена — поколение не подменяется (иначе два расчёта чистят друг друга)
             await db.commit()
+        async with bc.sm() as db:                           # решения, принятые во время расчёта: он читал их в начале
+            late = set((await db.execute(select(VulnTriage.vuln_key).where(VulnTriage.source_id == sid, VulnTriage.updated_at >= started))).scalars())
+        if late:
+            await retriage(bc.sm, sid, late)
         if not partial and cur:
             purge_later(bc.sm, sid, cur)
         return {"hosts": n_hosts, "detections": total_det, "ext": ext_total, "agg_only": agg_only, "seconds": round(time.monotonic() - t0, 1), "stamp": stamp_now, "started": started,
@@ -542,14 +547,6 @@ async def purge_gen(sm: async_sessionmaker, sid, gen: int) -> None:
         await db.commit()
 
 
-async def drop_zone(sm: async_sessionmaker, zone_id: str) -> None:
-    """Удалённая зона: принадлежность и сводка убираются сразу; строки компьютеров остаются (они принадлежат источнику)."""
-    async with sm() as db:
-        await db.execute(delete(ZcHostZone).where(ZcHostZone.zone_id == zone_id))
-        await db.execute(delete(ZcDashboard).where(ZcDashboard.zone_id == zone_id))
-        await db.commit()
-
-
 async def recompute_membership(bc: BuildCtx, src: KscSource) -> int:
     """Пересчитать принадлежность компьютеров зонам по сохранённым данным (без обращения к KSC): после изменения правил зон или закреплений."""
     sid = src.id
@@ -581,12 +578,6 @@ async def recompute_membership(bc: BuildCtx, src: KscSource) -> int:
             n += len(recs)
         await bc.res.breathe("пересчёт состава зон")
     return n
-
-
-async def total_rows(db: AsyncSession, sid, gen: int) -> tuple[int, int]:
-    h = (await db.execute(select(func.count()).select_from(ZcHost).where(ZcHost.source_id == sid, ZcHost.gen == gen))).scalar_one()
-    d = (await db.execute(select(func.count()).select_from(ZcDetection).where(ZcDetection.source_id == sid, ZcDetection.gen == gen))).scalar_one()
-    return int(h), int(d)
 
 
 # ------------------------------------------------------------------------------------------------ решения по уязвимостям и итоги
@@ -643,6 +634,7 @@ async def retriage(sm: async_sessionmaker, sid, keys: set[str] | None = None) ->
         if not gen:
             return 0
         tindex = await T.load(db, sid, utcnow())
+        tindex.live = set((await db.execute(select(ZcHost.host_id).where(ZcHost.source_id == sid, ZcHost.gen == gen))).scalars())
     last = 0
     klist = sorted({k.upper() for k in keys}) if keys else None
     while True:

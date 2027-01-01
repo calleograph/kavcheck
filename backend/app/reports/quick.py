@@ -453,7 +453,9 @@ async def build_hosts(client: SourceClient, p: dict, ctx: Ctx) -> dict:
         return await build_hosts_all(p, ctx)
     from ..ksc import hardware as HW  # noqa: PLC0415
 
-    ids = [int(i) for i in p.get("host_ids") or []][:500]
+    ids = [int(i) for i in p.get("host_ids") or []]
+    if len(ids) > 500:
+        raise KscError("too_many_rows", "Выбрано больше 500 компьютеров: уточните выбор.")
     by_filter = not ids
     if by_filter:
         ids = await _hosts_by_filter(client, p, ctx)

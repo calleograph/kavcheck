@@ -1,9 +1,8 @@
 /** Общие элементы раздела «Инвентаризация»: контекст (справочники, права), выбор значения справочника, сотрудника, местоположения, учётной единицы, поле дополнительного свойства, метки состояний. */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
 import type { ApiError } from "../../api";
 import { Icon } from "../../components/Icons";
-import { inv, type Asset, type BiCandidate, type Loc, type Meta, type Perm, type Person, type Prop, type Ref } from "./invApi";
+import { inv, type Asset, type BiCandidate, type Loc, type Meta, type Perm, type Person, type Prop } from "./invApi";
 
 export interface InvCtxValue { meta: Meta; reload: () => void; can: (p: Perm) => boolean; isAdmin: boolean; role: string; locs: Loc[] | null; reloadLocs: () => void; activityDays: number; workplacesAccess: boolean | null }
 export const InvCtx = createContext<InvCtxValue | null>(null);
@@ -181,9 +180,7 @@ export function Kv({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="kv pairs">{rows.filter(([, v]) => v !== null && v !== undefined && v !== "" && v !== false).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
 }
 
-export const assetLink = (a: { id: number; inv_no: string }) => <Link to={`/inventory/assets/${a.id}`} className="mono">{a.inv_no}</Link>;
 export const shortLabel = (a: Pick<Asset, "label" | "inv_no">) => a.label.replace(` (${a.inv_no})`, "");
-export const refName = (refs: Ref[], id: number | null | undefined) => refs.find((r) => r.id === id)?.name ?? "";
 
 /** Путь местоположения в списках: последнее звено крупно, два предыдущих — подписью (полный путь — во всплывающей подсказке). */
 export function LocCell({ path, detail }: { path: string; detail?: string }) {

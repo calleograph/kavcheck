@@ -205,9 +205,12 @@ def read_domain(cfg: LdapConfig, *, extra_filter: str = "", admin_groups: list[s
         for dc in out.dcs:
             progress(f"последний вход: {dc}")
             try:
-                part, _t = C.run_search(replace(cfg, host=dc), cfg.base_dn, f"(&{base_flt}{extra_filter})", ["objectGUID", "lastLogon"], max_n=MAX_USERS, page=1000, time_limit=600)
+                part, cut = C.run_search(replace(cfg, host=dc), cfg.base_dn, f"(&{base_flt}{extra_filter})", ["objectGUID", "lastLogon"], max_n=MAX_USERS, page=1000, time_limit=600)
             except LdapError as exc:
                 out.notes.append(f"Контроллер {dc}: lastLogon не прочитан ({exc.message})")
+                continue
+            if cut:                                          # неполный ответ: контроллер не считается прочитанным
+                out.notes.append(f"Контроллер {dc}: lastLogon прочитан не для всех записей")
                 continue
             out.dc_ok.append(dc)
             for e in part:

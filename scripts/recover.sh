@@ -17,6 +17,7 @@ recover_update
 case "$RECOVER_RESULT" in
   finalized)
     run_ver="$(curl -fsS -m 15 "http://${WEB_BIND_ADDR:-127.0.0.1}:${WEB_PORT:-8080}/api/v1/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+    save_rollback_point
     state_set current_version "${run_ver:-$NEW_VER}"; state_set current_tag "$(marker_get target)"; state_set result recovered_ok
     history_append update recovered "$OLD_VER" "$NEW_VER" "$STAGE"
     report_write recovered "восстановление после прерывания" "$OLD_VER" "$NEW_VER" "$RECOVER_ADVICE" "${KC_RECOVER_CODE:-interrupted}"

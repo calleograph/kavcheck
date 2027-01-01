@@ -233,7 +233,10 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         general = await request.app.state.settings_svc.get(db, "general")
         ctx = quick.Ctx(source_name="Компьютеры", activity_days=int(general.activity_days), sm=request.app.state.session_maker,
                         source_ids=[s.id for s in srcs], light=True)
-        doc = await quick.build(body.kind, None, params, ctx)
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)
+        except KscError as exc:
+            raise _ksc(exc) from None
         total = doc.pop("selection_total")
         out = _answer(doc, ctx.now)
         out.update(total=total, preview_rows=len(out["items"]))
@@ -472,7 +475,10 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
             raise HTTPException(status_code=422, detail=str(exc)) from None
         params = validate_params(body.kind, body.params)
         ctx = quick.Ctx(source_name=chosen[0].name, activity_days=0, sm=request.app.state.session_maker, source_id=chosen[0].id, light=True)
-        doc = await quick.build(body.kind, None, params, ctx)
+        try:
+            doc = await quick.build(body.kind, None, params, ctx)
+        except KscError as exc:
+            raise _ksc(exc) from None
         total = doc.pop("selection_total")
         answer = _answer(doc, ctx.now)
         answer["total"] = answer["doc"]["tables"][0]["n"] = total

@@ -75,7 +75,12 @@ function DeviceList({ ctx }: { ctx: Ctx }) {
   const [sort, setSort] = useKept("dev.sort", "name"); const [desc, setDesc] = useKept("dev.desc", false);
   const [status, setStatus] = useState<DevicesStatus | null>(null); const [toast, show] = useToast(); const [report, setReport] = useState(false);
   useEffect(() => { const t = window.setTimeout(() => setApplied(q), 400); return () => window.clearTimeout(t); }, [q]);
-  useEffect(() => { if (ctx.current) api.devices.status().then(setStatus).catch(() => setStatus(null)); }, [ctx.current, ctx.all]);
+  useEffect(() => {
+    let live = true;                       // ответ по прежнему источнику не должен перекрыть новый
+    setStatus(null);
+    if (ctx.current) api.devices.status().then((s) => { if (live) setStatus(s); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [ctx.current, ctx.all]);
   const list = useInfinite<DeviceRow>(`dev:${ctx.current?.id}:${ctx.all}`, [applied, zone, eol, osq, uq, srcId, all, service, sort, desc, columns],
     (offset, limit) => api.devices.list({ ...columns, q: applied, zone, eol, os: osq, user: uq, source_id: ctx.all ? srcId : "", all_hosts: all || undefined, show_service: service || undefined, sort, desc, offset, limit }), 50, { snapshotKey: "snapshot" });
   const extra = list.extra as { limits?: string; not_ready?: string[]; stale_sources?: string[] } | null;

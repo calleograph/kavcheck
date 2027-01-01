@@ -145,11 +145,13 @@ async def license_card(lid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession = D
         raise HTTPException(status_code=404, detail="Лицензия не найдена")
     refs, people, assigned = await _ctx(db, [lc])
     rows = (await db.execute(select(InvLicAssign).where(InvLicAssign.license_id == lid).order_by(InvLicAssign.at.desc()))).scalars().all()
-    assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_({r.asset_id for r in rows} - {None})))).scalars()} if rows else {}
+    af = ix.acc.asset_filter()
+    st = select(InvAsset).where(InvAsset.id.in_({r.asset_id for r in rows} - {None}))
+    assets = {a.id: a for a in (await db.execute(st if af is None else st.where(af))).scalars()} if rows else {}
     ppl = dict((await db.execute(select(InvPerson.id, InvPerson.name).where(InvPerson.id.in_({r.person_id for r in rows} - {None})))).all()) if rows else {}
     files = (await db.execute(select(InvFile.id, InvFile.name, InvFile.size, InvFile.at, InvFile.by).where(InvFile.owner == "license", InvFile.owner_id == lid))).all()
     return {**lic_out(lc, refs, people, assigned.get(lc.id, 0), ix.cfg),
-            "assignments": [{"id": r.id, "asset_id": r.asset_id, "asset": f"{assets[r.asset_id].name or assets[r.asset_id].hostname} ({assets[r.asset_id].inv_no})" if r.asset_id in assets else "",
+            "assignments": [{"id": r.id, "asset_id": r.asset_id, "asset": f"{assets[r.asset_id].name or assets[r.asset_id].hostname} ({assets[r.asset_id].inv_no})" if r.asset_id in assets else "вне вашей области учёта" if r.asset_id else "",
                              "ksc": bool(r.asset_id in assets and assets[r.asset_id].ksc_host_id), "person_id": r.person_id, "person": ppl.get(r.person_id, ""), "at": C._iso(r.at), "by": r.by, "note": r.note}
                             for r in rows],
             "files": [{"id": i, "name": nm, "size": sz, "at": C._iso(at), "by": by} for i, nm, sz, at, by in files], "usage": lc.usage or {}, "can_key": ix.acc.can("keys")}
@@ -185,7 +187,10 @@ async def license_installs(lid: int, request: Request, ix: Ix = Depends(inv_ctx)
                 k = (str(s.id), int(r["host_id"]))
                 items.setdefault(k, {"source_id": k[0], "source": s.name, "host_id": k[1], "name": r.get("name") or "", "product": r.get("product") or "", "version": r.get("version") or "",
                                      "assigned": k in assigned_hosts})
-    linked = {(str(s), h): (aid, no) for aid, no, s, h in (await db.execute(select(InvAsset.id, InvAsset.inv_no, InvAsset.ksc_source_id, InvAsset.ksc_host_id).where(InvAsset.ksc_host_id.in_([k[1] for k in items])))).all()} if items else {}
+    st = select(InvAsset.id, InvAsset.inv_no, InvAsset.ksc_source_id, InvAsset.ksc_host_id).where(InvAsset.ksc_host_id.in_([k[1] for k in items]))
+    if (af := ix.acc.asset_filter()) is not None:
+        st = st.where(af)
+    linked = {(str(s), h): (aid, no) for aid, no, s, h in (await db.execute(st)).all()} if items else {}
     for k, it in items.items():
         aid = linked.get(k)
         it["asset_id"], it["inv_no"] = (aid[0], aid[1]) if aid else (None, "")

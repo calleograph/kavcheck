@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 _SENSITIVE_KEYS = re.compile(r"(pass(word)?|secret|token|authorization|cookie|api[_-]?key|license[_-]?key|bind)", re.I)
-_SENSITIVE_IN_TEXT = re.compile(r"(?i)\b(password|passwd|pwd|secret|token|authorization|license[_-]?key)\b(\s*[=:]\s*)([^\s,;&\"']+)")
+_SENSITIVE_IN_TEXT = re.compile(r"(?i)\b(password|passwd|pwd|secret|token|authorization|license[_-]?key)\b(\s*[=:]\s*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;&\"']+)")
 _STANDARD_ATTRS = set(logging.LogRecord("x", 0, "x", 0, "", (), None).__dict__) | {"message", "asctime", "taskName"}
 
 
@@ -28,8 +28,12 @@ def scrub(value):
 
 class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = _SENSITIVE_IN_TEXT.sub(lambda m: f"{m.group(1)}{m.group(2)}***", record.msg)
+        try:
+            text = record.getMessage()                      # вместе с аргументами: секрет может прийти подстановкой %s
+        except Exception:  # noqa: BLE001 — неверный формат сообщения покажет обработчик
+            text = record.msg
+        if isinstance(text, str) and (clean := scrub(text)) != text:
+            record.msg, record.args = clean, ()
         for key in list(record.__dict__):
             if key not in _STANDARD_ATTRS and _SENSITIVE_KEYS.search(key):
                 record.__dict__[key] = "***"

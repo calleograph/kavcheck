@@ -474,7 +474,7 @@ async def _apply(db: AsyncSession, a: InvAsset, data: dict, acc: Access, creatin
     if "status_id" in data and a.status_id:
         keep("st_cls")
         a.st_cls = (refs[a.status_id].data or {}).get("cls") or "use"
-        if a.st_cls in M.WRITEOFF_STATES and a.st_cls != orig["st_cls"] and not acc.can("writeoff"):
+        if (a.st_cls in M.WRITEOFF_STATES or orig["st_cls"] == "writeoff") and a.st_cls != orig["st_cls"] and not acc.can("writeoff"):       # «утерян» может найтись без права списания
             errors["status_id"] = "Для установки этого статуса требуется право списания"
     for f in M.PEOPLE_FIELDS:
         if f not in data:

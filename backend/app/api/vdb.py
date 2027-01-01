@@ -492,7 +492,7 @@ async def lookup(request: Request, id: str = Query(..., min_length=3, max_length
                                                "from_incl": a.v_start_incl, "to": a.v_end, "to_incl": a.v_end_incl, "fixed": a.fixed, "all_versions": a.versions_all, "version_text": a.version_text,
                                                "conditional": a.conditional} for a in r.affected[:150]], "affected_total": len(r.affected)} for r in recs]}
     infra = None
-    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id
+    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id if su.current_source_id and su.can_use_source(su.current_source_id) else None
     if sid and (v is not None or recs):
         prods, maps = await M.load_context(db, sid)
         if prods:
@@ -537,7 +537,7 @@ async def vuln_card(key: str, request: Request, su: SessionUser = Depends(requir
     fixes = {r["source"]: r["fix_available"] for r in records if r["fix_available"] is not None}
     if len(set(fixes.values())) > 1:
         diffs.append({"field": "Наличие исправления", "values": {s: ("есть" if x else "нет") for s, x in fixes.items()}})
-    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id
+    sid = (await current_source(request, su, db)).id if request.headers.get("x-source-id") not in (None, "", "all") else su.current_source_id if su.current_source_id and su.can_use_source(su.current_source_id) else None
     infra = None
     if sid:
         prods, maps = await M.load_context(db, sid)

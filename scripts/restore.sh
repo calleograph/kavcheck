@@ -17,7 +17,8 @@ if [ "$YES" -ne 1 ]; then read -r -p "Восстановить базу из $FI
 action_reset
 postgres_prepare || die "Образ PostgreSQL не получен. $(diag_advice "$HUB_CODE")"
 dc up -d postgres >/dev/null && wait_healthy 60 postgres || die "PostgreSQL не запустился перед восстановлением"
-"$SCRIPTS_DIR/backup.sh" --env "$ENV_FILE" --label pre-restore >/dev/null && ok "Перед восстановлением снята копия текущей базы (метка pre-restore)" || die "Не удалось снять копию текущей базы — восстановление не начато"
+heartbeat_start "копия текущей базы"
+"$SCRIPTS_DIR/backup.sh" --env "$ENV_FILE" --label pre-restore >/dev/null && heartbeat_stop && ok "Перед восстановлением снята копия текущей базы (метка pre-restore)" || { heartbeat_stop; die "Не удалось снять копию текущей базы — восстановление не начато"; }
 restore_verified_db "$FILE" before_restore migrate || {
   [ "$?" -ne 2 ] || die "Восстановление не выполнено. Приложение остановлено до проверки базы."
   dc up -d >/dev/null || die "Прежняя база на месте. Не удалось запустить сервисы."

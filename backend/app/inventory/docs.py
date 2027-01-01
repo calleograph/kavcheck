@@ -37,7 +37,7 @@ async def snap(db: AsyncSession, a: InvAsset, names: C.Names | None = None) -> d
             "user": n.person(a.user_id), "status": n.ref(a.status_id)}
 
 
-async def check_assets(db: AsyncSession, doc: InvDoc, assets: list[InvAsset], acc: C.Access) -> None:
+async def check_assets(db: AsyncSession, doc: InvDoc, assets: list[InvAsset], acc: C.Access, to: str = "") -> None:
     """Область учёта, занятость другим перемещением, списанные — при составлении черновика и ещё раз на этапе, меняющем карточки (между ними карточку могли списать или отправить)."""
     if acc.scopes:
         locs = {x.id: x for x in (await db.execute(select(InvLocation).where(InvLocation.id.in_({a.location_id for a in assets} - {None})))).scalars()}
@@ -47,7 +47,7 @@ async def check_assets(db: AsyncSession, doc: InvDoc, assets: list[InvAsset], ac
     busy = [a.inv_no for a in assets if a.transit_doc_id and a.transit_doc_id != doc.id]
     if busy and doc.kind in ("move", "issue", "return", "writeoff"):
         raise HTTPException(status_code=409, detail=f"В пути по другому перемещению: {', '.join(busy[:10])}")
-    if doc.kind in ("issue", "move", "accept", "handover"):
+    if doc.kind in ("issue", "move", "accept", "handover") or (doc.kind == "repair" and to != "done"):      # закрыть ремонт списанного можно, отправить в ремонт — нет
         gone = [a.inv_no for a in assets if a.st_cls in ("writeoff", "decom", "lost")]
         if gone:
             raise HTTPException(status_code=409, detail=f"Списано или выведено из эксплуатации: {', '.join(gone[:10])}")
@@ -98,7 +98,7 @@ async def transition(db: AsyncSession, doc: InvDoc, to: str, acc: C.Access, by: 
         raise HTTPException(status_code=422, detail="В документе нет оборудования")
     assets = {a.id: a for a in (await db.execute(select(InvAsset).where(InvAsset.id.in_([i.asset_id for i in items])).with_for_update())).scalars()} if items else {}
     if assets and to in ("sent", "accepted", "done") and not (doc.kind == "move" and to == "done"):     # этап меняет карточки: проверки черновика — ещё раз, на заблокированных
-        await check_assets(db, doc, list(assets.values()), acc)
+        await check_assets(db, doc, list(assets.values()), acc, to)
     full = C.Access(acc.perms | {"edit", "location", "people"}, acc.scopes, acc.scope_ids)       # право на сам документ уже проверено; область учёта — прежняя
     title = f"{M.DOC_SHORT[doc.kind]} {doc.no}"
     touched: list[int] = []
@@ -168,6 +168,8 @@ async def transition(db: AsyncSession, doc: InvDoc, to: str, acc: C.Access, by: 
         elif to == "done":
             for it in items:
                 a = assets[it.asset_id]
+                if a.st_cls != "repair":            # пока документ был открыт, карточку списали или вернули: состояние не трогаем
+                    continue
                 prev = (it.snap or {}).get("prev_status_id")
                 if extra_status:
                     prev = int(extra_status)

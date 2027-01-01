@@ -12,7 +12,6 @@ from . import csv_io
 from .match import ZoneDef, ZoneIndex, normalize_rule
 
 UNASSIGNED = "none"
-UNASSIGNED_TITLE = "Без ответственного"
 
 
 async def load_defs(db: AsyncSession) -> list[ZoneDef]:

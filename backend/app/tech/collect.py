@@ -377,7 +377,7 @@ async def _sources(app, db: AsyncSession, th, items: list, hbs: dict, problem) -
         sync_at = zc.built_at if zc else None
         stale = x.is_active and (sync_at is None or now - sync_at > timedelta(hours=th.ksc_stale_hours))
         cur = [f"{i['kind_ru']}: {i.get('stage') or i['state_ru']}" for i in items if i["scope"] == x.name]
-        row = {"id": str(x.id), "name": x.name, "active": x.is_active, "check_at": x.last_check_at, "check_ok": x.last_check_ok, "check_error": next((f"{st.get('stage')}: {st.get('message')}" for st in (x.last_check or {}).get("stages", []) if st.get("ok") is False or st.get("status") in ("error", "fail", "failed")), None)
+        row = {"id": str(x.id), "name": x.name, "host": x.host, "active": x.is_active, "check_at": x.last_check_at, "check_ok": x.last_check_ok, "check_error": next((f"{st.get('stage')}: {st.get('message')}" for st in (x.last_check or {}).get("stages", []) if st.get("ok") is False or st.get("status") in ("error", "fail", "failed")), None)
                if x.last_check_ok is False else None,
                "ksc_version": (x.last_check or {}).get("ksc_version"),
                "sync": {"at": sync_at, "status": zc.status if zc else None, "error": zc.error if zc else None, "duration_ms": zc.duration_ms if zc else None, "hosts": zc.hosts_n if zc else None, "progress": zc.progress if zc else None},

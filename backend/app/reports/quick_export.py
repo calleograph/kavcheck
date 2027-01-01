@@ -17,7 +17,6 @@ from .hier_render import CSS as HIER_CSS, html_section
 
 HTML_ROW_LIMIT = 3000        # строк одной таблицы в HTML; полный список — в Excel
 HOST_DETAIL_LIMIT = 300      # компьютеров с подробной карточкой в HTML (остальные — в Excel)
-TONE_COLOR = {"danger": "#b3261e", "ok": "#1b6e46", "": "#14181d"}
 
 
 def _fmt(v, kind: str) -> str:

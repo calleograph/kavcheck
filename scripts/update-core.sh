@@ -72,7 +72,7 @@ if [ "$SKIP_PF" -eq 1 ]; then warn "Проверки пропущены (--skip-
 fi
 if [ "$DRY_RUN" = 1 ]; then info "[dry-run] дальше: checkout $TARGET_TAG → образы ($UPD_MODE_USED) → остановка → резервная копия → миграции → запуск → проверка → очистка"; exit 0; fi
 if [ "$YES" -ne 1 ]; then if [ -t 0 ]; then read -r -p "Обновить $OLD_VER → $NEW_VER? [y/N] " a; [ "$a" = y ] || die "Отменено."; else die "Нет терминала: добавьте --yes"; fi; fi
-for kv in "pid=$$" "started=$(date +%s)" "old_ver=$OLD_VER" "new_ver=$NEW_VER" "old_tag=$OLD_TAG" "old_repo=$OLD_REPO" "prev_head=$PREV_HEAD" "start_head=$START_HEAD" "stage=prepare" "mode=$UPD_MODE_USED" "target=$TARGET_TAG"; do marker_set "${kv%%=*}" "${kv#*=}"; done
+for kv in "pid=$$" "started=$(date +%s)" "old_ver=$OLD_VER" "old_commit=$OLD_COMMIT" "new_ver=$NEW_VER" "old_tag=$OLD_TAG" "old_repo=$OLD_REPO" "prev_head=$PREV_HEAD" "start_head=$START_HEAD" "stage=prepare" "mode=$UPD_MODE_USED" "target=$TARGET_TAG"; do marker_set "${kv%%=*}" "${kv#*=}"; done
 MARKED=1
 step "Переход кода на $TARGET_TAG"
 marker_set stage code
@@ -94,7 +94,6 @@ if [ "${#helper_files[@]}" -gt 0 ]; then
 fi
 git -C "$REPO_ROOT" checkout -q --detach "$TARGET_TAG" || stop_update generic "git checkout $TARGET_TAG не удался"
 host_version_info
-state_set previous_version "$OLD_VER"; state_set previous_commit "$OLD_COMMIT"; state_set previous_tag "$OLD_TAG"; state_set previous_head "$PREV_HEAD"; state_set previous_start "$START_HEAD"; state_set previous_repo "$OLD_REPO"
 step "Образы релиза: $([ "$UPD_MODE_USED" = pull ] && echo "загрузка готовых образов" || echo "локальная сборка")"
 marker_set stage images
 dc_base
@@ -152,6 +151,7 @@ step "Помощник обновлений"
 "$SCRIPTS_DIR/updater.sh" refresh --env "$ENV_FILE" 2>&1 | sed 's/^/  /' || true      # служба помощника перезапускается на новом коде после завершения обновления
 step "Отчёт"
 printf '%s old=%s new=%s image_tag=%s\n' "$(date -Is)" "$OLD_VER" "$NEW_VER" "$IMAGE_TAG" >> "$DATA_ROOT/state/deploy-history.log"
+save_rollback_point
 state_set current_version "$NEW_VER"; state_set current_commit "$APP_GIT_COMMIT"; state_set current_tag "$IMAGE_TAG"; state_set result ok
 history_append update ok "$OLD_VER" "$NEW_VER"
 report_write ok "готово" "$OLD_VER" "$NEW_VER" "Откат на $OLD_VER: Администрирование → Обновления или sudo ./scripts/rollback.sh" ""

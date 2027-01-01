@@ -9,7 +9,7 @@ const cell = (v: unknown) => { const s = String(v ?? "").replace(/^[=+\-@\t\r]/,
 
 function csv(t: AskTable) {
   const url = URL.createObjectURL(new Blob(["﻿" + [t.columns, ...t.rows].map((r) => r.map(cell).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
-  Object.assign(document.createElement("a"), { href: url, download: "kav-checker.csv" }).click();
+  Object.assign(document.createElement("a"), { href: url, download: t.total > t.rows.length ? `kav-checker-частично-${t.rows.length}-из-${t.total}.csv` : "kav-checker.csv" }).click();
   URL.revokeObjectURL(url);
 }
 
@@ -66,7 +66,7 @@ export default function AskPage() {
           <button type="button" className="btn primary" onClick={() => open("")}><Icon name="plus" size={15} />Новый разговор</button>
           <ul>{list.map((s) => <li key={s.id} className={s.id === current ? "active" : ""}>
             <button type="button" className="ask-title" aria-current={s.id === current} onClick={() => open(s.id)}>{s.title}</button>
-            <button type="button" className="btn mini ghost icon" aria-label={`Удалить разговор «${s.title}»`} title="Удалить" onClick={() => void remove(s.id)}><Icon name="trash" size={14} /></button>
+            <button type="button" className="btn mini ghost icon" aria-label={`Удалить разговор «${s.title}»`} title="Удалить" onClick={() => { if (window.confirm(`Удалить разговор «${s.title}»? Вернуть его нельзя.`)) void remove(s.id); }}><Icon name="trash" size={14} /></button>
           </li>)}</ul>
           <p className="muted small">Разговоры видите только вы. Хранятся 90 дней.</p>
         </aside>

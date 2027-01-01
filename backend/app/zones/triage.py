@@ -83,6 +83,7 @@ class TriageIndex:
                 self.by_product.setdefault(k, []).append(r)
             elif r.scope == "zone" and r.zone_id:
                 self.by_zone.setdefault((str(r.zone_id), k), []).append(r)
+        self.live: set[int] = set()        # идентификаторы компьютеров, которые есть в источнике: их решения по имени другим не передаются
         self.stale: list[tuple[VulnTriage, str]] = []        # записи, у которых основание изменилось: кого пометить в БД
 
     def _decision(self, r: VulnTriage, recheck_reason: str = "") -> Decision:
@@ -105,7 +106,7 @@ class TriageIndex:
                 return self._decision(r, reason)
         for k in ks:                                                     # тот же компьютер под новым идентификатором (переустановлен Агент, перенесён в KSC)
             for r in self.by_host_name.get((_norm(host_name), k), []):
-                if r.host_id is not None and int(r.host_id) != int(host_id):
+                if r.host_id is not None and int(r.host_id) != int(host_id) and int(r.host_id) not in self.live:
                     reason = f"устройство получило новый идентификатор в KSC ({r.host_id} → {host_id})"
                     self.stale.append((r, reason))
                     return self._decision(r, reason)

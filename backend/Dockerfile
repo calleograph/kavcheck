@@ -16,13 +16,13 @@ COPY docker/licenses /opt/kavcheck/licenses
 COPY docker/install_nuclei.py /tmp/install_nuclei.py
 RUN python /tmp/install_nuclei.py "$NUCLEI_VERSION" "$NUCLEI_SHA256_AMD64" "$NUCLEI_SHA256_ARM64" "$NUCLEI_TEMPLATES_VERSION" "$NUCLEI_TEMPLATES_SHA256" && rm /tmp/install_nuclei.py
 WORKDIR /srv/app
-COPY requirements.txt ./
+COPY requirements.txt constraints.txt ./
 # Зеркало индекса pip (PIP_INDEX_URL в .env), если pypi.org недоступен; пусто — pypi.org
 ARG PIP_INDEX_URL=""
 ARG PIP_INDEX_URLS=""
 # Несколько индексов по порядку (PIP_INDEX_URLS, затем PIP_INDEX_URL, затем pypi.org), у каждого не больше 2 попыток по 10 минут.
 RUN unset PIP_INDEX_URL; ok=0; for u in $PIP_INDEX_URLS $PIP_INDEX_URL https://pypi.org/simple; do echo "pip: индекс $u"; \
-      for i in 1 2; do timeout 600 pip install --index-url "$u" -r requirements.txt && ok=1 && break 2; echo "pip: сбой на $u, попытка $i/2"; sleep 5; done; done; [ "$ok" = 1 ]
+      for i in 1 2; do timeout 600 pip install --index-url "$u" -r requirements.txt -c constraints.txt && ok=1 && break 2; echo "pip: сбой на $u, попытка $i/2"; sleep 5; done; done; [ "$ok" = 1 ]
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app

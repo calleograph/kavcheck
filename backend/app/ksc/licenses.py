@@ -129,11 +129,12 @@ async def read(client: SourceClient, secret: str = "") -> dict:
     if not records:
         diag["note"] = "таблицы лицензий найдены, но нужных значений (срок, лимит) в них нет или столбцы не распознаны"
     # одна и та же запись в двух таблицах (ключ и установленный ключ) не должна считаться дважды
-    seen, uniq = set(), []
+    # без отпечатка ключа одинаковые строки одной таблицы — разные лицензии: повтором считается только строка из другой таблицы
+    seen, uniq = {}, []
     for r in records:
         k = (r["fp"] or r["product"], r["expires_at"], r["limit_n"])
-        if k not in seen:
-            seen.add(k)
+        first = seen.setdefault(k, r)
+        if first is r or (not r["fp"] and first["table"] == r["table"]):
             uniq.append(r)
     return {"records": uniq, "diag": diag}
 

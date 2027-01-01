@@ -203,7 +203,7 @@ async def run(sm: async_sessionmaker[AsyncSession], cfg, reports_dir: str, *, bu
                         rep["warnings"].append(f"{t['title']}: объём превышал {cap} МБ — удалено самых старых записей: {r['rows']}.")
         rep["moved"][key] = moved
     # 3) срок и число архивов
-    arcs = list_archives(directory)
+    arcs = list_archives(directory) if cfg.auto_clean or force else []        # без автоочистки архивы не удаляются
     cut = now - timedelta(days=cfg.archive_days)
     for a in list(arcs):
         expired = (bool(cfg.audit_days) and a["at"] < now - timedelta(days=max(cfg.archive_days, cfg.audit_days))) if a["type"] == "audit" else a["at"] < cut

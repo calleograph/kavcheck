@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import ldap as L
 from ..auth.deps import SessionUser, get_db, require_admin
 from ..auth.service import totp_required
+from ..auth.sessions import revoke_sessions
 from ..roles import ROLE_PATTERN, ROLE_RU
-from ..models import AccessRule, CaCertificate, KscSource, LdapConnection, utcnow
+from ..models import AccessRule, CaCertificate, KscSource, LdapConnection, User, utcnow
 from ..security import certs
 from ..services.audit import write_audit
 from ..services.ldap_store import cert_out, conn_out, rule_out
@@ -65,9 +66,16 @@ async def update(cid: uuid.UUID, request: Request, body: dict[str, Any] = Body(.
     return conn_out(c)
 
 
+async def _revoke_domain(db: AsyncSession, su: SessionUser, *where) -> None:
+    """Права из каталога изменились: сеансы доменных пользователей (кроме самого администратора) закрываются, роль считается заново при входе."""
+    for uid in (await db.execute(select(User.id).where(User.auth_source == "ldap", User.id != su.user_id, *where))).scalars().all():
+        await revoke_sessions(db, uid)
+
+
 @router.delete("/connections/{cid}", status_code=204)
 async def remove(cid: uuid.UUID, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     c = await _conn(db, cid)
+    await _revoke_domain(db, su, User.ldap_connection_id == cid)
     await db.delete(c)
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="ldap.connection_delete", target_type="ldap", target_id=str(cid), details={"name": c.name})
     await db.commit()
@@ -222,7 +230,11 @@ async def update_rule(rule_id: uuid.UUID, request: Request, body: RuleIn, su: Se
     r = await db.get(AccessRule, rule_id)
     if r is None:
         raise HTTPException(status_code=404, detail="Правило не найдено")
+    rights = lambda: (r.connection_id, r.kind, r.group_dn, r.role, r.all_sources, list(r.source_ids or []))  # noqa: E731
+    before = rights()
     await _rule_apply(db, r, body)
+    if rights() != before:
+        await _revoke_domain(db, su)
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="ldap.rule_update", target_type="ldap", target_id=str(r.id), details={"kind": r.kind, "group": r.group_dn, "role": r.role})
     await db.commit()
     names = {str(c.id): c.name for c in await store(request).connections(db)}
@@ -235,6 +247,7 @@ async def delete_rule(rule_id: uuid.UUID, su: SessionUser = Depends(require_admi
     if r is None:
         raise HTTPException(status_code=404, detail="Правило не найдено")
     await db.delete(r)
+    await _revoke_domain(db, su)
     write_audit(db, actor_user_id=su.user_id, actor=su.display_name, action="ldap.rule_delete", target_type="ldap", target_id=str(rule_id), details={"group": r.group_dn})
     await db.commit()
 

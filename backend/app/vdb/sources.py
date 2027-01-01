@@ -472,7 +472,7 @@ async def _nvd_rescore(ctx: RunCtx, delay: float, max_pages: int = 40) -> None:
                 return
             lo = (lo if lo.tzinfo else lo.replace(tzinfo=timezone.utc)).replace(hour=0, minute=0, second=0, microsecond=0)
             end = min(lo + NVD_WINDOW, ctx.now)
-            ids = select(VdbRecord.id).join(VdbSource, store.active(VdbRecord)).where(*cond, pub >= lo, pub < end + timedelta(days=1))
+            ids = select(VdbRecord.id).join(VdbSource, store.active(VdbRecord)).where(*cond, pub >= lo, pub < end)
             pending = set((await db.execute(select(VdbRecord.ext_id).where(VdbRecord.id.in_(ids)))).scalars().all())
         if len(pending) <= 8:
             for cid in sorted(pending):

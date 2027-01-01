@@ -29,7 +29,6 @@ from ..services.jobs import JOBS
 from .fetch import FetchError, Http, builtin_ca, make_ssl
 
 log = logging.getLogger("app.vdb")
-STALE = timedelta(hours=3)
 BACKLOG_DAYS = 90
 MIN_FREE_MB = int(os.environ.get("VDB_MIN_FREE_MB", "1024"))
 MIN_ANALYSIS_H = float(os.environ.get("VDB_ANALYSIS_MIN_HOURS", "6"))      # автоматический полный расчёт одного источника — не чаще; ручной «Пересчитать» и первый расчёт ограничению не подчиняются
@@ -49,6 +48,7 @@ class VdbSync:
         self._running: set[str] = set()
         self._retry_at: dict[uuid.UUID, float] = {}
         self._pending: set[str] = set()                    # изменённые уязвимости, пока полный расчёт не позволял разобрать их частично: разбираются сразу после него
+        self._queue: list[tuple[set[str], set]] = []       # изменения после загрузок: разбирает цикл расчёта, загрузки его не ждут
         self._said: dict[tuple, float] = {}                # когда в журнал последний раз писали повторяющееся сообщение (чтобы не засорять его)
 
     # ------------------------------------------------------------------------------------------ запуск источника
@@ -166,7 +166,7 @@ class VdbSync:
             if error:
                 outcome[:] = ["error", error[:500]]
             if not error and ctx.keys and len(ctx.keys) <= 3000:
-                await self.analyze_keys(ctx.keys, current=current)               # больше — полный пересчёт по изменению ревизии данных (analysis_tick)
+                self._queue.append((set(ctx.keys), current))                     # больше — полный пересчёт по изменению ревизии данных (analysis_tick)
             return not error
         except asyncio.CancelledError:
             outcome[:] = ["interrupted", "выполнение отменено"]
@@ -291,6 +291,8 @@ class VdbSync:
     # ------------------------------------------------------------------------------------------ анализ по каталогу
     async def analysis_tick(self) -> None:
         """Полный пересчёт находок источника KSC, когда изменились данные, от которых зависит сопоставление: загрузка баз, решения администратора, перестроение каталога."""
+        while self._queue:
+            await self.analyze_keys(*self._queue.pop(0))
         async with self._sm() as db:
             states = (await db.execute(select(CatalogState).where(CatalogState.built_at.is_not(None)))).scalars().all()
             has = (await db.execute(select(func.count()).select_from(VdbVuln))).scalar_one()
@@ -413,8 +415,8 @@ async def analyze(db: AsyncSession, source_id: uuid.UUID, keys: list[str] | None
     Данные обрабатываются порциями по `batch` уязвимостей: записи источников читаются как строки без ORM, результат порции сразу сохраняется и фиксируется, память не растёт
     с числом уязвимостей (в памяти — каталог, множество уже обработанных ключей и одна порция). Прерванный пересчёт безопасно повторяется: находки меняются по ключу."""
     prods, maps = await M.load_context(db, source_id)
-    if not prods:
-        return 0
+    if not prods and keys is not None:
+        return 0                          # полный расчёт пустого каталога всё равно записывается: старые находки убираются, а не ставится заново каждые 30 с
     full = keys is None
     jsm = async_sessionmaker(db.bind, expire_on_commit=False) if full else None            # журнал пишется отдельными короткими транзакциями
 

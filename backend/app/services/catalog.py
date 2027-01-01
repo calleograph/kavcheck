@@ -540,7 +540,3 @@ async def resolve_items(db: AsyncSession, source_id: uuid.UUID, items: list[dict
 async def catalog_ready(db: AsyncSession, source_id: uuid.UUID) -> bool:
     st = await db.get(CatalogState, source_id)
     return st is not None and st.built_at is not None
-
-
-def time_ago(dt: datetime | None) -> float | None:
-    return None if dt is None else (utcnow() - dt).total_seconds()

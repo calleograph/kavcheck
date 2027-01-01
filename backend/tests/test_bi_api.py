@@ -2,6 +2,7 @@
 карточки, решения по сопоставлению с журналом, права и персональные данные, отчёты всех видов, чтение во время импорта."""
 import asyncio
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 
@@ -63,7 +64,7 @@ async def test_people_search_cards_and_roles(client, app, tmp_path):
     k = await ksc(app, "KSC A", [(1, "WS-001", "Windows 10", True, True, ""), (2, "Личный ПК", "Windows 11", True, False, "")])
     async with app.state.session_maker() as db:
         await IM.import_file(app.state.session_maker, uuid.UUID(sid), xlsx(tmp_path / "2.xlsx", [row("Смирнов Олег", "o.smirnov@example.local", "ИТ", "WS-001"), *BASE[1:]]),
-                             file_name="2.xlsx", file_size=1, file_mtime=(await db.get(BiImport, (await db.get(BiSource, uuid.UUID(sid))).last_import_id)).snapshot_at.replace(year=2027), trigger="manual", by="t")
+                             file_name="2.xlsx", file_size=1, file_mtime=(await db.get(BiImport, (await db.get(BiSource, uuid.UUID(sid))).last_import_id)).snapshot_at + timedelta(days=365), trigger="manual", by="t")
     await M.run(app.state.session_maker, uuid.UUID(sid))
     cur = (await client.get("/api/v1/bi/people", params={"q": "WS-001", "state": "current"})).json()
     assert [p["name"] for p in cur["items"]] == ["Смирнов Олег"]
@@ -194,7 +195,7 @@ async def test_reading_during_import_sees_previous_snapshot(client, app, tmp_pat
     new = xlsx(tmp_path / "n.xlsx", [row("Смирнов Олег", "o.smirnov@example.local", "ИТ", "WS-001"), *BASE[1:]])
     async with app.state.session_maker() as db:
         snap = (await db.get(BiImport, (await db.get(BiSource, uuid.UUID(sid))).last_import_id)).snapshot_at
-    task = asyncio.create_task(IM.import_file(app.state.session_maker, uuid.UUID(sid), new, file_name="n.xlsx", file_size=1, file_mtime=snap.replace(year=2027), trigger="manual", by="t"))
+    task = asyncio.create_task(IM.import_file(app.state.session_maker, uuid.UUID(sid), new, file_name="n.xlsx", file_size=1, file_mtime=snap + timedelta(days=365), trigger="manual", by="t"))
     await asyncio.wait_for(entered.wait(), 10)
     try:
         async with app.state.session_maker() as db:

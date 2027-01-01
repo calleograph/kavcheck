@@ -13,7 +13,6 @@ const SEV_CLS: Record<string, string> = { critical: "crit", high: "high", medium
 export const CVSS_RANGES: { id: string; label: string; min?: number; max?: number; none?: boolean }[] = [
   { id: "", label: "Любая" }, { id: "critical", label: "Критическая 9.0–10.0", min: 9, max: 10 }, { id: "high", label: "Высокая 7.0–8.9", min: 7, max: 8.9 },
   { id: "medium", label: "Средняя 4.0–6.9", min: 4, max: 6.9 }, { id: "low", label: "Низкая 0.1–3.9", min: 0.1, max: 3.9 }, { id: "none", label: "Нет данных", none: true }];
-export const cvssText = (v: { score: number | null; score_version?: string }) => (v.score == null ? "Нет данных" : `${v.score.toFixed(1)}${v.score_version ? ` (CVSS ${v.score_version})` : ""}`);
 export const STATUS_TONE: Record<VdbStatus, string> = { confirmed: "err", potential: "warn", clarify: "accent", insufficient: "", fixed: "ok" };
 
 /** Отметка: уязвимость включена в каталог CISA KEV (известна эксплуатация в реальных атаках; на конкретном компьютере это не доказано). */
@@ -53,21 +52,6 @@ export function StatusBadge({ s, label }: { s: VdbStatus; label: string }) {
 }
 
 export type VdbCount = { total: number; kev: number; critical: number; confirmed: number };
-/** Число известных уязвимостей (внешние базы) для продуктов каталога: догружается пачкой по видимым продуктам и не блокирует таблицу. */
-export function useVdbCounts(keys: string[], enabled: boolean): Record<string, VdbCount> {
-  const [c, setC] = useState<Record<string, VdbCount>>({});
-  const sig = keys.join(",");
-  useEffect(() => {
-    if (!enabled || !keys.length) return;
-    const need = keys.filter((k) => !(k in c));
-    if (!need.length) return;
-    let live = true;
-    // ключи пакетов длинные: порциями по 40, чтобы адрес запроса не превышал предел сервера
-    for (let i = 0; i < need.length; i += 40) api.vdb.counts(need.slice(i, i + 40)).then((r) => { if (live) setC((p) => ({ ...p, ...r.items })); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [sig, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
-  return c;
-}
 export function VdbCountBadge({ c, productKey, sourceId }: { c: VdbCount | undefined; productKey: string; sourceId?: string }) {
   if (!c || !c.total) return <span className="muted small">—</span>;
   return <Link to={`/software/p/${encodeURIComponent(productKey)}${sourceId ? `?source=${encodeURIComponent(sourceId)}` : ""}#vdb`} className="vdb-count" title={`Известных уязвимостей: ${c.total}; в каталоге CISA KEV: ${c.kev}; критических: ${c.critical}`}>

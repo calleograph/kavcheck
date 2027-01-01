@@ -25,7 +25,6 @@ from ..services.sources import deduplicate_sources
 from .schemas import VulnDescriptionColumns, VulnHostColumns, VulnProductColumns
 
 router = APIRouter(prefix="/vulnerabilities", tags=["vulnerabilities"])
-SEV_PARAM = {"critical": 4, "high": 2, "warning": 1}
 
 
 def _ksc(exc: KscError) -> HTTPException:

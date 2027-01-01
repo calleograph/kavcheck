@@ -172,7 +172,7 @@ async def infra(q: str = Query("", max_length=200), kind: str = Query("", patter
 
 
 @router.get("/infra/hosts")
-async def infra_hosts(source_id: str = Query(..., max_length=40), kind: str = Query(..., pattern=r"^(app|os)$"), subject: str = Query(..., max_length=200), version: str = Query("", max_length=120),
+async def infra_hosts(source_id: str = Query(..., min_length=1, max_length=40), kind: str = Query(..., pattern=r"^(app|os)$"), subject: str = Query(..., max_length=200), version: str = Query("", max_length=120),
                       q: str = Query("", max_length=200), zone: str = Query("", max_length=40), all_hosts: bool = False, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
                       sort: R.FindingHostSort = "name", desc: bool = False,
                       su: SessionUser = Depends(require_user), srcs: list[KscSource] = Depends(source_scope), db: AsyncSession = Depends(get_db)):

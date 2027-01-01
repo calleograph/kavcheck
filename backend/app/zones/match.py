@@ -83,7 +83,9 @@ def normalize_rule(kind: str, value: str) -> tuple[str, str]:
 
 def _looks_net(v: str) -> bool:
     """Исключение — адрес или имя? Строка из цифр, a-f, точек, двоеточий, дефисов и косых черт с точкой или двоеточием считается адресом (и тогда проверяется строго)."""
-    return bool(re.fullmatch(r"[0-9a-fA-F:./\-\[\] ]+", v)) and ("." in v or ":" in v)
+    if ":" in v:
+        return bool(re.fullmatch(r"[0-9a-fA-F:./\-\[\] ]+", v))
+    return "." in v and bool(re.fullmatch(r"[0-9./\-\[\] ]+", v))          # «db-1.ad», «cafe.de» — имена, а не адреса
 
 
 def _unkey(n: int):

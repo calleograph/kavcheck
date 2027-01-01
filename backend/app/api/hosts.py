@@ -16,14 +16,10 @@ from ..ksc.driver import KscError
 from ..overview.calc import mobile_os
 from ..models import DeviceUser, KscSource
 from .schemas import CalendarDate, HostVulnFilters, OnlineState
-from .vulns import unsupported
+from .vulns import _ksc, unsupported
 
 router = APIRouter(prefix="/hosts", tags=["hosts"])
 
-
-
-def _ksc(exc: KscError) -> HTTPException:
-    return HTTPException(status_code=502 if exc.code in ("connect", "auth", "query") else 422, detail={"code": exc.code, "message": exc.message})
 
 
 async def people_of(db: AsyncSession, sid, items: list[dict], *, pd: bool) -> None:

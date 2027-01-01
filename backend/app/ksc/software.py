@@ -95,13 +95,6 @@ async def registry_page(client: SourceClient, *, offset: int, limit: int, sort: 
     return {"items": [product_row(r, counts) for r in rows], "total": total, "offset": offset, "limit": limit}
 
 
-async def products_by_ids(client: SourceClient, ids: list[int]) -> list[dict]:
-    out: list[dict] = []
-    for k in range(0, len(ids), 500):
-        out += await client.run(q.PRODUCTS_BY_IDS.format(ids=q.ids_list(ids[k:k + 500])), max_rows=1000)
-    return out
-
-
 async def products_by_rule(client: SourceClient, rule: Rule, *, platform: str = "", installed_only: bool = True) -> list[dict]:
     """Все записи продуктов, подходящие под правило (LIKE в базе, затем регулярное выражение в коде). Предел — MAX_PRODUCTS_PER_RULE."""
     extra = ""

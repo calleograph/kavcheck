@@ -172,6 +172,8 @@ async def unscan(cid: int, iid: int, ix: Ix = Depends(inv_ctx), db: AsyncSession
     it = await db.get(InvCountItem, iid)
     if it is None or it.count_id != c.id:
         raise HTTPException(status_code=404, detail="Строка не найдена")
+    if it.decision:
+        raise HTTPException(status_code=409, detail="По строке уже принято решение: отметку отменить нельзя")
     if it.expected:
         it.state, it.found_location_id, it.found_user_id, it.found_at, it.found_by, it.found_via = "pending", None, None, None, "", ""
     else:

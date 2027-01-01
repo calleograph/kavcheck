@@ -227,7 +227,7 @@ def build_source(s: Session, *, source_name: str, items: list[dict], rules: dict
     for n, item in enumerate(items):
         rs = [r for r in rows if r["item"] == n]
         per_item[n].update({"program": item_title(item), "condition": item_condition(item), "target_version": target_text(item), "hosts": len({r["host_id"] for r in rs}),
-                            "installs": len(rs), "versions": [[v, c] for v, c in Counter(r["compared_version"] for r in rs).most_common(50)]})
+                            "installs": len(rs), "versions": [[v, c] for v, c in Counter(r["compared_version"] for r in rs).most_common()]})
     summary = {"source": source_name, "rows": len(rows), "hosts": len({r["host_id"] for r in rows}), "hidden_inactive_hosts": len(hidden),
                "excluded_not_computers": not_computers, "items": per_item, "fetched_at": now.isoformat(timespec="seconds"), "hidden_offline_hosts": offline_hidden,
                "online_unavailable": unavailable}
