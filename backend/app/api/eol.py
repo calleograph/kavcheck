@@ -55,7 +55,11 @@ async def summary(request: Request, zone: str = Query("", max_length=40), source
     if zone:
         got = [(f, na) for f, _n, na in await R.zone_findings(db, sids, zone, q="", kind="", product="", publisher="", severity="", status="") if f.status in R.PROBLEM_STATUSES and na > 0]
     else:
-        got = [(f, f.hosts_active) for f in (await db.execute(select(EolFinding).where(EolFinding.source_id.in_(sids), EolFinding.status.in_(R.PROBLEM_STATUSES), EolFinding.hosts_active > 0))).scalars()]
+        got = []
+        for status, kind, n in (await db.execute(select(EolFinding.status, EolFinding.kind, func.count()).where(
+                EolFinding.source_id.in_(sids), EolFinding.status.in_(R.PROBLEM_STATUSES), EolFinding.hosts_active > 0).group_by(EolFinding.status, EolFinding.kind))).all():
+            items[status] += n
+            kinds[kind] += n
     for f, _na in got:
         items[f.status] += 1
         kinds[f.kind] += 1

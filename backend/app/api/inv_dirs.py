@@ -180,9 +180,9 @@ async def edit_location(lid: int, body: LocBody, ix: Ix = Depends(inv_ctx), db: 
     if renamed:                                                   # строка поиска карточек содержит путь местоположения
         await db.flush()
         sub = select(InvLocation.id).where(InvLocation.ids_path.like(x.ids_path + "%"))
-        assets = (await db.execute(select(InvAsset).where(InvAsset.location_id.in_(sub)).limit(20000))).scalars().all()
-        for i in range(0, len(assets), 500):
-            part = assets[i:i + 500]
+        last = 0
+        while part := (await db.execute(select(InvAsset).where(InvAsset.location_id.in_(sub), InvAsset.id > last).order_by(InvAsset.id).limit(500))).scalars().all():
+            last = part[-1].id
             n = await C.names_for(db, part)
             for a in part:
                 a.search = C.search_text(a, n)

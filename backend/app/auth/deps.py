@@ -39,6 +39,7 @@ class SessionUser:
     must_totp: bool = False
     second_factor: str | None = None
     zone_ids: frozenset[str] = frozenset()                 # роль «zone»: зоны, к которым допущен (пересчитываются на каждом запросе)
+    api: bool = False                                      # вход по токену публичного API: cookie и CSRF не участвуют
 
     @property
     def is_admin(self) -> bool:
@@ -131,6 +132,10 @@ def _origin_ok(request: Request) -> bool:
 
 
 async def current_session(request: Request, db: AsyncSession = Depends(get_db)) -> SessionUser | None:
+    if request.scope.get("kav_public"):
+        from ..api.public import token_user  # noqa: PLC0415
+
+        return await token_user(request, db)
     settings: Settings = request.app.state.settings
     sid = request.cookies.get(settings.cookie_name)
     got = await request.app.state.sessions.get(db, sid)
@@ -161,7 +166,7 @@ async def require_user(request: Request, su: SessionUser | None = Depends(curren
             raise HTTPException(status_code=403, detail={"code": "zone_portal", "message": "Раздел недоступен: ваша учётная запись имеет доступ только к своим зонам ответственности."})
         if not su.zone_ids and not request.url.path.startswith("/api/v1/auth/"):
             raise HTTPException(status_code=403, detail={"code": "zone_portal_empty", "message": "Доступ к зонам снят администратором."})
-    if request.method not in _SAFE_METHODS:
+    if request.method not in _SAFE_METHODS and not su.api:
         if not _origin_ok(request):
             raise HTTPException(status_code=403, detail="Недопустимый Origin")
         token = request.headers.get("x-csrf-token", "")

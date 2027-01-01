@@ -30,3 +30,12 @@ def test_secrets_are_masked_in_log_arguments_and_quotes():
     RedactingFilter().filter(rec)
     assert "слова" not in rec.getMessage()
     assert "слова" not in Masker(False).text('SMB_PASSWORD="два слова"')
+
+
+def test_big_report_builds_pdf_in_separate_process(tmp_path, monkeypatch):
+    from app.reports import runner
+
+    monkeypatch.setattr(runner, "PARALLEL_ROWS", (1, 10))
+    doc = {"kind": "quick_hosts", "title": "t", "meta": [], "metrics": [], "conditions": [], "notes": [], "sources": [], "generated_at": "2027-01-01T00:00:00+00:00", "tables": [{"id": "hosts", "title": "Компьютеры", "columns": [{"key": "name", "title": "Компьютер", "type": "text", "width": 20}], "rows": [{"name": "ws-1.example.local"}]}]}
+    runner.Runner._write_quick(tmp_path, doc)
+    assert {p.name for p in tmp_path.iterdir()} >= {"report.pdf", "report.xlsx", "report.html", "report.csv"}

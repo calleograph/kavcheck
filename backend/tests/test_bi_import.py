@@ -290,3 +290,12 @@ def test_shared_strings_bomb_is_rejected_before_parsing(tmp_path):
     with pytest.raises(X.XlsxError, match="архивную бомбу"):
         X.check_archive(p)
     assert X.check_archive(xlsx(tmp_path / "ok.xlsx", BASE)) == []
+
+
+async def test_old_export_returning_is_warned_not_blocked(app, tmp_path):
+    sid = await source(app)
+    first = xlsx(tmp_path / "a.xlsx", BASE)
+    assert (await run(app, sid, first)).status == "ok"
+    assert (await run(app, sid, xlsx(tmp_path / "b.xlsx", BASE + [row("Сотрудник 9", "u9@example.local", "Отдел", "WS-900")]), at=T0 + timedelta(days=1))).status == "ok"
+    back = await run(app, sid, first, at=T0 + timedelta(days=2))
+    assert back.status == "ok" and any(w["code"] == "old_file" for w in back.warnings)

@@ -2,6 +2,8 @@
 (HTML, PDF, DOCX) и этикетки (PDF, ZPL). Логика этапов — inventory/docs.py."""
 from __future__ import annotations
 
+import asyncio
+
 from datetime import date
 from datetime import date as Date
 from urllib.parse import quote
@@ -217,11 +219,11 @@ async def print_doc(did: int, request: Request, fmt: str = Query("json", pattern
     if fmt == "html":                                              # файлом: открывается локально (политика безопасности приложения не допускает встроенных стилей)
         return HTMLResponse(P.render_html(p), headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.html"})
     if fmt == "pdf":
-        return Response(P.render_pdf(p), media_type="application/pdf", headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}.pdf"})
+        return Response(await asyncio.to_thread(P.render_pdf, p), media_type="application/pdf", headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}.pdf"})
     if fmt == "xlsx":
-        return Response(P.render_xlsx(p), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        return Response(await asyncio.to_thread(P.render_xlsx, p), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
-    return Response(P.render_docx(p), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    return Response(await asyncio.to_thread(P.render_docx, p), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.docx"})
 
 
@@ -257,4 +259,4 @@ async def labels(request: Request, ids: str = Query("", max_length=40000), locat
     await db.commit()
     if fmt == "zpl":
         return Response(L.render_zpl(out, ix.cfg), media_type="text/plain; charset=utf-8", headers={"Content-Disposition": "attachment; filename=labels.zpl"})
-    return Response(L.render_pdf(out, ix.cfg), media_type="application/pdf", headers={"Content-Disposition": "inline; filename=labels.pdf"})
+    return Response(await asyncio.to_thread(L.render_pdf, out, ix.cfg), media_type="application/pdf", headers={"Content-Disposition": "inline; filename=labels.pdf"})

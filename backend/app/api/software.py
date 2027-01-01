@@ -59,8 +59,11 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
         size = min(max(100, limit), totals[i] - cursor[i])
         if size <= 0:
             return
+        def read(at=cursor[i]):
+            return S.registry_rows(clients[i], offset=at, limit=size, sort=sort, desc=desc, binary=True, active_days=active_days, **filters)
+
         try:
-            rows = await S.registry_rows(clients[i], offset=cursor[i], limit=size, sort=sort, desc=desc, binary=True, active_days=active_days, **filters)
+            rows, _ = await cache.get((str(sources[i].id), "registry_rows", cursor[i], size, sort, desc, active_days, *filters.values()), settings.cache_ttl_seconds, read)
         except KscError as exc:
             errors[i] = exc.message
             cursor[i] = totals[i]
@@ -92,7 +95,9 @@ async def _registry_scope(request, sources, *, offset, limit, sort, desc, active
 
     async def counts(i):
         try:
-            return await S.install_counts(clients[i], by_source[i], active_days)
+            got, _ = await cache.get((str(sources[i].id), "registry_installs", tuple(by_source[i]), active_days), settings.cache_ttl_seconds,
+                                     lambda: S.install_counts(clients[i], by_source[i], active_days))
+            return got
         except KscError as exc:
             errors[i] = exc.message
             return {}
@@ -123,8 +128,9 @@ async def registry(request: Request, q_: str = Query("", alias="q", max_length=2
             out = await _registry_scope(request, sources, offset=offset, limit=size, sort=sort, desc=desc, active_days=active_days, filters=filters)
         else:
             client = request.app.state.sources.client(sources[0])
-            out = await S.registry_page(client, offset=offset, limit=size, sort=sort, desc=desc, active_days=active_days, **filters)
-        out["activity_days"] = general.activity_days
+            out, _ = await request.app.state.cache.get((str(sources[0].id), "registry_page", offset, size, sort, desc, active_days, *filters.values()), request.app.state.settings.cache_ttl_seconds,
+                                                       lambda: S.registry_page(client, offset=offset, limit=size, sort=sort, desc=desc, active_days=active_days, **filters))
+        out = {**out, "activity_days": general.activity_days}     # ответ из кэша не изменяется
         return out
     except KscError as exc:
         raise _ksc(exc) from None

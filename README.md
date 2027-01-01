@@ -48,5 +48,6 @@
 - **Ежедневная работа.** [Быстрый старт](https://github.com/calleograph/kavcheck/wiki/Быстрый-старт), [маршрут аналитика](https://github.com/calleograph/kavcheck/wiki/Маршрут-аналитика), [отчёты](https://github.com/calleograph/kavcheck/wiki/Как-сформировать-отчёт).
 - **Администрирование.** [Источники и интеграции](https://github.com/calleograph/kavcheck/wiki/Справочник-источников-и-интеграций), [роли и доступ](https://github.com/calleograph/kavcheck/wiki/Как-выдать-доступ), [обновление и резервные копии](docs/UPDATE_AND_BACKUP.md).
 - **Технические сведения.** [Архитектура](docs/ARCHITECTURE.md), [карта базы KSC](docs/ksc/KNOWLEDGE_MAP.md), [руководство разработчика](docs/DEVELOPER.md).
+- **Интеграции.** [Публичный API](docs/API.md) с токенами для внешних систем.
 
 [Лицензия MIT](LICENSE). Шрифты Onest и JetBrains Mono входят в поставку по лицензии SIL OFL.

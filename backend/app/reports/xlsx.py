@@ -23,7 +23,14 @@ class Sheet:
 
     def append(self, values=(), *, font=None, fill=None, align=None, formats: dict[int, str] | None = None) -> None:
         """formats — числовой формат по номеру столбца (с нуля), например дата: стиль получают только такие ячейки."""
-        if (font or fill or align or formats) and values:
+        if formats and not (font or fill or align) and values:
+            cells = list(values)                    # остальные ячейки — значениями: обёртка на каждую замедляет большие листы на пятую часть
+            for i, fmt in formats.items():
+                if i < len(cells) and cells[i] is not None:
+                    cells[i] = WriteOnlyCell(self.ws, value=cells[i])
+                    cells[i].number_format = fmt
+            self.ws.append(cells)
+        elif (font or fill or align) and values:
             cells = []
             for i, v in enumerate(values):
                 c = WriteOnlyCell(self.ws, value=v)

@@ -26,7 +26,7 @@ class UserColumns(BaseModel):
 
 
 def users_stmt(q: str, role: str, columns: UserColumns):
-    stmt = select(User).order_by(User.display_name, User.id)
+    stmt = select(User).where(User.auth_source != "api").order_by(User.display_name, User.id)      # служебные записи токенов — в «API и интеграции»
     if role == "admin":
         stmt = stmt.where(User.role == "admin")
     elif role == "non_admin":

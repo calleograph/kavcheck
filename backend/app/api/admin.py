@@ -67,7 +67,7 @@ async def create_user(body: UserIn, su: SessionUser = Depends(require_admin), db
 @router.patch("/users/{user_id}")
 async def patch_user(user_id: uuid.UUID, body: UserPatch, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     u = await db.get(User, user_id)
-    if u is None:
+    if u is None or u.auth_source == "api":
         raise HTTPException(status_code=404, detail="Пользователь не найден")
     changes = body.model_dump(exclude_none=True)
     if u.id == su.user_id and (changes.get("is_active") is False or (changes.get("role") and changes["role"] != "admin")):

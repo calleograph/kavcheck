@@ -175,3 +175,11 @@ docker compose logs postgres | grep "duration:"
 # долгие транзакции и соединения
 docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select state, count(*), max(now()-xact_start) from pg_stat_activity group by 1"
 ```
+
+## 0.87.0: отчёты и поиск по CVE
+
+Стенд: SQL Server 2022 Express, `tests/ksc_synthetic/run.sh bulk 20000`.
+
+- Фильтр по CVE — `d.nId IN (подзапрос по именам)` без связи с внешней строкой: `EXISTS` проверялся на каждое обнаружение (113 с против 7 с).
+- Время отчёта — в основном запись файлов (Excel ≈ 20 с и PDF ≈ 17 с на 17 тыс. компьютеров, данные из KSC ≈ 10 с). PDF отчёта на 5–100 тыс. строк строится отдельным процессом (`reports/runner.py PARALLEL_ROWS`); на это время данные отчёта в памяти worker удваиваются.
+- `lxml` для openpyxl и `rl_accel` для reportlab проверены и не добавлены: ускорения нет.

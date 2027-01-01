@@ -222,7 +222,8 @@ WHERE {{where}}
 GROUP BY d.nId, COALESCE(vp.wstrName, N'')"""
 VULN_DESCR_BY_CVE = "SELECT n.nVulnerabilityDescrId AS descr_id, n.wstrName AS name FROM dbo.vapm_vulnerability_names n WHERE n.nSense = 3 AND n.wstrName IN ({names})"
 VULN_NAMES = "SELECT n.nVulnerabilityDescrId AS descr_id, n.nSense AS sense, n.wstrName AS name FROM dbo.vapm_vulnerability_names n WHERE n.nSense IN (3, 5, 6) AND n.nVulnerabilityDescrId IN ({ids})"
-VULN_CVE_EXISTS = "EXISTS (SELECT 1 FROM dbo.vapm_vulnerability_names n WHERE n.nVulnerabilityDescrId = d.nId AND n.nSense = 3 AND n.wstrName LIKE %(cve)s)"
+# без связи с внешней строкой: имена читаются один раз; с EXISTS на крупной базе — проверка на каждое обнаружение (в 20 раз дольше)
+VULN_CVE_EXISTS = "d.nId IN (SELECT n.nVulnerabilityDescrId FROM dbo.vapm_vulnerability_names n WHERE n.nSense = 3 AND n.wstrName LIKE %(cve)s)"
 VULN_PRODUCT_LIKE = "(vp.wstrName LIKE %(prod)s OR p.wstrDisplayName LIKE %(prod)s)"
 VULN_PRODUCT_UNKNOWN = "(vp.nId IS NULL AND (p.wstrDisplayName IS NULL OR p.wstrDisplayName = N''))"
 VULN_DESCR_EQ = "d.nId = %(descr_id)s"

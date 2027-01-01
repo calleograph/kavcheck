@@ -145,6 +145,7 @@ export interface PtLogEvent { id: number; at: string; level: "debug" | "info" | 
   rc: number | null; ms: number | null; retry: string; attempt: number | null; incomplete: boolean; detail: string }
 export interface PtStageState { ru: string; state: "pending" | "running" | "done" | "skipped" | "error" | "cancelled" | "limited"; note?: string; ms?: number }
 export interface PtDiag { reasons: { text: string; engine: string; stage: string; n: number; hosts: number; event_id: number | null; retry: string }[]; skipped: Record<string, string>; completeness: string; no_version: number }
+export interface ApiToken { id: string; name: string; hint: string; role: string; allowed_ips: string[]; expires_at: string | null; created_at: string; created_by: string; last_used_at: string | null; last_used_ip: string | null }
 export interface LlmProfile { id: string; name: string; is_default: boolean; key_set: boolean; header_names: string[];
   config: { type: "openai_compatible" | "openai" | "anthropic"; base_url: string; model: string; temperature: number; send_temperature: boolean; supports_system: boolean; max_tokens: number; timeout_s: number; verify_tls: boolean; internal: boolean } }
 export interface LlmData { items: LlmProfile[]; enabled: boolean; tasks: Record<string, { title: string; pick: string; profile: string; model: string }> }
@@ -806,6 +807,11 @@ export const api = {
     session: (id: string) => req<{ id: string; title: string; messages: AskMessage[] }>("GET", `/ask/sessions/${id}`),
     remove: (id: string) => req<void>("DELETE", `/ask/sessions/${id}`),
     send: (text: string, session_id?: string) => req<{ session_id: string; title: string; messages: AskMessage[] }>("POST", "/ask", { text, session_id }),
+  },
+  tokens: {
+    list: () => req<{ items: ApiToken[] }>("GET", "/admin/api-tokens"),
+    create: (body: unknown) => req<ApiToken & { token: string }>("POST", "/admin/api-tokens", body),
+    remove: (id: string) => req<{ ok: boolean }>("DELETE", `/admin/api-tokens/${id}`),
   },
   llm: {
     tasks: () => req<Record<string, boolean>>("GET", "/llm/tasks"),

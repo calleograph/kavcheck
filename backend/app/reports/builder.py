@@ -149,13 +149,17 @@ def build_software(conn: Session, params: dict, rule: Rule | None, *, max_rows: 
     releases = H.releases_sync(conn, host_ids) if host_ids else {}
     group_contains = matcher(params.get("group_contains"))
     rows, excluded_inactive, excluded_missing = [], set(), 0
+    host_rows: dict[int, dict] = {}                       # установок в десятки раз больше, чем компьютеров: строка компьютера считается один раз
     for i in installs:
         h = hosts.get(int(i["host_id"]))
         if h is None or (exclude_slaves and h.get("is_slave")):
             excluded_missing += 1
             continue
         p = by_id[int(i["product_id"])]
-        hr = H.host_row(h, groups, now, releases.get(int(h["host_id"])))
+        hid = int(h["host_id"])
+        hr = host_rows.get(hid)
+        if hr is None:
+            hr = host_rows[hid] = H.host_row(h, groups, now, releases.get(hid))
         if group_contains and not group_contains(hr["group"]):
             continue
         if not registry_active and not include_inactive and active_days is not None and (hr["days_since_connection"] is None or hr["days_since_connection"] > active_days):

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import logging
 import shutil
 import socket
@@ -40,6 +42,9 @@ def job_dir(settings: Settings, job_id) -> Path:
 
 _BG: set = set()                                               # фоновые задачи, запущенные отчётами (построение каталога)
 
+PARALLEL_ROWS = (5_000, 100_000)
+
+
 class Runner:
     def __init__(self, session_maker: async_sessionmaker[AsyncSession], settings: Settings, settings_svc: SettingsService, journal: Journal, sources: SourceRegistry | None = None):
         self._sm, self._cfg, self._svc, self._journal = session_maker, settings, settings_svc, journal
@@ -68,9 +73,28 @@ class Runner:
         q = update(ReportJob).where(ReportJob.id == job_id)
         if values.get("status", "cancelled") != "cancelled":                  # итог выполнения не затирает отмену пользователя
             q = q.where(ReportJob.status != "cancelled")
+        if "status" not in values:                                # запоздавшая отметка хода не затирает «готово» и «ошибка»
+            q = q.where(ReportJob.status == "running")
         async with self._sm() as db:
             await db.execute(q.values(**values))
             await db.commit()
+
+    def _progress(self, job_id):
+        """Ход отчёта из любого потока, не чаще раза в секунду: запись на каждый компьютер — это тысячи транзакций и замедляет сам отчёт."""
+        loop = asyncio.get_running_loop()
+        state = {"text": "", "armed": False, "last": 0.0}
+
+        def flush() -> None:
+            state.update(armed=False, last=loop.time())
+            asyncio.ensure_future(self._set(job_id, progress=state["text"]))
+
+        def put(text: str) -> None:
+            state["text"] = text[:300]
+            if not state["armed"]:
+                state["armed"] = True
+                loop.call_later(max(0.0, 1 - (loop.time() - state["last"])), flush)
+
+        return lambda text: loop.call_soon_threadsafe(put, text)
 
     async def _cancelled(self, job_id) -> bool:
         async with self._sm() as db:
@@ -164,8 +188,7 @@ class Runner:
 
         watcher = asyncio.create_task(watch())
 
-        def progress(text: str) -> None:
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=text[:300])))
+        progress = self._progress(job.id)
 
         def work(source, params):
             password = self._svc.decrypt(source.password_enc, f"source.{source.id}")
@@ -261,7 +284,7 @@ class Runner:
 
         watcher = asyncio.create_task(watch())
         ctx = quick.Ctx(source_name=src.name, activity_days=int(general.activity_days), exclude_slaves=rcfg.exclude_slave_servers, max_rows=rcfg.max_rows,
-                        progress=lambda t: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=t[:300]))), cancelled=lambda: flag["cancel"], sm=self._sm, source_id=src.id, org=org, hw_cfg=hw, kinds=kinds, settings=self._cfg, features=(src.last_check or {}).get("features") or {})
+                        progress=self._progress(job.id), cancelled=lambda: flag["cancel"], sm=self._sm, source_id=src.id, org=org, hw_cfg=hw, kinds=kinds, settings=self._cfg, features=(src.last_check or {}).get("features") or {})
         ctx.hier_cfg = hier
         ctx.windows = bool((job.params or {}).get("_windows"))
         if job.kind == "quick_ad":
@@ -384,7 +407,7 @@ class Runner:
             async with self._sm() as db:
                 doc = await self._zones.zone_doc(db, zone_ids=params["zone_ids"], params=params, source_ids=job.source_ids or None, refresh=bool(params.get("refresh_data")) and not (job.params or {}).get("_portal"),
                                                  hide_other_zones=bool((job.params or {}).get("_portal")), public=bool((job.params or {}).get("_portal")),
-                                                 progress=lambda t: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=t[:300]))), cancelled=lambda: flag["cancel"])
+                                                 progress=self._progress(job.id), cancelled=lambda: flag["cancel"])
             if job.title and job.title != quick.KIND_TITLE.get(job.kind):
                 doc["title"] = job.title
             d = job_dir(self._cfg, job.id)
@@ -414,14 +437,27 @@ class Runner:
     @staticmethod
     def _write_quick(d: Path, doc: dict) -> None:
         export.write_jsonl(d / "rows.jsonl", doc["tables"][0]["rows"])
-        if doc.get("kind") != "quick_detections":
-            quick_export.write_csv_main(d / "report.csv", doc)
-            quick_export.write_xlsx(d / "report.xlsx", doc)
-        quick_export.write_html(d / "report.html", doc)
+        # PDF и Excel большого отчёта строятся долго и сравнимо: PDF — в отдельном процессе, одновременно с остальными файлами.
+        # shortcut: выше PARALLEL_ROWS[1] строк — по очереди, чтобы копия данных не упёрлась в предел памяти worker.
+        pool = child = None
+        if PARALLEL_ROWS[0] <= sum(len(t.get("rows") or ()) for t in doc["tables"]) <= PARALLEL_ROWS[1]:
+            pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+            child = pool.submit(quick_pdf.write_pdf, d / "report.pdf", doc)
         try:
-            quick_pdf.write_pdf(d / "report.pdf", doc)
-        except Exception:  # noqa: BLE001 — PDF вспомогательный: сбой его построения не должен лишать отчёт XLSX, CSV и HTML
-            log.warning("PDF отчёта не построен", exc_info=True)
+            if doc.get("kind") != "quick_detections":
+                quick_export.write_csv_main(d / "report.csv", doc)
+                quick_export.write_xlsx(d / "report.xlsx", doc)
+            quick_export.write_html(d / "report.html", doc)
+            try:
+                if child is None:
+                    quick_pdf.write_pdf(d / "report.pdf", doc)
+                else:
+                    child.result()
+            except Exception:  # noqa: BLE001 — PDF вспомогательный: сбой его построения не должен лишать отчёт XLSX, CSV и HTML
+                log.warning("PDF отчёта не построен", exc_info=True)
+        finally:
+            if pool is not None:
+                pool.shutdown(cancel_futures=True)
 
     async def _execute_audit(self, job: ReportJob) -> None:
         """Проверка версий по одному или нескольким источникам: источники обрабатываются по очереди, каждый на своём соединении."""
@@ -480,8 +516,7 @@ class Runner:
 
         watcher = asyncio.create_task(watch())
 
-        def progress(text: str) -> None:
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._set(job.id, progress=text[:300])))
+        progress = self._progress(job.id)
 
         def work():
             all_rows, per_source = [], []

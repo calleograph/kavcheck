@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import xact_lock
@@ -409,6 +409,11 @@ async def import_file(sm, src_id: uuid.UUID, path: Path, *, file_name: str, file
         imp.headers, imp.rows_read, imp.rows_empty, imp.rows_rejected, imp.errors, imp.content_hash = p.headers[:200], p.read, p.empty, p.rejected, p.errors, p.content_hash
         sd = structure_diff(prev.headers if prev else [], p.headers)
         imp.warnings = ([{"code": "structure", "n": 1, "text": sd}] if sd else []) + p.warnings
+        if prev is not None and prev.content_hash != p.content_hash:       # прежнее содержание вернулось после более новой выгрузки: вероятно, прислали старый файл
+            seen = await db.scalar(select(func.max(BiImport.started_at)).where(BiImport.source_id == src_id, BiImport.id != imp.id, BiImport.content_hash == p.content_hash,
+                                                                              BiImport.status.in_(("ok", "partial", "unchanged"))))
+            if seen:
+                warns.append({"code": "old_file", "n": 1, "text": f"Такая выгрузка уже загружалась {seen:%d.%m.%Y}, после неё были более новые: проверьте, не старый ли это файл"})
         why = verdict(p, opt, prev, force)
         if not why and prev is not None and not force:
             changed, common = await owner_drift(db, src_id, p)

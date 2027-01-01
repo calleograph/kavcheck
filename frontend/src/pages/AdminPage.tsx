@@ -1,27 +1,29 @@
+import { Suspense, lazy } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import type { Ctx } from "../App";
 import { ADMIN_TABS } from "../navModel";
-import { PageHead } from "../components/ui";
-import SourcesAdmin from "./admin/SourcesAdmin";
-import LicensesAdmin from "./admin/LicensesAdmin";
-import PentestAdmin from "./admin/PentestAdmin";
-import LlmAdmin from "./admin/LlmAdmin";
-import ChecksAdmin from "./admin/ChecksAdmin";
-import UsersAdmin from "./admin/UsersAdmin";
-import GeneralAdmin from "./admin/GeneralAdmin";
-import CatalogAdmin from "./admin/CatalogAdmin";
-import UpdatesAdmin from "./admin/UpdatesAdmin";
+import { PageHead, SkelRows } from "../components/ui";
 import { AuditAdmin, JournalAdmin } from "./admin/JournalAdmin";
-import TechAdmin from "./admin/TechAdmin";
-import ZonesAdmin from "./admin/ZonesAdmin";
-import MailAdmin from "./admin/MailAdmin";
-import OrgAdmin from "./admin/OrgAdmin";
-import CacheAdmin from "./admin/CacheAdmin";
-import EolAdmin from "./admin/EolAdmin";
-import LogsAdmin from "./admin/LogsAdmin";
-import ComponentsAdmin from "./admin/ComponentsAdmin";
-import HierarchyAdmin from "./admin/HierarchyAdmin";
-import AdAuditAdmin from "./admin/AdAuditAdmin";
+const SourcesAdmin = lazy(() => import("./admin/SourcesAdmin"));
+const LicensesAdmin = lazy(() => import("./admin/LicensesAdmin"));
+const PentestAdmin = lazy(() => import("./admin/PentestAdmin"));
+const ApiAdmin = lazy(() => import("./admin/ApiAdmin"));
+const LlmAdmin = lazy(() => import("./admin/LlmAdmin"));
+const ChecksAdmin = lazy(() => import("./admin/ChecksAdmin"));
+const UsersAdmin = lazy(() => import("./admin/UsersAdmin"));
+const GeneralAdmin = lazy(() => import("./admin/GeneralAdmin"));
+const CatalogAdmin = lazy(() => import("./admin/CatalogAdmin"));
+const UpdatesAdmin = lazy(() => import("./admin/UpdatesAdmin"));
+const TechAdmin = lazy(() => import("./admin/TechAdmin"));
+const ZonesAdmin = lazy(() => import("./admin/ZonesAdmin"));
+const MailAdmin = lazy(() => import("./admin/MailAdmin"));
+const OrgAdmin = lazy(() => import("./admin/OrgAdmin"));
+const CacheAdmin = lazy(() => import("./admin/CacheAdmin"));
+const EolAdmin = lazy(() => import("./admin/EolAdmin"));
+const LogsAdmin = lazy(() => import("./admin/LogsAdmin"));
+const ComponentsAdmin = lazy(() => import("./admin/ComponentsAdmin"));
+const HierarchyAdmin = lazy(() => import("./admin/HierarchyAdmin"));
+const AdAuditAdmin = lazy(() => import("./admin/AdAuditAdmin"));
 
 const LEDE: Record<string, string> = {
   system: "Исправна ли сама система: сервер, контейнеры, фоновые задания и очереди, PostgreSQL, источники KSC и BI, Pentest, версии компонентов и ошибки — что происходит внутри и где искать причину.",
@@ -41,6 +43,7 @@ const LEDE: Record<string, string> = {
   updates: "Версия KAV Checker, релизы GitHub, обновление, откат и резервные копии.",
   journal: "Входы, проверки и запросы к источникам, формирование отчётов, ошибки.",
   audit: "Кто, что и когда сделал в KAV Checker.",
+  api: "Доступ внешних систем к данным KAV Checker: выдача и отзыв токенов публичного API.",
   adaudit: "Аудит домена: подключение (существующее LDAPS), расписание ежемесячной и квартальной проверки, сроки паролей по категориям, пороги активности и правила классификации учётных записей.",
   components: "Что установлено в KAV Checker, какие версии доступны у разработчиков и какие решения приняты по обновлению. Обновление приложения — только проверенным выпуском.",
   logs: "Сроки, объём, архивы и квота всех журналов: событий приложения, действий, выполнения заданий Pentest. Результаты сканирований этими настройками не затрагиваются.",
@@ -63,12 +66,14 @@ export default function AdminPage({ ctx }: { ctx: Ctx; version: string }) {
   return (
     <section>
       <PageHead title={label} lede={LEDE[tab]} />
+      <Suspense fallback={<SkelRows rows={4} cols={4} />}>
       {tab === "system" && <TechAdmin onOpen={go} />}
       {tab === "sources" && <SourcesAdmin ctx={ctx} />}
       {tab === "licenses" && <LicensesAdmin sources={ctx.sources} />}
       {tab === "pentest" && <PentestAdmin />}
       {tab === "ptchecks" && <ChecksAdmin />}
       {tab === "llm" && <LlmAdmin />}
+      {tab === "api" && <ApiAdmin ctx={ctx} />}
       {tab === "users" && <UsersAdmin ctx={ctx} />}
       {tab === "admins" && <UsersAdmin ctx={ctx} administrators />}
       {tab === "hier" && <HierarchyAdmin />}
@@ -85,6 +90,7 @@ export default function AdminPage({ ctx }: { ctx: Ctx; version: string }) {
       {tab === "updates" && <UpdatesAdmin />}
       {tab === "journal" && <JournalAdmin />}
       {tab === "audit" && <AuditAdmin />}
+      </Suspense>
     </section>
   );
 }

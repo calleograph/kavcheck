@@ -68,6 +68,22 @@ class User(Base):
     upn: Mapped[str | None] = mapped_column(String(300))                       # userPrincipalName из каталога (при входе): учитывается в доступе к порталу зон
 
 
+class ApiToken(Base):
+    """Токен публичного API: принадлежит служебной учётной записи (users.auth_source = "api"); сам токен не хранится, только sha256."""
+    __tablename__ = "api_tokens"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    hint: Mapped[str] = mapped_column(String(8), nullable=False)
+    allowed_ips: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_by: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_used_ip: Mapped[str | None] = mapped_column(String(64))
+
+
 class Session(Base):
     """Серверные сессии: в cookie — только случайный идентификатор, в базе — его sha256."""
     __tablename__ = "sessions"
