@@ -76,9 +76,23 @@ def _prod(p: ProductIn) -> dict:
     return d
 
 
-async def _job(db: AsyncSession, job_id: uuid.UUID) -> PtJob:
+async def report_scope(db: AsyncSession, su: SessionUser, params: dict) -> dict:
+    """Серверные параметры отчёта CVE Hunt: источники KSC, данные которых в нём есть (по ним проверяется доступ к файлу), и задания, скрытые из списка."""
+    hidden, src = await RS.hidden_jobs(db, su)
+    if params.get("view") == "jobs":
+        return {"_hidden": sorted(map(str, hidden)), "_src": sorted(set().union(*[v for k, v in src.items() if k not in hidden]))}
+    try:
+        job_id = uuid.UUID(str(params.get("job_id")))
+    except ValueError:
+        return {"_src": []}                       # построитель сам сообщит, что задание не выбрано
+    if job_id in hidden:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return {"_src": sorted(src.get(job_id, set()))}
+
+
+async def _job(db: AsyncSession, job_id: uuid.UUID, su: SessionUser) -> PtJob:
     j = await db.get(PtJob, job_id)
-    if j is None or j.profile != "hunt":
+    if j is None or j.profile != "hunt" or j.id in (await RS.hidden_jobs(db, su))[0]:
         raise HTTPException(status_code=404, detail="Задание не найдено")
     return j
 
@@ -166,6 +180,9 @@ async def jobs(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200
         cond = any_of(q, PtJob.title, PtJob.created_by)
         if cond is not None:
             w.append(cond)
+    hidden = (await RS.hidden_jobs(db, su))[0]
+    if hidden:
+        w.append(PtJob.id.not_in(hidden))
     total = int((await db.execute(select(func.count()).select_from(PtJob).where(*w))).scalar_one())
     rows = (await db.execute(select(PtJob).where(*w).order_by(*R.job_order(columns, sqlite=db.get_bind().dialect.name == "sqlite"))
                              .offset(offset).limit(limit))).scalars().all()
@@ -182,7 +199,7 @@ async def jobs(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: uuid.UUID, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
-    j = await _job(db, job_id)
+    j = await _job(db, job_id, su)
     out = R.job_out(j, full=True)
     h = (j.options or {}).get("hunt", {})
     cnt = {k: n for k, n in (await db.execute(select(HuntHit.status, func.count()).where(HuntHit.job_id == job_id).group_by(HuntHit.status))).all()}
@@ -196,7 +213,7 @@ async def get_job(job_id: uuid.UUID, su: SessionUser = Depends(require_analyst),
 async def results(job_id: uuid.UUID, status: str = Query("confirmed,probable,needs_check", max_length=80), q: str = Query("", max_length=200), basis: str = Query("", max_length=40), crit: str = Query("", max_length=80),
                   zone: str = Query("", max_length=120), sort: str = Query("status", pattern="^(status|host|ip|user|zone|product|version|basis)$"), desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
                   su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
-    await _job(db, job_id)
+    await _job(db, job_id, su)
     r = await RS.page(db, job_id, status=status, q=q, basis=basis, crit=crit, zone=zone, sort=sort, desc=desc, offset=offset, limit=limit)
     r["zones"] = await RS.zones_of(db, job_id)
     return r
@@ -204,7 +221,7 @@ async def results(job_id: uuid.UUID, status: str = Query("confirmed,probable,nee
 
 @router.get("/jobs/{job_id}/results/{hit_id}")
 async def result_detail(job_id: uuid.UUID, hit_id: int, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
-    await _job(db, job_id)
+    await _job(db, job_id, su)
     h = await db.get(HuntHit, hit_id)
     if h is None or h.job_id != job_id:
         raise HTTPException(status_code=404, detail="Запись не найдена")
@@ -214,7 +231,7 @@ async def result_detail(job_id: uuid.UUID, hit_id: int, su: SessionUser = Depend
 @router.get("/jobs/{job_id}/coverage")
 async def coverage(job_id: uuid.UUID, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500), su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
     """Охват проверки: все адреса задания и итог по каждому (журнал охвата)."""
-    await _job(db, job_id)
+    await _job(db, job_id, su)
     total = int((await db.execute(select(func.count()).select_from(PtHost).where(PtHost.job_id == job_id))).scalar_one())
     rows = (await db.execute(select(PtHost).where(PtHost.job_id == job_id).order_by(PtHost.ip).offset(offset).limit(limit))).scalars().all()
     return {"items": [{"ip": h.ip, "state": h.state, "ports": h.ports_n, "error": h.error, "stage": h.error_stage, "notes": h.notes or []} for h in rows], "total": total}
@@ -222,14 +239,14 @@ async def coverage(job_id: uuid.UUID, offset: int = Query(0, ge=0), limit: int =
 
 @router.get("/jobs/{job_id}/compare")
 async def compare(job_id: uuid.UUID, su: SessionUser = Depends(require_analyst), db: AsyncSession = Depends(get_db)):
-    j = await _job(db, job_id)
+    j = await _job(db, job_id, su)
     return await RS.compare(db, j)
 
 
 @router.post("/jobs/{job_id}/repeat", status_code=201)
 async def repeat(job_id: uuid.UUID, request: Request, force: bool = False, su: SessionUser = Depends(require_security), db: AsyncSession = Depends(get_db)):
     """Повторная проверка с теми же критериями и областью; сравнение с прежней — `GET /hunt/jobs/{id}/compare`."""
-    j = await _job(db, job_id)
+    j = await _job(db, job_id, su)
     h = (j.options or {}).get("hunt", {})
     s = await request.app.state.settings_svc.get(db, "pentest")
     try:

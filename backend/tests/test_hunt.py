@@ -399,3 +399,31 @@ async def test_product_criterion_searches_catalog_registry_names(app):
         typed = await HC.resolve_product(db, {"name": "openssl"})
     assert {"OpenSSL", "libssl3", "libssl1.1", "openssl"} <= set(picked["catalog"])
     assert {"libssl3", "openssl"} <= set(typed["catalog"])                                       # название без выбора из списка — тоже через каталог
+
+
+async def test_source_rights_limit_hunt_search_results_and_reports(client, app, monkeypatch):
+    sid = await seed_ksc(app)
+    await seed(app)
+    from app.hunt import ksc as K  # noqa: PLC0415
+    from app.models import User  # noqa: PLC0415
+
+    async def inv(app_, src, crit, **kw):
+        return ksc_rows(), {"fetched_at": utcnow()}
+    monkeypatch.setattr(K, "inventory", inv)
+    await login(client, "admin", "Admin-Passw0rd-123")
+    job = await create(client, mode="ksc", scope={"kind": "custom"})
+    assert await hits(app, job["id"])
+    await client.post("/api/v1/auth/logout")
+    async with app.state.session_maker() as db:
+        u = (await db.execute(select(User).where(User.username == "viewer"))).scalar_one()
+        u.role, u.all_sources, u.source_ids = "security", False, []
+        await db.commit()
+    await login(client, "viewer", "Viewer-Passw0rd-123")
+    assert (await client.get("/api/v1/hunt/jobs")).json()["total"] == 0
+    for tail in ("", "/results", "/coverage", "/compare"):
+        assert (await client.get(f"/api/v1/hunt/jobs/{job['id']}{tail}")).status_code == 404
+    assert (await client.post("/api/v1/quick/preview", json={"kind": "quick_hunt", "params": {"job_id": job["id"]}, "source_ids": []})).status_code == 404
+    named = await client.post("/api/v1/hunt/jobs", json={"cves": [CVE], "mode": "ksc", "scope": {"kind": "sources", "sources": [str(sid)]}})
+    assert named.status_code == 422
+    empty = await create(client, mode="ksc", scope={"kind": "custom"})          # источники не названы — читать нечего, а не «все»
+    assert await hits(app, empty["id"]) == []

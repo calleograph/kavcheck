@@ -413,6 +413,10 @@ async def preview(body: QuickPreviewIn, request: Request, su: SessionUser = Depe
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail="; ".join(str(e.get("msg", "")).removeprefix("Value error, ") for e in exc.errors())) from None
         general = await request.app.state.settings_svc.get(db, "general")
+        if body.kind == "quick_hunt":
+            from .hunt import report_scope  # noqa: PLC0415
+
+            params |= await report_scope(db, su, params)
         ctx = quick.Ctx(source_name="Pentest", activity_days=int(general.activity_days), sm=request.app.state.session_maker, light=True)
         try:
             doc = await quick.build(body.kind, None, params, ctx)  # type: ignore[arg-type]

@@ -75,6 +75,19 @@ async def finalize(db: AsyncSession, job_id: uuid.UUID, logic: str = "any", n_cr
     return {"merged": merged}
 
 
+async def hidden_jobs(db: AsyncSession, su) -> tuple[set[uuid.UUID], dict[uuid.UUID, set[str]]]:
+    """(задания, скрытые от пользователя; источники KSC каждого задания). Задание видно только с доступом ко всем источникам, данные которых в нём есть, — вместе с прежней проверкой для сравнения."""
+    jobs = (await db.execute(select(PtJob.id, PtJob.options, PtJob.base_job_id).where(PtJob.profile == "hunt"))).all()
+    own: dict[uuid.UUID, set[str]] = {}
+    for j in jobs:
+        h = (j.options or {}).get("hunt", {})
+        own[j.id] = set() if h.get("mode") == "network" else set(h.get("source_ids", []))
+    for jid, sid in (await db.execute(select(HuntHit.job_id, HuntHit.source_id).where(HuntHit.source_id.is_not(None)).distinct())).all():
+        own.setdefault(jid, set()).add(str(sid))
+    src = {j.id: own[j.id] | own.get(j.base_job_id, set()) for j in jobs}
+    return {j for j, ids in src.items() if not all(su.can_use_source(uuid.UUID(i)) for i in ids)}, src
+
+
 def _filters(job_id: uuid.UUID, status: str, q: str, basis: str, crit: str, zone: str):
     w = [HuntHit.job_id == job_id]
     if status:

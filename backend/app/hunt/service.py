@@ -64,7 +64,7 @@ def ports_for(crits: list[dict], extra: str) -> tuple[str, list[int]]:
 
 async def preview(db: AsyncSession, crits: list[dict], scope: dict, extra_ports: str, settings, allowed, activity_days: int) -> dict:
     sc = await SC.collect(db, scope, settings, allowed, activity_days)
-    plan = T.build(sc["text"], T.Policy.from_settings(settings), T.resolve_name, [(d["ip"], d["name"]) for d in sc["devices"]]) if (sc["text"] or sc["devices"]) else T.Plan()
+    plan = await asyncio.to_thread(T.build, sc["text"], T.Policy.from_settings(settings), T.resolve_name, [(d["ip"], d["name"]) for d in sc["devices"]]) if (sc["text"] or sc["devices"]) else T.Plan()
     plan.addresses = [a for a in plan.addresses if not sc["skip"](a)]
     rejected = []
     for row in plan.rejected:
@@ -113,7 +113,7 @@ async def create(db: AsyncSession, app, *, title: str, crits: list[dict], logic:
         raise HuntError(str(exc)) from None
     opts["scan"] = {"preset": "hunt", "nse": bool(nse), "nse_groups": [], "nse_only": nse, "nuclei": bool(checks), "cats": [], "active": False, "only_checks": sorted(set(checks))}
     opts["hunt"] = {"criteria": crits, "logic": logic, "mode": mode, "scope": {k: v for k, v in scope.items() if k != "exclude"} | {"exclude": scope.get("exclude", "")}, "ports": ports, "force": bool(force),
-                    "activity_days": int(scope.get("active_days") or activity_days), "source_ids": sorted({str(d["source_id"]) for d in sc["devices"]}) or [str(s) for s in scope.get("sources", [])]}
+                    "activity_days": int(scope.get("active_days") or activity_days), "source_ids": sorted({str(d["source_id"]) for d in sc["devices"]}) or sc["readable"]}
     text = "; ".join(c["title"] for c in crits)[:2000]
     job = await S.create_job(db, title=title.strip() or f"Целевой поиск {utcnow():%d.%m.%Y %H:%M}", text=text, plan=plan if net else T.Plan(), profile="custom", options=opts, user_name=user.display_name, user_id=user.user_id, base_job_id=base_job_id)
     job.profile = "hunt"
@@ -146,8 +146,6 @@ async def _ksc_stage(db: AsyncSession, app, job: PtJob, crits: list[dict], hunt:
     from ..models import KscSource  # noqa: PLC0415
 
     ids = [uuid.UUID(s) for s in hunt.get("source_ids", [])]
-    if not ids:
-        ids = list((await db.execute(select(KscSource.id).where(KscSource.is_active.is_(True)))).scalars())
     srcs = [s for s in (await db.execute(select(KscSource).where(KscSource.id.in_(ids)))).scalars()]
     total = 0
     for src in srcs:

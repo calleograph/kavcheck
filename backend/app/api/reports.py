@@ -105,7 +105,10 @@ def can_see(su: SessionUser, j: ReportJob, hier=None, employee=False, inventory:
         from .hier import allowed as hier_allowed  # noqa: PLC0415
 
         return hier is not None and (hier_allowed if j.kind == "quick_hier" else ad_allowed)(su, hier)
-    if j.kind in ("quick_pentest", "quick_hunt"):          # результаты сканирования не принадлежат источнику KSC: права — аналитик и администратор
+    if j.kind == "quick_hunt":                            # в CVE Hunt есть данные KSC: нужен доступ ко всем источникам отчёта (старые отчёты без списка — только полный доступ)
+        ids = (j.params or {}).get("_src")
+        return su.is_admin or su.all_sources or (ids is not None and all(su.can_use_source(uuid.UUID(i)) for i in ids))
+    if j.kind == "quick_pentest":                          # результаты сканирования не принадлежат источнику KSC: права — аналитик и администратор
         return True
     if j.kind == "quick_extvulns" and (j.params or {}).get("source_keys") is not None:
         return True
@@ -356,6 +359,10 @@ async def create_job(body: ReportIn, request: Request, su: SessionUser = Depends
         from .quick import inv_params  # noqa: PLC0415
 
         params = await inv_params(request, db, su, params)
+    if body.kind == "quick_hunt":
+        from .hunt import report_scope  # noqa: PLC0415
+
+        params |= await report_scope(db, su, params)
     if body.kind == "quick_extvulns" and params.get("vuln_keys"):
         from .quick import windows_evidence  # noqa: PLC0415
 
@@ -571,6 +578,10 @@ async def rerun(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(r
         from .quick import inv_params  # noqa: PLC0415
 
         params = await inv_params(request, db, su, params)
+    if old.kind == "quick_hunt":
+        from .hunt import report_scope  # noqa: PLC0415
+
+        params |= await report_scope(db, su, params)
     if old.kind == "quick_extvulns" and params.get("vuln_keys"):
         from .quick import windows_evidence  # noqa: PLC0415
 

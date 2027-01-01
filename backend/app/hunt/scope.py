@@ -64,13 +64,16 @@ def excluded(text: str):
 async def collect(db: AsyncSession, scope: dict, settings, allowed, activity_days: int) -> dict:
     """{text, devices[], sources_n, networks_n, excluded_n}: текст целей для плана Pentest и сведения для сводки."""
     ids = [uuid.UUID(str(s)) for s in scope.get("sources", []) if allowed(uuid.UUID(str(s)))]
+    if scope.get("sources") and not ids:
+        raise ValueError("Нет доступа к выбранным источникам KSC")
+    # источники, которые можно читать из KSC: названные (и доступные) либо все доступные — «пусто» не значит «все подряд»
+    readable = ids or [s for s in (await db.execute(select(KscSource.id).where(KscSource.is_active.is_(True)))).scalars() if allowed(s)]
     kind = scope.get("kind", "custom")
     text_parts: list[str] = []
     devices: list[dict] = []
     if kind == "all":
         text_parts += list(settings.hunt_networks)
-        if not ids:
-            ids = [s for s in (await db.execute(select(KscSource.id).where(KscSource.is_active.is_(True)))).scalars() if allowed(s)]
+        ids = readable
     if kind in ("all", "sources", "zones", "groups"):
         devices = await ksc_hosts(db, ids, active_days=int(scope.get("active_days") or activity_days), zones=[z for z in scope.get("zones", []) if z] if kind == "zones" else [], group=(scope.get("group") or "") if kind == "groups" else "")
     if scope.get("text"):
@@ -79,7 +82,7 @@ async def collect(db: AsyncSession, scope: dict, settings, allowed, activity_day
         raise ValueError("Область «вся инфраструктура» пуста: администратор не задал сети для CVE Hunt (Администрирование → Pentest), а в данных KSC нет активных компьютеров с адресами.")
     skip = excluded(scope.get("exclude", ""))
     keep = [d for d in devices if not skip(d["ip"])]
-    return {"text": "\n".join(text_parts), "devices": keep, "skip": skip, "sources_n": len({d["source_id"] for d in keep}) if keep else len(ids), "excluded_n": len(devices) - len(keep),
+    return {"text": "\n".join(text_parts), "devices": keep, "skip": skip, "sources_n": len({d["source_id"] for d in keep}) if keep else len(ids), "excluded_n": len(devices) - len(keep), "readable": [str(s) for s in readable],
             "networks_n": sum(1 for t in re.split(r"[,\s;]+", "\n".join(text_parts)) if "/" in t or "-" in t)}
 
 
